@@ -58,6 +58,7 @@ struct fdrt_state {
 	atomic_t signal_arm;
 	atomic_t signal_sent;
 	int signal_cpu;
+	volatile unsigned long *shared_words;
 	bool preempt_seen;
 };
 
@@ -139,8 +140,10 @@ static int fdrt_signal_thread(void *data)
 
 	while (!kthread_should_stop() && !atomic_read(&s->signal_arm))
 		msleep(1);
+	while (!kthread_should_stop() &&
+	       (!atomic_read(&s->signal_arm) || !READ_ONCE(s->shared_words[1])))
+		msleep(1);
 	if (!kthread_should_stop()) {
-		msleep(20);
 		s->signal_cpu = l4h_this_vcpu_id();
 		atomic_set(&s->signal_sent, 1);
 		l4h_signal(L4H_CPTR(L4H_SLOT_VCPU(s->cpu) + L4H_VCPU_IPI));
@@ -211,7 +214,7 @@ static int fdrt_expect_syscall(struct fdrt_state *s, unsigned long *gp,
 	return 0;
 }
 
-static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero, struct fdrt_frame *shared,
+static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 			 unsigned long after_getpid)
 {
 	unsigned long gp[FDRT_GP_WORDS] = { 0 };
@@ -242,7 +245,7 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero, struct f
 			}
 			if (!s->preempt_seen) {
 				s->preempt_seen = true;
-				((unsigned char *)shared->kva)[0] = 1;
+				WRITE_ONCE(s->shared_words[0], 1UL);
 				pr_info("FDRT: cross-vcpu preempt PASS\n");
 			}
 			l4h_poll_events();
@@ -351,6 +354,7 @@ static int __init fdrt_init(void)
 		err = fdrt_frame_get(&shared);
 	if (err)
 		goto out;
+	s->shared_words = shared.kva;
 	memcpy(prog.kva, fdrt_user_prog, fdrt_user_end - fdrt_user_prog);
 	after_getpid = FDRT_USER_VA + (fdrt_user_after_getpid - fdrt_user_prog);
 
@@ -361,7 +365,7 @@ static int __init fdrt_init(void)
 	}
 	err = fdrt_map_frame(s, &prog, FDRT_USER_VA, L4H_PROT_READ | L4H_PROT_EXEC);
 	if (!err)
-		err = fdrt_map_frame(s, &shared, FDRT_SHARED_VA, L4H_PROT_READ);
+		err = fdrt_map_frame(s, &shared, FDRT_SHARED_VA, L4H_PROT_READ | L4H_PROT_WRITE);
 	if (err)
 		goto out;
 	s->u.vspace = s->vspace;
@@ -396,7 +400,7 @@ static int __init fdrt_init(void)
 	if (!err && l4h_tcb_configure_user(s->u.tcb, l4h_empty_cnode_cptr(), s->vspace))
 		err = -EIO;
 	if (!err)
-		err = fdrt_run_loop(s, &zero, &shared, after_getpid);
+		err = fdrt_run_loop(s, &zero, after_getpid);
 	if (s->u.tcb)
 		l4h_tcb_suspend(s->u.tcb);
 	if (s->u.sc_vcpu >= 0)

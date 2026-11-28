@@ -13,7 +13,7 @@ Pinned upstream evidence: `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c2
 - borrows one empty process VSpace with `l4h_vspace_get()` and returns it only after unmapping/freeing the probe frames and page-table objects;
 - copies a small x86_64 instruction page into the borrowed VSpace through module-visible capability and paging exports;
 - creates a module-owned TCB/reply/fault-endpoint context using the pinned `struct l4h_uctx` layout;
-- runs it with `l4h_user_run()`, traps a synthetic `getpid` syscall, returns `777`, then spins on a shared-memory flag while a kernel thread on another online vCPU signals the target vCPU notification slot; the probe requires a preempted interrupt stop carrying the reasonless IPI badge, writes the flag through the kernel alias, resumes the same context, then traps a page fault at `0x500000`, maps a zero page there, resumes the faulting instruction, and requires a later `exit(777)` syscall as the post-fault marker;
+- runs it with `l4h_user_run()`, traps a synthetic `getpid` syscall, returns `777`, then writes a spinning rendezvous marker in a shared read-write page; a kernel thread on another online vCPU waits for that marker before signaling the target vCPU notification slot, proving the resumed user context entered the spin before the signal. The probe requires a preempted interrupt stop carrying the reasonless IPI badge, writes a separate release flag through the kernel alias only after that stop, resumes the same context, then traps a page fault at `0x500000`, maps a zero page there, resumes the faulting instruction, and requires a later `exit(777)` syscall as the post-fault marker;
 - ignores timer-only interrupt stops as local events, distinguishes them from the probe signal by badge/reason state, and treats the `L4H_SLOT_VCPU(cpu)+L4H_VCPU_IPI` slot as an internal-ABI hypothesis validated only for this harness rather than a stable module interface;
 - suspends/deschedules the context and rolls back slots, objects, and the borrowed VSpace.
 
@@ -82,7 +82,7 @@ This harness is intentionally outside normal CI because it downloads and builds 
 
 ## Validated local result
 
-On 2026-11-28 the real harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and two dom0 vCPUs. The runtime/harness content was the tree at validation commit `1cc93b6521291fe5adb0578bb0e74d7f77c39ce4`; this documentation note is added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
+The rendezvous cross-vCPU runtime/harness validation commit is recorded by the follow-up documentation commit in this branch. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
 
 ```text
 FDRT: SDK 6.18.65-l4h

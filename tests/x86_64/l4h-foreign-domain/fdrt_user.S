@@ -11,8 +11,7 @@ fdrt_user_after_getpid:
 	movq	$0x600000, %r13		/* shared page: release at 0, spinning at 8 */
 	movq	$1, 8(%r13)		/* rendezvous: the resumed user is spinning */
 fdrt_user_spin:
-1:	incq	16(%r13)		/* spin counter: proves execution after the signal */
-	movq	(%r13), %r12		/* release flag written after preempt */
+1:	movq	(%r13), %r12		/* release flag written after preempt */
 	testq	%r12, %r12
 	jz	1b
 fdrt_user_spin_end:

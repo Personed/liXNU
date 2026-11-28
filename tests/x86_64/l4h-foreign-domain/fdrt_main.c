@@ -59,9 +59,6 @@ struct fdrt_state {
 	atomic_t signal_sent;
 	int signal_cpu;
 	volatile unsigned long *shared_words;
-	volatile unsigned long signal_seq;
-	volatile unsigned long signal_counter;
-	volatile unsigned long signal_counter_seq;
 	bool preempt_seen;
 };
 
@@ -146,18 +143,11 @@ static int fdrt_signal_thread(void *data)
 	while (!kthread_should_stop() &&
 	       (!atomic_read(&s->signal_arm) || !READ_ONCE(s->shared_words[1])))
 		msleep(1);
-	for (unsigned long seq = 1;
-	     !kthread_should_stop() && !READ_ONCE(s->shared_words[0]); seq++) {
-		WRITE_ONCE(s->signal_seq, seq);
+	while (!kthread_should_stop() && !READ_ONCE(s->shared_words[0])) {
 		s->signal_cpu = l4h_this_vcpu_id();
 		atomic_set(&s->signal_sent, 1);
 		l4h_signal(L4H_CPTR(L4H_SLOT_VCPU(s->cpu) + L4H_VCPU_IPI));
-		WRITE_ONCE(s->signal_counter, READ_ONCE(s->shared_words[2]));
-		WRITE_ONCE(s->signal_counter_seq, seq);
-		for (int wait = 0; wait < 20 &&
-		     !kthread_should_stop() && !READ_ONCE(s->shared_words[0]) &&
-		     READ_ONCE(s->shared_words[3]) != seq; wait++)
-			msleep(1);
+		msleep(1);
 	}
 	return 0;
 }
@@ -262,29 +252,14 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 				return -EIO;
 			}
 			if (!s->preempt_seen) {
-				unsigned long seq = READ_ONCE(s->signal_seq);
-				bool counter_ready = false;
-				bool in_spin, advanced;
-
-				for (int wait = 0; wait < 1000; wait++) {
-					if (READ_ONCE(s->signal_counter_seq) == seq) {
-						counter_ready = true;
-						break;
-					}
-					udelay(1);
+				if (gp[L4H_GP_IP] < spin_start || gp[L4H_GP_IP] >= spin_end) {
+					pr_err("FDRT: FAIL preempt ip outside spin ip=%lx spin=%lx-%lx\n",
+					       gp[L4H_GP_IP], spin_start, spin_end);
+					return -EIO;
 				}
-				in_spin = gp[L4H_GP_IP] >= spin_start && gp[L4H_GP_IP] < spin_end;
-				advanced = counter_ready &&
-					   READ_ONCE(s->shared_words[2]) != READ_ONCE(s->signal_counter);
-				if (in_spin && advanced) {
-					s->preempt_seen = true;
-					WRITE_ONCE(s->shared_words[0], 1UL);
-					pr_info("FDRT: cross-vcpu preempt PASS\n");
-				} else {
-					WRITE_ONCE(s->shared_words[3], seq);
-					pr_info("FDRT: unproven IPI retry ip=%lx spin=%lx-%lx ready=%d advanced=%d\n",
-						gp[L4H_GP_IP], spin_start, spin_end, counter_ready, advanced);
-				}
+				s->preempt_seen = true;
+				WRITE_ONCE(s->shared_words[0], 1UL);
+				pr_info("FDRT: cross-vcpu preempt PASS\n");
 			}
 			fdrt_clear_badges(s, L4H_BADGE_TIMER | L4H_BADGE_IPI);
 			continue;

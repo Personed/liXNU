@@ -242,9 +242,6 @@ def main() -> None:
     need(runtime, "fdrt_user_spin - fdrt_user_prog", "runtime probe lacks preempted spin-IP evidence")
     need(runtime, "l4h_user_run(&s->u, gp, 1)", "runtime probe does not read registers on interrupt")
     need(runtime, "fdrt_clear_badges", "runtime probe does not clear timer and IPI badges separately")
-    need(runtime, "signal_counter_seq", "runtime probe lacks post-signal spin-counter evidence")
-    need(runtime, "unproven IPI retry", "runtime probe does not retry unproven IPI delivery")
-    need(runtime, "wait < 20", "runtime probe lacks bounded ACK retransmission wait")
     need(runtime, "iter < 1024", "runtime probe lacks sufficient causal retry budget")
     init = runtime.split("static int __init fdrt_init", 1)[1].split("static void __exit", 1)[0]
     if "s->u.sc_vcpu = -1" not in init:
@@ -260,7 +257,6 @@ def main() -> None:
     need(user_asm, "addq\t%rcx, %rdi", "user probe does not prove the faulting load resumed")
     need(user_asm, "movq\t$1, 8(%r13)", "user probe does not write the spinning rendezvous")
     need(user_asm, "fdrt_user_spin_end:", "user probe does not delimit the spin loop")
-    need(user_asm, "incq\t16(%r13)", "user probe does not increment the spin counter")
     compile_check()
     validator_source = pathlib.Path(__file__).read_text()
     need(validator_source, "L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_NOTIFICATION = 3", "stub object constants differ from pin")

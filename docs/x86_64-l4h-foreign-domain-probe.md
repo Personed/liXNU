@@ -1,36 +1,37 @@
-# x86_64 L4H foreign-domain capability probe
+# x86_64 L4H foreign-domain probes
 
-Status: **experimental provider-capability artifact only**. This is not XNU execution, not a complete foreign-kernel-domain primitive, not production evidence, and not a KVM-inside-guest evaluation.
+Status: **experimental synthetic probe evidence only**. This is not XNU execution, not a complete foreign-kernel-domain primitive, not production evidence, and not a KVM-inside-guest evaluation.
 
 Pinned upstream evidence: `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9` (`Bump FL4 to afdfbe2757af`, 2026-11-27), the same pin used by `docs/x86_64-l4h-xnu-design.md`.
 
-## What the artifact is
+## Artifacts
 
-`tests/x86_64/l4h-foreign-domain/l4h_fdprobe.c` is a small external Linux module intended to build only against an L4H guest kernel tree/SDK. At load time it fail-closed exercises only module-visible L4H exports:
+`tests/x86_64/l4h-foreign-domain/l4h_fdprobe.c` is the original fail-closed provider-capability probe. At load time it exercises module-visible allocation, badged fault-endpoint minting, TCB configuration, syscall-trap flags, provider feature reporting, and reverse-order rollback.
 
-- borrows one empty process VSpace with `l4h_vspace_get()` and returns it with `l4h_vspace_put()`;
-- allocates endpoint, reply, and TCB objects with `l4h_obj_alloc()`;
-- allocates and mints a badged fault-endpoint slot;
-- configures a user TCB with the module empty CSpace and borrowed VSpace;
-- installs the fault endpoint with `l4h_tcb_set_space()`;
-- requires syscall trapping through `l4h_tcb_set_flags()`;
-- reports provider features and FPU-state size, then rolls back every object in reverse ownership order.
+`tests/x86_64/l4h-foreign-domain/fdrt_main.c` and `fdrt_user.S` form the first synthetic runtime probe. The runtime probe:
 
-The module deliberately performs **no direct libsel4 invocation**. That distinguishes it from upstream `tests/guest/abitest`, which is a valuable test-only template but runs below Linux with direct libsel4 calls and interrupts off. The artifact also does not yet create user memory, enter a synthetic thread, test syscall delivery, repair a page fault, or resume execution.
+- borrows one empty process VSpace with `l4h_vspace_get()` and returns it after deleting its copied frame capabilities;
+- copies a small x86_64 instruction page into the borrowed VSpace through module-visible capability and paging exports;
+- creates a module-owned TCB/reply/fault-endpoint context using the pinned `struct l4h_uctx` layout;
+- runs it with `l4h_user_run()`, traps a synthetic `getpid` syscall, returns `777`, traps a page fault at `0x500000`, maps a zero page there, resumes the faulting instruction, and requires a later `exit(777)` syscall as the post-fault marker;
+- handles interrupt stops by dispatching pending L4H events and retrying, rather than treating preemption as failure;
+- suspends/deschedules the context and rolls back slots, objects, and the borrowed VSpace.
+
+The runtime probe deliberately performs **no direct libsel4 invocation**. It uses the module-visible provider operations exported by the pinned guest kernel. That distinguishes it from upstream `tests/guest/abitest`, which remains a useful test-only template but runs below Linux with direct libsel4 calls and interrupts off. The probe is still synthetic and small; it is not yet a concurrent FKI implementation.
 
 ## What remains a gap
 
 The artifact must not be read as proof of these capabilities:
 
 1. **Independent VSpace ownership.** `l4h_vspace_get()` borrows a finite process-VSpace pool entry and must return it; it does not create an independently owned, unlimited domain VSpace.
-2. **Scheduling/priority control.** `l4h_tcb_sched()`, `l4h_tcb_bind_notification()`, and `l4h_sc_unbind()` are provider operations in the pin but are not exported by `arch/l4h/kernel/ksyms.c` for external modules.
+2. **Scheduling/priority control.** `l4h_tcb_sched()`, `l4h_tcb_bind_notification()`, and `l4h_sc_unbind()` are provider operations in the pin but are not exported by `arch/l4h/kernel/ksyms.c` for external modules. `l4h_user_run()` internally binds the current vCPU user scheduling context, but that is not a general exported priority/scheduling API.
 3. **Cross-vCPU interruption/IPI semantics.** `l4h_send_ipi()` is likewise not established as a module-safe export; Linux-generic SMP/IPI behavior under concurrent foreign-domain execution remains unvalidated.
-4. **Runtime syscall/fault behavior.** The upstream `abitest` demonstrates the shape of syscall traps, repairable VM faults, FPU access, and timers, but this artifact has not yet reproduced those behaviors through the concurrent FKI-facing path.
+4. **Concurrent FKI integration.** The probe runs one synthetic context during module initialization. It does not implement FKI transactions, concurrent user tasks, XNU memory ownership, exception ownership, or production rollback semantics.
 5. **XNU integration.** No XNU code, patch, stable ABI, boot artifact, physical-host claim, or production safety claim is implied.
 
 If these gaps cannot be closed with existing exports, the minimum required upstream/provider modification must be reported and reviewed before implementation.
 
-## Local harness
+## Static harness
 
 The static/reproducibility harness pins and checks the upstream evidence used by this artifact:
 
@@ -50,14 +51,43 @@ Expected output begins with:
 L4H_FOREIGN_DOMAIN_PROBE_PASS pin=69c0a8d24d2c0e6d830ff515b79f71c28baac9a9
 ```
 
-The harness verifies facts by file: object/slot exports in `caps.c`, provider exports in `ksyms.c`, finite borrowed-VSpace semantics in `vspace.c`, and syscall/page-fault/FPU/timer evidence in upstream `tests/guest/abitest`. It also fails if the probe uses direct libsel4 or assumes non-exported scheduling/IPI primitives. As compile-time smoke it syntax-compiles the module against strict local stubs shaped like the pinned API; this catches local C/signature drift but is not an L4H SDK build.
+The harness verifies facts by file: object/slot exports in `caps.c`, provider exports in `ksyms.c`, finite borrowed-VSpace semantics in `vspace.c`, upstream test-only syscall/page-fault/FPU/timer evidence in `tests/guest/abitest`, and provider syscall/IP/reply/scheduling behavior in `guest/provider/user.c`. It also fails if either probe uses direct libsel4 or assumes non-exported scheduling/IPI primitives. As compile-time smoke it syntax-compiles both modules against strict local stubs shaped like the pinned API; this catches local C/signature drift but is not an L4H SDK build.
 
-## Build command when an L4H SDK exists
+## Real L4H SDK/QEMU harness
 
-The module is not part of the stock x86 kernel build. After building or extracting an L4H guest kernel SDK/tree, build it as an external module with the L4H tree as `KDIR`:
+`tests/x86_64/run-l4h-real-probe.sh` is the heavyweight opt-in harness. It uses a Debian trixie Docker environment because upstream `tools/ci-setup.sh` pins that build/test profile. It:
+
+1. checks out upstream at the exact pin and initializes submodules;
+2. builds the upstream x86_64 L4H guest kernel SDK (`6.18.65-l4h`);
+3. extracts `sdk.erofs` and builds both probe modules as external modules;
+4. packages a busybox initramfs containing the modules and `init-fdrt`;
+5. boots the pinned L4H/seL4 system in QEMU with the SDK exposed as `/dev/l4hsdk` (the harness uses TCG plus upstream's xAPIC/no-PCID kernel variant so nested or feature-limited development hosts are handled without modifying upstream);
+6. requires the capability probe pass marker, `FDRT: syscall/fault/resume PASS`, and final `FDRT: PASS` in the QEMU log.
+
+Run it on an x86_64 host with Docker and `/dev/kvm`:
 
 ```sh
-make -C /path/to/l4h-kernel-tree M="$PWD/tests/x86_64/l4h-foreign-domain" modules
+tests/x86_64/run-l4h-real-probe.sh
 ```
 
-A successful insmod in an L4H guest should print a line beginning `l4h_fdprobe: PASS capability-probe`; any allocation, configuration, or rollback failure must print `FAIL closed` and refuse the probe. This repository has not yet run that VM harness or a real L4H SDK module build in CI; the current validated result is the static pinned-evidence plus stub syntax-compile harness above.
+Useful overrides:
+
+```sh
+L4H_SRC=/path/to/l4h tests/x86_64/run-l4h-real-probe.sh
+L4H_CACHE=/path/to/cache tests/x86_64/run-l4h-real-probe.sh
+L4H_TIMEOUT=180 tests/x86_64/run-l4h-real-probe.sh
+```
+
+This harness is intentionally outside normal CI because it downloads and builds a full seL4/Linux/Rust hypervisor system. Its result must be recorded with the exact upstream pin, host QEMU/kernel versions, commands, and QEMU log markers. A successful run is evidence for the small synthetic runtime probe only; it is not evidence of independent VSpace ownership, production scheduling/IPI semantics, concurrent FKI integration, XNU compatibility, or physical-host support.
+
+## Validated local result
+
+On 2026-11-28 this branch completed the real harness in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, and the upstream `xapic-nopcid` seL4 variant. The QEMU log contained all required markers:
+
+```text
+l4h_fdprobe: PASS capability-probe
+FDRT: syscall/fault/resume PASS
+FDRT: PASS
+```
+
+This validates only the small synthetic module-visible runtime path above. It does not close independent-VSpace, scheduling/priority, cross-vCPU IPI, concurrent-FKI, XNU, production, or physical-host gaps.

@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Synthetic x86_64 user program copied into one guest-physical page. */
+	.section .rodata, "a"
+	.balign 16
+	.globl fdrt_user_prog, fdrt_user_after_getpid, fdrt_user_end
+fdrt_user_prog:
+	movq	$39, %rax		/* getpid: must trap */
+	movq	$-1, %rdx		/* would otherwise be an seL4 syscall number */
+	syscall
+fdrt_user_after_getpid:
+	movq	$0x500000, %rbx		/* deliberately unmapped: VM fault */
+	movq	(%rbx), %rcx		/* zero page is mapped by the supervisor */
+	movq	%rax, %rdi		/* exit(resumed getpid return value) */
+	movq	$60, %rax
+	syscall
+1:	jmp	1b
+fdrt_user_end:

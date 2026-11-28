@@ -10,6 +10,7 @@ import tempfile
 PIN = "69c0a8d24d2c0e6d830ff515b79f71c28baac9a9"
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PROBE = ROOT / "tests/x86_64/l4h-foreign-domain/l4h_fdprobe.c"
+RUNTIME = ROOT / "tests/x86_64/l4h-foreign-domain/fdrt_main.c"
 
 
 def fail(msg: str) -> None:
@@ -23,7 +24,7 @@ def need(text: str, needle: str, label: str) -> None:
 
 
 def compile_check() -> None:
-    """Syntax-compile the module against strict stubs copied from the pinned API shape.
+    """Syntax-compile the modules against strict stubs copied from the pinned API shape.
 
     This is not an L4H SDK build; it only catches local C syntax/signature drift
     in environments where no L4H kernel tree exists.
@@ -38,41 +39,86 @@ def compile_check() -> None:
             "#define MODULE_DESCRIPTION(x)\n#define MODULE_LICENSE(x)\n"
         )
         (inc / "linux/printk.h").write_text(
-            "#pragma once\n#define ENOMEM 12\n#define EINVAL 22\n"
+            "#pragma once\n#define ENOMEM 12\n#define EINVAL 22\n#define EIO 5\n"
             "static inline int pr_err(const char *fmt, ...) { (void)fmt; return 0; }\n"
             "static inline int pr_info(const char *fmt, ...) { (void)fmt; return 0; }\n"
+        )
+        (inc / "linux/kernel.h").write_text(
+            "#pragma once\n#include <limits.h>\n#define PAGE_SIZE 4096\n#include \"printk.h\"\n"
         )
         (inc / "linux/smp.h").write_text(
             "#pragma once\nstatic inline int smp_processor_id(void) { return 0; }\n"
         )
+        (inc / "linux/gfp.h").write_text(
+            "#pragma once\n#define GFP_KERNEL 0\n#define __GFP_ZERO 0\nstruct page;\n"
+            "struct page *alloc_page(unsigned int);\nvoid __free_page(struct page *);\n"
+        )
+        (inc / "linux/mm.h").write_text(
+            "#pragma once\nstruct page { unsigned long dummy; };\n"
+            "static inline void *page_address(struct page *p) { return (void *)p; }\n"
+        )
+        (inc / "linux/preempt.h").write_text(
+            "#pragma once\nstatic inline void preempt_disable(void) {}\nstatic inline void preempt_enable(void) {}\n"
+        )
+        (inc / "linux/slab.h").write_text(
+            "#pragma once\n#include <stddef.h>\nvoid *kzalloc(size_t, unsigned int);\nvoid kfree(const void *);\n"
+        )
+        (inc / "linux/string.h").write_text(
+            "#pragma once\n#include <string.h>\n"
+        )
+        (inc / "asm").mkdir()
+        (inc / "asm/processor.h").write_text("#pragma once\nvoid l4h_poll_events(void);\n")
         api = (
-            "#pragma once\n#include <stdbool.h>\n"
-            "enum { L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_REPLY = 6 };\n"
+            "#pragma once\n#include <stdbool.h>\n#include <limits.h>\n"
+            "enum { L4H_OBJ_UNTYPED = 0, L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_NOTIFICATION = 3, L4H_OBJ_CNODE = 4, L4H_OBJ_SCHED_CONTEXT = 5, L4H_OBJ_REPLY = 6, L4H_OBJ_FRAME = 7, L4H_OBJ_PT = 8, L4H_OBJ_PD = 9, L4H_OBJ_PDPT = 10 };\n"
             "enum { L4H_RIGHTS_ALL = 15 };\n"
+            "enum { L4H_ERR_FAILED_LOOKUP = 6, L4H_ERR_DELETE_FIRST = 8 };\n"
+            "enum { L4H_PROT_READ = 1, L4H_PROT_WRITE = 2, L4H_PROT_EXEC = 4 };\n"
+            "enum { L4H_NR_PT_LEVELS = 3 };\n"
+            "enum { L4H_STOP_NONE = 0, L4H_STOP_SYSCALL, L4H_STOP_PAGEFAULT, L4H_STOP_EXCEPTION, L4H_STOP_INTERRUPT };\n"
+            "enum { L4H_UCTX_NONE = 0, L4H_UCTX_FRESH, L4H_UCTX_FAULTED, L4H_UCTX_PREEMPTED };\n"
+            "enum { L4H_GP_R15 = 0, L4H_GP_R14 = 1, L4H_GP_R13 = 2, L4H_GP_R12 = 3, L4H_GP_BP = 4, L4H_GP_BX = 5, L4H_GP_R11 = 6, L4H_GP_R10 = 7, L4H_GP_R9 = 8, L4H_GP_R8 = 9, L4H_GP_AX = 10, L4H_GP_CX = 11, L4H_GP_DX = 12, L4H_GP_SI = 13, L4H_GP_DI = 14, L4H_GP_ORIG_AX = 15, L4H_GP_IP = 16, L4H_GP_EFLAGS = 18, L4H_GP_SP = 19 };\n"
+            "#define L4H_ROOT_DEPTH 20\n#define L4H_SLOT_VCPU(v) (64 + (v) * 64)\n#define L4H_VCPU_EP 1\n"
+            "extern const int l4h_pt_level_obj[L4H_NR_PT_LEVELS];\n"
             "struct l4h_obj { unsigned long cptr; void *chunk; unsigned long pad; };\n"
+            "struct l4h_bootinfo { unsigned long ram_base_va; };\n"
+            "extern const struct l4h_bootinfo *l4h_bootinfo;\n"
+            "struct l4h_uctx { unsigned long tcb, reply, fault_ep; int fault_ep_vcpu; int sc_vcpu; int state; int stop; unsigned long vspace; unsigned long badge; unsigned long fault_addr; unsigned long fault_ip; unsigned long fault_code; unsigned long exc_number; int regs_valid; int regs_dirty; int fp_state; };\n"
+            "struct l4h_vcpu { int id; int online; unsigned long ktcb, ep, ntfn, sc_u; void *evt; void *ipcbuf; unsigned long long timer_deadline; unsigned long ipi_pending; unsigned long ntfn_pending; int irqs_enabled; int irqs_pending; int in_irq; int in_console; struct l4h_uctx *sc_owner; };\n"
+            "#define L4H_MAX_VCPUS 64\nextern struct l4h_vcpu l4h_vcpus[L4H_MAX_VCPUS];\n"
             "unsigned long l4h_provider_features(void);\nint l4h_this_vcpu_id(void);\n"
             "unsigned long l4h_uctx_alloc_badge(void);\nunsigned long l4h_empty_cnode_cptr(void);\n"
             "unsigned long l4h_slot_alloc(void);\nvoid l4h_slot_free(unsigned long);\nvoid l4h_slot_delete(unsigned long);\n"
             "int l4h_obj_alloc(int, int, struct l4h_obj *);\nvoid l4h_obj_free(struct l4h_obj *);\n"
+            "int l4h_cnode_copy(unsigned long, int, unsigned long, int, int);\n"
             "int l4h_cnode_mint(unsigned long, int, unsigned long, int, int, unsigned long);\n"
             "unsigned long l4h_vspace_get(void);\nvoid l4h_vspace_put(unsigned long);\n"
+            "int l4h_page_map(unsigned long, unsigned long, unsigned long, int);\nint l4h_page_unmap(unsigned long);\n"
+            "void *l4h_kernel_va_get(unsigned long);\nvoid l4h_kernel_va_put(void *);\nunsigned long l4h_kernel_map_frame(unsigned long, unsigned long);\n"
+            "int l4h_pt_map(int, unsigned long, unsigned long, unsigned long);\n"
             "int l4h_tcb_configure_user(unsigned long, unsigned long, unsigned long);\n"
             "int l4h_tcb_set_space(unsigned long, unsigned long, unsigned long, unsigned long);\n"
             "int l4h_tcb_set_flags(unsigned long, unsigned long, unsigned long);\n"
             "int l4h_tcb_suspend(unsigned long);\nunsigned long l4h_fpu_state_size(void);\n"
+            "int l4h_user_run(struct l4h_uctx *, unsigned long *, int);\n"
+            "void l4h_user_mark_dirty(struct l4h_uctx *, int);\n"
+            "void l4h_user_deschedule(struct l4h_uctx *);\nvoid l4h_poll_events(void);\n"
         )
         (inc / "l4h_sys.h").write_text(api)
+        (inc / "l4h").mkdir()
+        (inc / "l4h/provider-registers.h").write_text("#pragma once\n")
         (inc / "l4h_caps.h").write_text("#pragma once\n")
         (inc / "l4h_vspace.h").write_text("#pragma once\n")
-        cmd = [
-            "gcc", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-std=gnu11",
-            "-I", str(inc), str(PROBE),
-        ]
-        r = subprocess.run(cmd, text=True, capture_output=True)
-        if r.returncode:
-            print(r.stderr)
-            fail("stub syntax compile failed")
-    print("compile=stub-syntax-only")
+        for source in [PROBE, RUNTIME]:
+            cmd = [
+                "gcc", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-std=gnu11",
+                "-I", str(inc), str(source),
+            ]
+            r = subprocess.run(cmd, text=True, capture_output=True)
+            if r.returncode:
+                print(r.stderr)
+                fail(f"stub syntax compile failed for {source.name}")
+    print("compile=stub-syntax-only runtime=stub-syntax-only")
 
 
 def main() -> None:
@@ -86,6 +132,7 @@ def main() -> None:
         fail(f"unpinned L4H commit {head}; expected {PIN}")
 
     probe = PROBE.read_text()
+    runtime = RUNTIME.read_text()
     ksyms = (src / "guest/linux/arch/l4h/kernel/ksyms.c").read_text()
     caps = (src / "guest/linux/arch/l4h/kernel/caps.c").read_text()
     vspace = (src / "guest/linux/arch/l4h/kernel/vspace.c").read_text()
@@ -117,9 +164,12 @@ def main() -> None:
         "l4h_tcb_configure_user", "l4h_tcb_set_space", "l4h_tcb_set_flags",
         "l4h_tcb_suspend", "l4h_tcb_resume", "l4h_user_run", "l4h_user_run_ex",
         "l4h_user_sync_regs", "l4h_fpu_read", "l4h_fpu_write", "l4h_fpu_state_size",
-        "l4h_timer_arm", "l4h_signal", "l4h_user_deschedule",
+        "l4h_timer_arm", "l4h_signal", "l4h_user_deschedule", "l4h_cnode_copy",
+        "l4h_page_map", "l4h_pt_map",
     ]:
         need(ksyms, f"EXPORT_SYMBOL_GPL({sym});", f"missing module export {sym}")
+    for sym in ["l4h_kernel_va_get", "l4h_kernel_va_put", "l4h_kernel_map_frame"]:
+        need(vspace, f"EXPORT_SYMBOL_GPL({sym});", f"missing module export {sym}")
     for sym in ["l4h_tcb_sched", "l4h_tcb_bind_notification", "l4h_sc_unbind", "l4h_send_ipi"]:
         if re.search(rf"EXPORT_SYMBOL(?:_GPL)?\({sym}\)", ksyms):
             fail(f"unexpected module export for gap primitive {sym}")
@@ -132,6 +182,10 @@ def main() -> None:
     need(abitest, "Map a zero page there and restart the instruction", "abitest repairable-fault evidence missing")
     need(abitest, "seL4_TCB_SetTimer", "abitest timer evidence missing")
     need(abitest, "seL4_TCB_ReadFPU", "abitest FPU evidence missing")
+    provider_user = (src / "guest/provider/user.c").read_text()
+    need(provider_user, "seL4_ReplyRecv", "provider ReplyRecv evidence missing")
+    need(provider_user, "gp[HOST_IP] = seL4_GetMR(seL4_UnknownSyscall_FaultIP) + 2", "provider x86 syscall IP normalization missing")
+    need(provider_user, "seL4_TCB_SetSchedParams", "provider scheduling binding evidence missing")
 
     for sym in [
         "l4h_vspace_get", "l4h_obj_alloc", "l4h_slot_alloc", "l4h_uctx_alloc_badge",
@@ -147,13 +201,24 @@ def main() -> None:
     for phrase in ["FAIL closed", "generation", "not a complete foreign-kernel domain"]:
         need(probe, phrase, f"probe missing fail-closed/scope marker {phrase}")
 
+    for sym in [
+        "l4h_user_run", "l4h_tcb_configure_user", "l4h_kernel_va_get",
+        "l4h_kernel_map_frame", "l4h_page_unmap", "l4h_page_map", "l4h_pt_map",
+        "l4h_poll_events", "l4h_user_deschedule",
+    ]:
+        need(runtime, sym, f"runtime probe does not exercise {sym}")
+    for phrase in ["L4H_STOP_SYSCALL", "L4H_STOP_PAGEFAULT", "FDRT_GETPID_RESULT", "post-fault exit"]:
+        need(runtime, phrase, f"runtime probe missing {phrase}")
+    if re.search(r"\bseL4_", runtime):
+        fail("runtime probe uses direct libsel4 calls")
+
     compile_check()
     validator_source = pathlib.Path(__file__).read_text()
-    need(validator_source, "enum { L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_REPLY = 6 };\\n", "stub object constants differ from pin")
+    need(validator_source, "L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_NOTIFICATION = 3", "stub object constants differ from pin")
     need(probe, "L4H_OBJ_ENDPOINT", "probe endpoint constant reference missing")
     print("constants=pin-match L4H_OBJ_TCB=1 L4H_OBJ_ENDPOINT=2 L4H_OBJ_REPLY=6 L4H_RIGHTS_ALL=15")
     print(f"L4H_FOREIGN_DOMAIN_PROBE_PASS pin={PIN}")
-    print("gaps=independent-vspace-ownership,scheduling-priority,cross-vcpu-interruption-ipi,runtime-syscall-fault-probe")
+    print("gaps=independent-vspace-ownership,scheduling-priority,cross-vcpu-interruption-ipi,real-runtime-syscall-fault-execution")
 
 
 if __name__ == "__main__":

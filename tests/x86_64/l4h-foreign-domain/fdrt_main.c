@@ -59,6 +59,8 @@
 #define FDRT_MD_MAGIC1 0x4d44315232545553ull
 #define FDRT_ERR_INJECTED (-12345)
 #define FDRT_MD_TIMEOUT msecs_to_jiffies(5000)
+#define FDRT_MD_LIFECYCLE_CYCLES 8
+#define FDRT_MD_INJECT_ROUNDS 2
 
 #define L4H_TCB_FLAG_FPU_DISABLED 1UL
 #define L4H_TCB_FLAG_TRAP_SYSCALLS 2UL
@@ -594,6 +596,13 @@ static int fdrt_md_setup(struct fdrt_md_domain *d, enum fdrt_md_inject inject)
 	struct fdrt_state *s;
 	int err;
 
+	memset(d->gp, 0, sizeof(d->gp));
+	d->preempts = 0;
+	atomic_set(&d->signal_arm, 0);
+	atomic_set(&d->signal_sent, 0);
+	d->signal_cpu = -1;
+	d->sig_result = 0;
+	d->run_result = 0;
 	s = kzalloc(sizeof(*s), GFP_KERNEL);
 	if (!s)
 		return -ENOMEM;
@@ -980,23 +989,28 @@ static int fdrt_md_rollback_validation(struct fdrt_md_domain *a,
 		return -EIO;
 	heartbeat = READ_ONCE(a->s->shared_words[8]);
 
-	for (size_t i = 0; i < ARRAY_SIZE(points); i++) {
-		err = fdrt_md_setup(b, points[i]);
-		if (err != FDRT_ERR_INJECTED) {
-			pr_err("FDRT: FAIL md injection point %zu err=%d\n", i, err);
-			return err ?: -EIO;
+	for (int round = 0; round < FDRT_MD_INJECT_ROUNDS; round++) {
+		for (size_t i = 0; i < ARRAY_SIZE(points); i++) {
+			err = fdrt_md_setup(b, points[i]);
+			if (err != FDRT_ERR_INJECTED) {
+				pr_err("FDRT: FAIL md injection round=%d point=%zu err=%d\n",
+				       round, i, err);
+				return err ?: -EIO;
+			}
+			fdrt_md_cleanup(b);
+			if (b->s || b->prog.obj.cptr || b->shared.obj.cptr) {
+				pr_err("FDRT: FAIL md partial cleanup residue round=%d point=%zu\n",
+				       round, i);
+				return -EIO;
+			}
+			if (!a->s || a->s->u.state != L4H_UCTX_PREEMPTED ||
+			    READ_ONCE(a->s->shared_words[8]) != heartbeat) {
+				pr_err("FDRT: FAIL md first domain disturbed round=%d point=%zu\n",
+				       round, i);
+				return -EIO;
+			}
+			pr_info("FDRT: md rollback injection %d PASS\n", points[i]);
 		}
-		fdrt_md_cleanup(b);
-		if (b->s || b->prog.obj.cptr || b->shared.obj.cptr) {
-			pr_err("FDRT: FAIL md partial cleanup residue point=%zu\n", i);
-			return -EIO;
-		}
-		if (!a->s || a->s->u.state != L4H_UCTX_PREEMPTED ||
-		    READ_ONCE(a->s->shared_words[8]) != heartbeat) {
-			pr_err("FDRT: FAIL md first domain disturbed point=%zu\n", i);
-			return -EIO;
-		}
-		pr_info("FDRT: md rollback injection %d PASS\n", points[i]);
 	}
 
 	WRITE_ONCE(a->s->shared_words[0], 1UL);
@@ -1004,6 +1018,112 @@ static int fdrt_md_rollback_validation(struct fdrt_md_domain *a,
 	if (err)
 		return err;
 	pr_info("FDRT: multi-domain rollback PASS\n");
+	return 0;
+}
+
+
+static int fdrt_md_lifecycle_cycle(struct fdrt_md_domain *a,
+				   struct fdrt_md_domain *b, int control_cpu)
+{
+	int err, err2;
+
+	err = fdrt_md_setup(a, FDRT_MD_INJECT_NONE);
+	if (!err)
+		err = fdrt_md_setup(b, FDRT_MD_INJECT_NONE);
+	if (!err)
+		err = fdrt_md_preempt_once(a, control_cpu);
+	if (!err)
+		err = fdrt_md_preempt_once(b, control_cpu);
+	if (!err && (a->preempts != 1 || b->preempts != 1)) {
+		pr_err("FDRT: FAIL md lifecycle preempt counts %lu/%lu\n",
+		       a->preempts, b->preempts);
+		err = -EIO;
+	}
+	if (!err) {
+		WRITE_ONCE(a->s->shared_words[0], 1UL);
+		WRITE_ONCE(b->s->shared_words[0], 1UL);
+		err = fdrt_md_run_to_exit(a);
+		err2 = fdrt_md_run_to_exit(b);
+		if (!err)
+			err = err2;
+	}
+	fdrt_md_cleanup(a);
+	fdrt_md_cleanup(b);
+	if (!err && (a->s || b->s || a->prog.obj.cptr || a->shared.obj.cptr ||
+		     b->prog.obj.cptr || b->shared.obj.cptr)) {
+		pr_err("FDRT: FAIL md lifecycle cleanup residue\n");
+		err = -EIO;
+	}
+	return err;
+}
+
+static int fdrt_md_lifecycle_stress(struct fdrt_md_domain *a,
+				    struct fdrt_md_domain *b, int control_cpu)
+{
+	for (int cycle = 0; cycle < FDRT_MD_LIFECYCLE_CYCLES; cycle++) {
+		int err = fdrt_md_lifecycle_cycle(a, b, control_cpu);
+
+		if (err) {
+			pr_err("FDRT: FAIL md lifecycle cycle=%d err=%d\n", cycle, err);
+			return err;
+		}
+		pr_info("FDRT: md lifecycle cycle %d PASS\n", cycle);
+	}
+	pr_info("FDRT: multi-domain lifecycle stress PASS cycles=%d\n",
+		FDRT_MD_LIFECYCLE_CYCLES);
+	return 0;
+}
+
+static int fdrt_md_vspace_lending_check(int expected, const char *what)
+{
+	int nr = (int)l4h_bootinfo->nr_vspaces;
+	unsigned long *vs;
+	int n = 0, err = 0;
+
+	vs = kcalloc(nr, sizeof(*vs), GFP_KERNEL);
+	if (!vs)
+		return -ENOMEM;
+	l4h_vspace_put(0);
+	while (n < nr && (vs[n] = l4h_vspace_get()))
+		n++;
+	if (n != expected) {
+		pr_err("FDRT: FAIL md vspace %s count=%d expected=%d\n",
+		       what, n, expected);
+		err = -EIO;
+	}
+	for (int i = 0; i < n; i++)
+		l4h_vspace_put(vs[i]);
+	kfree(vs);
+	return err ?: n;
+}
+
+static int fdrt_md_vspace_capacity_validation(struct fdrt_md_domain *a,
+					      struct fdrt_md_domain *b, int control_cpu)
+{
+	int expected = (int)l4h_bootinfo->nr_vspaces - (int)nr_cpu_ids;
+	int first, again, err;
+
+	if (expected <= 0) {
+		pr_err("FDRT: FAIL md vspace pool too small nr=%llu cpus=%u\n",
+		       l4h_bootinfo->nr_vspaces, nr_cpu_ids);
+		return -ENODEV;
+	}
+	first = fdrt_md_vspace_lending_check(expected, "exhaustion");
+	if (first < 0)
+		return first;
+	pr_info("FDRT: md vspace exhaustion PASS lent=%d reserved_cpus=%u\n",
+		first, nr_cpu_ids);
+	again = fdrt_md_vspace_lending_check(expected, "recovery");
+	if (again < 0)
+		return again;
+	if (again != first)
+		return -EIO;
+	err = fdrt_md_lifecycle_cycle(a, b, control_cpu);
+	if (err) {
+		pr_err("FDRT: FAIL md vspace functional recovery err=%d\n", err);
+		return err;
+	}
+	pr_info("FDRT: multi-domain vspace capacity PASS lent=%d\n", first);
 	return 0;
 }
 
@@ -1100,15 +1220,15 @@ static int fdrt_md_orchestrator(void *data)
 	fdrt_md_init_domain(&a, 0, foreign0, FDRT_MD_MAGIC0);
 	fdrt_md_init_domain(&b, 1, foreign1, FDRT_MD_MAGIC1);
 
-	err = fdrt_md_rollback_validation(&a, &b, control_cpu);
+	err = fdrt_md_lifecycle_stress(&a, &b, control_cpu);
+	if (!err)
+		err = fdrt_md_vspace_capacity_validation(&a, &b, control_cpu);
+	if (!err)
+		err = fdrt_md_rollback_validation(&a, &b, control_cpu);
 	fdrt_md_cleanup(&a);
 	fdrt_md_cleanup(&b);
-	if (!err) {
-		memset(&a.gp, 0, sizeof(a.gp));
-		memset(&b.gp, 0, sizeof(b.gp));
-		a.preempts = b.preempts = 0;
+	if (!err)
 		err = fdrt_md_concurrency_validation(&a, &b, control_cpu);
-	}
 	fdrt_md_cleanup(&a);
 	fdrt_md_cleanup(&b);
 	if (a.s || b.s)

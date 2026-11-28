@@ -94,7 +94,7 @@ def compile_check() -> None:
             "#pragma once\nstatic inline void preempt_disable(void) {}\nstatic inline void preempt_enable(void) {}\n"
         )
         (inc / "linux/slab.h").write_text(
-            "#pragma once\n#include <stddef.h>\nvoid *kzalloc(size_t, unsigned int);\nvoid kfree(const void *);\n"
+            "#pragma once\n#include <stddef.h>\nvoid *kzalloc(size_t, unsigned int);\nvoid *kcalloc(size_t, size_t, unsigned int);\nvoid kfree(const void *);\n"
         )
         (inc / "linux/string.h").write_text(
             "#pragma once\n#include <string.h>\n"
@@ -114,7 +114,7 @@ def compile_check() -> None:
             "#define L4H_ROOT_DEPTH 20\n#define L4H_SLOT_VCPU(v) (64 + (v) * 8)\n#define L4H_VCPU_EP 1\n#define L4H_VCPU_IPI 5\n#define L4H_BADGE_TIMER (1ull << 0)\n#define L4H_BADGE_IPI (1ull << 1)\n#define L4H_CPTR(root) (root)\n#define READ_ONCE(x) (x)\n#define WRITE_ONCE(x,v) ((x) = (v))\n"
             "extern const int l4h_pt_level_obj[L4H_NR_PT_LEVELS];\n"
             "struct l4h_obj { unsigned long cptr; void *chunk; unsigned long pad; };\n"
-            "struct l4h_bootinfo { unsigned long ram_base_va; };\n"
+            "struct l4h_bootinfo { unsigned long ram_base_va; unsigned long long nr_vspaces; };\n"
             "extern const struct l4h_bootinfo *l4h_bootinfo;\n"
             "struct l4h_uctx { unsigned long tcb, reply, fault_ep; int fault_ep_vcpu; int sc_vcpu; int state; int stop; unsigned long vspace; unsigned long badge; unsigned long fault_addr; unsigned long fault_ip; unsigned long fault_code; unsigned long exc_number; int regs_valid; int regs_dirty; int fp_state; };\n"
             "struct l4h_vcpu { int id; int online; unsigned long ktcb, ep, ntfn, sc_u; void *evt; void *ipcbuf; unsigned long long timer_deadline; unsigned long ipi_pending; unsigned long ntfn_pending; int irqs_enabled; int irqs_pending; int in_irq; int in_console; struct l4h_uctx *sc_owner; };\n"
@@ -280,6 +280,9 @@ def main() -> None:
         "fdrt_md_concurrency_evidence", "overlapping < 4", "a->preempts != 1 || b->preempts != 1",
         "fdrt_md_orchestrator", "control vCPU plus two foreign vCPUs", "kthread_bind(t, control_cpu)",
         "atomic_set(&d->signal_arm, 1)", "atomic_set(&d->signal_arm, 0)", "l4h_poll_events",
+        "fdrt_md_lifecycle_stress", "FDRT_MD_LIFECYCLE_CYCLES 8", "multi-domain lifecycle stress PASS",
+        "fdrt_md_vspace_capacity_validation", "l4h_bootinfo->nr_vspaces", "md vspace exhaustion PASS",
+        "multi-domain vspace capacity PASS", "FDRT_MD_INJECT_ROUNDS 2",
     ]:
         need(runtime, phrase, f"multi-domain probe missing {phrase}")
     md_cleanup = runtime.split("static int fdrt_md_cleanup_thread", 1)[1].split("static void fdrt_md_cleanup", 1)[0]
@@ -326,6 +329,8 @@ def main() -> None:
     need(harness, "FDRT: fsgs PASS", "real harness does not require fs/gs proof")
     need(harness, "FDRT: timer PASS", "real harness does not require timer proof")
     need(harness, "FDRT: user exception PASS", "real harness does not require user exception proof")
+    need(harness, "FDRT: multi-domain lifecycle stress PASS", "real harness does not require lifecycle stress proof")
+    need(harness, "FDRT: multi-domain vspace capacity PASS", "real harness does not require VSpace capacity proof")
     need(harness, "FDRT: multi-domain rollback PASS", "real harness does not require rollback proof")
     need(harness, "FDRT: multi-domain concurrency PASS", "real harness does not require concurrency proof")
     need(harness, "FDRT: multi-domain PASS", "real harness does not require multi-domain completion")

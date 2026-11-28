@@ -87,6 +87,8 @@ docker run "${docker_args[@]}" \
     grep -aq "FDRT: timer PASS" build/qemu.log
     grep -aq "FDRT: syscall/fault/resume PASS" build/qemu.log
     grep -aq "FDRT: user exception PASS" build/qemu.log
+    grep -aq "FDRT: multi-domain lifecycle stress PASS" build/qemu.log
+    grep -aq "FDRT: multi-domain vspace capacity PASS" build/qemu.log
     grep -aq "FDRT: multi-domain rollback PASS" build/qemu.log
     grep -aq "FDRT: multi-domain concurrency PASS" build/qemu.log
     grep -aq "FDRT: multi-domain PASS" build/qemu.log

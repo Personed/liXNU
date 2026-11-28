@@ -23,6 +23,23 @@ def main() -> None:
     if len(sys.argv) != 2:
         fail("usage: test-l4h-production-primitives.py L4H_SRC")
     src = pathlib.Path(sys.argv[1])
+    required = [
+        "include/l4h/guest.h",
+        "include/l4h/abi.h",
+        "guest/linux/arch/l4h/kernel/ksyms.c",
+        "guest/linux/arch/l4h/kernel/vspace.c",
+        "guest/linux/arch/l4h/kernel/time.c",
+        "guest/linux/arch/l4h/kernel/smp.c",
+        "guest/linux/arch/l4h/kernel/caps.c",
+        "guest/provider/user.c",
+        "guest/provider/sys.c",
+        "guest/provider/events.c",
+        "host/l4h-vmmgr/src/guest.rs",
+        "host/l4h-vmmgr/src/main.rs",
+    ]
+    missing = [name for name in required if not (src / name).is_file()]
+    if missing:
+        fail("L4H_SRC lacks required sparse paths (add host/l4h-vmmgr/src): " + ", ".join(missing))
     doc = DOC.read_text()
     need(doc, PIN, "assessment does not pin upstream")
     need(doc, "does **not** implement or freeze a machine ABI", "assessment scope is not conservative")
@@ -45,6 +62,13 @@ def main() -> None:
         fail("assessment is stale: upstream now has an ordinary PML4 object type")
     for needle in ["L4H_OBJ_PT", "L4H_OBJ_PD", "L4H_OBJ_PDPT", "L4H_NR_PT_LEVELS 3"]:
         need(guest_h, needle, f"guest ABI lacks expected paging evidence {needle}")
+    obj_table = sys_c.split("static const seL4_Word obj_type", 1)[1].split("};", 1)[0]
+    if "PML4Object" in obj_table:
+        fail("assessment is stale: provider object translation now includes a root PML4 type")
+    need(obj_table, "[L4H_OBJ_PDPT] = seL4_X86_PDPTObject", "provider x86 PDPT translation evidence changed")
+    pt_map = sys_c.split("int l4h_pt_map", 1)[1].split("int l4h_tcb_configure_user", 1)[0]
+    if "PML4" in pt_map:
+        fail("assessment is stale: l4h_pt_map now handles a root PML4 type")
     need(abi_h, "L4H_SLOT_ASID_POOL      4   /* reserved */", "ASID-pool slot evidence changed")
     need(abi_h, "pre-assigned (ASID-bearing) VSpace", "VSpace pool evidence changed")
     need(host_guest, "object_cap::<cap_type::VSpace>(alloc, PML4_BP)", "host does not create pool PML4s as assessed")

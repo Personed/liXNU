@@ -122,7 +122,7 @@ Risks include dropped or duplicated clockevents, early/late foreign deadlines, s
 ### Evidence
 
 - The provider exposes object allocation and free with accounting of chunks/slots (`guest/linux/arch/l4h/kernel/caps.c:661-713`), capability operations (`include/l4h/guest.h:47-56`), paging operations (`include/l4h/guest.h:64-96`), and user-context state/register operations (`include/l4h/guest.h:190-276`).
-- The probe validated a rollback order for one synthetic context: unmap/free frames before returning the borrowed VSpace, then suspend/deschedule and destroy objects. That is evidence for a single controlled context only.
+- The probe validated a rollback order for one synthetic context: suspend/deschedule the context before touching its memory objects, unmap/free frames before returning the borrowed VSpace, and only then destroy the remaining slots/objects and call `l4h_vspace_put()`. That is evidence for a single controlled context only.
 - `l4h_user_run()` assumes the caller runs on the vCPU named by `fault_ep_vcpu` and coordinates scheduling through per-vCPU `SC_U` ownership (`include/l4h/guest.h:235-240`, `guest/provider/user.c:253-284`).
 - Notification state is shared per vCPU memory, not a per-domain queue (`include/l4h/guest.h:161-165`, `guest/provider/user.c:332-359`).
 

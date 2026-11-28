@@ -11,6 +11,7 @@ fdrt_user_after_getpid:
 	movq	$0x500000, %rbx		/* deliberately unmapped: VM fault */
 	movq	(%rbx), %rcx		/* zero page is mapped by the supervisor */
 	movq	%rax, %rdi		/* exit(resumed getpid return value) */
+	addq	%rcx, %rdi		/* zero only if the faulting load really reran */
 	movq	$60, %rax
 	syscall
 1:	jmp	1b

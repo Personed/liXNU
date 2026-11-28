@@ -211,7 +211,11 @@ def main() -> None:
         need(runtime, sym, f"runtime probe does not exercise {sym}")
     for phrase in ["L4H_STOP_SYSCALL", "L4H_STOP_PAGEFAULT", "FDRT_GETPID_RESULT", "post-fault exit"]:
         need(runtime, phrase, f"runtime probe missing {phrase}")
-    need(runtime, "s->u.sc_vcpu = -1", "runtime probe does not initialize scheduling ownership")
+    init = runtime.split("static int __init fdrt_init", 1)[1].split("static void __exit", 1)[0]
+    if "s->u.sc_vcpu = -1" not in init:
+        fail("runtime init does not initialize scheduling ownership")
+    if init.index("s->u.sc_vcpu = -1") > init.index("err = fdrt_prepare_context(s)"):
+        fail("runtime scheduling ownership is initialized too late")
     if re.search(r"\bseL4_", runtime):
         fail("runtime probe uses direct libsel4 calls")
 

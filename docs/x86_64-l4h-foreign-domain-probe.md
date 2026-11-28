@@ -13,9 +13,9 @@ Pinned upstream evidence: `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c2
 - borrows one empty process VSpace with `l4h_vspace_get()` and returns it only after unmapping/freeing the probe frames and page-table objects;
 - copies a small x86_64 instruction page into the borrowed VSpace through module-visible capability and paging exports;
 - creates a module-owned TCB/reply/fault-endpoint context using the pinned `struct l4h_uctx` layout;
-- runs it with `l4h_user_run()`, traps a synthetic `getpid` syscall, returns `777`, then writes a spinning rendezvous marker in a shared read-write page. A pinned kernel thread on another online vCPU waits for that marker before repeatedly signaling the target vCPU notification slot until release. The supervisor accepts preemption only when the preempted register state is inside the spin loop, the interrupt carries the reasonless IPI badge, the context is preempted, and the sending vCPU is foreign. The probe requires a preempted interrupt stop carrying the reasonless IPI badge, writes a separate release flag through the kernel alias only after that proof, resumes the same context, then traps a page fault at `0x500000`, maps a zero page there, resumes the faulting instruction, and requires a later `exit(777)` syscall as the post-fault marker;
-- clears timer-only interrupt-stop badges without polling them away, preserving a concurrent or already-collected reasonless IPI badge; it distinguishes local events from the probe signal by badge/reason state and treats the `L4H_SLOT_VCPU(cpu)+L4H_VCPU_IPI` slot as an internal-ABI hypothesis validated only for this harness rather than a stable module interface;
-- suspends/deschedules the context and rolls back slots, objects, and the borrowed VSpace.
+- runs it with `l4h_user_run()`, traps a synthetic `getpid` syscall, returns `777`, writes a pinned x87/SSE XSAVE image through `l4h_fpu_write()`, and initializes fs/gs bases through the module-visible register array. The user context proves supervisor-to-user transfer by recording XMM0/fs/gs values in the shared page, then uses `wrfsbase`/`wrgsbase` and an XMM1 write to prove user-to-supervisor transfer through `l4h_user_sync_seg()` and `l4h_fpu_read()` at the next syscall stop. FSGSBASE absence is an explicit harness failure rather than a skip;
+- after the ABI synchronization syscall, uses the existing spinning-rendezvous proof: a pinned kernel thread on another online vCPU waits for the marker and an in-spin heartbeat before sending exactly one signal to the target vCPU notification slot. The supervisor accepts preemption only when the preempted register state is inside the spin loop, the interrupt carries the reasonless IPI badge, the context is preempted, and the sending vCPU is foreign. It then arms a short one-shot deadline with `l4h_timer_arm()` only after saving the existing `l4h_vcpu.timer_deadline`; the same proven spin loop then proves that the TIMER badge preempts coherent user execution distinctly from IPI/syscall/fault; the probe requires the interrupted IP in that loop and a TSC value at or after the armed deadline before accepting the event, after which the probe restores the saved Linux clockevent deadline. Restoring a past or future deadline causes the Linux clockevent notification to fire again rather than silently dropping it; the controlled window is short, but this remains a harness-specific shared-resource proof rather than a general timer ownership API. The context then traps a page fault at `0x500000`, maps a zero page there, resumes the faulting instruction, and requires a later `exit(777)` syscall as the post-fault marker;
+- rewrites the post-exit instruction pointer to a controlled `ud2`, requires `L4H_STOP_EXCEPTION` with exception number 6 and coherent IP/RAX/RDI state synchronized by `l4h_user_sync_regs()`, and treats that as isolation/diagnostic evidence only, not exception recovery. It then suspends/deschedules the context and rolls back slots, objects, and the borrowed VSpace.
 
 The runtime probe deliberately performs **no direct libsel4 invocation**. It uses the module-visible provider operations exported by the pinned guest kernel. That distinguishes it from upstream `tests/guest/abitest`, which remains a useful test-only template but runs below Linux with direct libsel4 calls and interrupts off. The probe is still synthetic and small; it is not yet a concurrent FKI implementation.
 
@@ -26,8 +26,9 @@ The artifact must not be read as proof of these capabilities:
 1. **Independent VSpace ownership.** `l4h_vspace_get()` borrows a finite process-VSpace pool entry and must return it; it does not create an independently owned, unlimited domain VSpace.
 2. **Scheduling/priority control.** `l4h_tcb_sched()`, `l4h_tcb_bind_notification()`, and `l4h_sc_unbind()` are provider operations in the pin but are not exported by `arch/l4h/kernel/ksyms.c` for external modules. `l4h_user_run()` internally binds the current vCPU user scheduling context, but that is not a general exported priority/scheduling API.
 3. **Production cross-vCPU interruption/IPI semantics.** One synthetic reasonless notification through `l4h_signal()` and the internal IPI slot is validated in this harness, but `l4h_send_ipi()` is not established as a module-safe export, the slot layout is not a stable ABI guarantee, and Linux-generic SMP/IPI behavior under concurrent foreign-domain execution remains unvalidated.
-4. **Concurrent FKI integration.** The probe runs one synthetic context during module initialization. It does not implement FKI transactions, concurrent user tasks, XNU memory ownership, exception ownership, or production rollback semantics.
-5. **XNU integration.** No XNU code, patch, stable ABI, boot artifact, physical-host claim, or production safety claim is implied.
+4. **Stable machine ABI.** The FPU/fsgs/timer/exception results are evidence for a future minimum machine ABI, using the pinned 832-byte x87/SSE XSAVE layout and this harness CPU profile. They are not a stable ABI contract, do not cover AVX/AVX-512 or feature negotiation, and do not make the internal IPI slot or shared timer ownership production interfaces.
+5. **Concurrent FKI integration.** The probe runs one synthetic context during module initialization. It does not implement FKI transactions, concurrent user tasks, XNU memory ownership, exception ownership, or production rollback semantics.
+6. **XNU integration.** No XNU code, patch, stable ABI, boot artifact, physical-host claim, or production safety claim is implied.
 
 If these gaps cannot be closed with existing exports, the minimum required upstream/provider modification must be reported and reviewed before implementation.
 
@@ -62,7 +63,7 @@ The harness verifies facts by file: object/slot exports in `caps.c`, provider ex
 3. extracts `sdk.erofs` and builds both probe modules as external modules;
 4. packages a busybox initramfs containing the modules and `init-fdrt`;
 5. boots the pinned L4H/seL4 system in QEMU with the SDK exposed as `/dev/l4hsdk` (the harness uses TCG plus upstream's xAPIC/no-PCID kernel variant so nested or feature-limited development hosts are handled without modifying upstream);
-6. provisions two dom0 vCPUs and requires the capability probe pass marker, `FDRT: cross-vcpu preempt PASS`, `FDRT: syscall/fault/resume PASS`, and final `FDRT: PASS` in the QEMU log.
+6. provisions two dom0 vCPUs and requires the capability probe pass marker, `FDRT: fpu PASS`, `FDRT: fsgs PASS`, `FDRT: cross-vcpu preempt PASS`, `FDRT: timer PASS`, `FDRT: syscall/fault/resume PASS`, `FDRT: user exception PASS`, and final `FDRT: PASS` in the QEMU log.
 
 Run it on an x86_64 host with Docker. `/dev/kvm` is optional and unused by the TCG harness:
 
@@ -82,7 +83,23 @@ This harness is intentionally outside normal CI because it downloads and builds 
 
 ## Validated local result
 
-On 2026-11-28 the simplified cross-vCPU harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and two dom0 vCPUs. The runtime/harness content was the tree at validation commit `8f8849ed221cf762585662c70141f2c54cf7e1dc`; this documentation note is added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
+On 2026-11-28 the machine-ABI harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and two dom0 vCPUs. The runtime/harness content was the tree at validation commit `5ed9359c9cc16dc38e2dc21d9b4e8e44831b31e8`; this documentation note is added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
+
+```text
+FDRT: SDK 6.18.65-l4h
+l4h_fdprobe: PASS capability-probe
+FDRT: fpu PASS
+FDRT: fsgs PASS
+FDRT: cross-vcpu preempt PASS
+FDRT: timer PASS
+FDRT: syscall/fault/resume PASS
+FDRT: user exception PASS
+FDRT: PASS
+```
+
+The run also showed the pinned FPU transfer size as 832 bytes. This validates only the small synthetic module-visible machine-ABI evidence above. It does not establish a stable machine ABI; it does not cover AVX/AVX-512 or feature negotiation, independent VSpace ownership, production scheduling/priority or general IPI semantics, a private timer/clockevent ownership API, concurrent FKI integration, XNU compatibility, production use, or physical-host support.
+
+Earlier, on 2026-11-28 the simplified cross-vCPU harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and two dom0 vCPUs. The runtime/harness content was the tree at validation commit `8f8849ed221cf762585662c70141f2c54cf7e1dc`; this documentation note is added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
 
 ```text
 FDRT: SDK 6.18.65-l4h

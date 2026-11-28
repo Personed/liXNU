@@ -120,8 +120,8 @@ def compile_check() -> None:
             "int l4h_tcb_configure_user(unsigned long, unsigned long, unsigned long);\n"
             "int l4h_tcb_set_space(unsigned long, unsigned long, unsigned long, unsigned long);\n"
             "int l4h_tcb_set_flags(unsigned long, unsigned long, unsigned long);\n"
-            "int l4h_tcb_suspend(unsigned long);\nunsigned long l4h_fpu_state_size(void);\n"
-            "int l4h_user_run(struct l4h_uctx *, unsigned long *, int);\n"
+            "int l4h_tcb_suspend(unsigned long);\nunsigned long l4h_fpu_state_size(void);\nint l4h_fpu_read(struct l4h_uctx *, void *, unsigned long);\nint l4h_fpu_write(struct l4h_uctx *, const void *, unsigned long);\nvoid l4h_timer_arm(unsigned long long);\n"
+            "int l4h_user_run(struct l4h_uctx *, unsigned long *, int);\nvoid l4h_user_sync_regs(struct l4h_uctx *, unsigned long *);\nvoid l4h_user_sync_seg(struct l4h_uctx *, unsigned long *);\n"
             "void l4h_user_mark_dirty(struct l4h_uctx *, int);\n"
             "void l4h_user_deschedule(struct l4h_uctx *);\nvoid l4h_poll_events(void);\nvoid l4h_signal(unsigned long);\n"
         )
@@ -236,13 +236,29 @@ def main() -> None:
         "l4h_user_deschedule",
     ]:
         need(runtime, sym, f"runtime probe does not exercise {sym}")
-    for phrase in ["L4H_STOP_SYSCALL", "L4H_STOP_PAGEFAULT", "FDRT_GETPID_RESULT", "post-fault exit", "l4h_signal", "L4H_VCPU_IPI", "L4H_BADGE_IPI", "cross-vcpu preempt PASS"]:
+    for phrase in [
+        "L4H_STOP_SYSCALL", "L4H_STOP_PAGEFAULT", "L4H_STOP_EXCEPTION", "FDRT_GETPID_RESULT", "post-fault exit",
+        "l4h_signal", "L4H_VCPU_IPI", "L4H_BADGE_IPI", "cross-vcpu preempt PASS",
+        "l4h_fpu_read", "l4h_fpu_write", "l4h_fpu_state_size", "FDRT_FPU_XSAVE_SIZE 832",
+        "FDRT_XSAVE_XMM0", "FDRT_XSAVE_XMM1", "FDRT_XSAVE_XSTATE_BV", "fpu PASS",
+        "l4h_user_sync_seg", "FDRT_GP_FS_BASE 21", "FDRT_GP_GS_BASE 22", "FDRT_USER_FS", "FDRT_USER_GS", "fsgs PASS",
+        "l4h_timer_arm", "timer_saved_deadline", "fdrt_restore_timer", "timer PASS",
+        "l4h_user_sync_regs", "exc_number != 6", "user exception PASS",
+    ]:
         need(runtime, phrase, f"runtime probe missing {phrase}")
     need(runtime, "shared_words[1]", "runtime probe lacks user-running rendezvous")
+    need(runtime, "shared_words[8]", "runtime probe lacks in-spin heartbeat rendezvous")
+    need(runtime, "fdrt_timer_event", "runtime probe lacks coalesced timer consumption")
+    need(runtime, "timer_was_armed", "runtime probe does not capture timer arming before IPI handling")
     need(runtime, "fdrt_user_spin - fdrt_user_prog", "runtime probe lacks preempted spin-IP evidence")
     need(runtime, "l4h_user_run(&s->u, gp, 1)", "runtime probe does not read registers on interrupt")
     need(runtime, "fdrt_clear_badges", "runtime probe does not clear timer and IPI badges separately")
     need(runtime, "iter < 1024", "runtime probe lacks sufficient causal retry budget")
+    need(runtime, "WRITE_ONCE(s->shared_words[0], 1UL)", "runtime probe lacks timer release marker")
+    need(runtime, "fdrt_rdtsc() < s->timer_deadline", "runtime probe lacks timer deadline causality")
+    need(runtime, "l4h_timer_arm(s->timer_saved_deadline)", "runtime probe does not restore the Linux vCPU deadline")
+    if runtime.index("s->timer_saved_deadline = l4h_vcpus[s->cpu].timer_deadline") > runtime.index("l4h_timer_arm(s->timer_deadline)"):
+        fail("runtime probe does not save the Linux vCPU deadline before overwriting it")
     init = runtime.split("static int __init fdrt_init", 1)[1].split("static void __exit", 1)[0]
     if "s->u.sc_vcpu = -1" not in init:
         fail("runtime init does not initialize scheduling ownership")
@@ -257,13 +273,23 @@ def main() -> None:
     need(user_asm, "addq\t%rcx, %rdi", "user probe does not prove the faulting load resumed")
     need(user_asm, "movq\t$1, 8(%r13)", "user probe does not write the spinning rendezvous")
     need(user_asm, "fdrt_user_spin_end:", "user probe does not delimit the spin loop")
+    for phrase in [
+        "rdfsbase %r8", "rdgsbase %r9", "wrfsbase %r8", "wrgsbase %r9",
+        "movq\t%xmm0, %r8", "movq\t%rax, %xmm1", "cpuid", "fdrt_user_nofsgs",
+        "ud2", "incq\t64(%r13)",
+    ]:
+        need(user_asm, phrase, f"user probe missing machine-ABI evidence {phrase}")
+    need(harness, "FDRT: fpu PASS", "real harness does not require FPU proof")
+    need(harness, "FDRT: fsgs PASS", "real harness does not require fs/gs proof")
+    need(harness, "FDRT: timer PASS", "real harness does not require timer proof")
+    need(harness, "FDRT: user exception PASS", "real harness does not require user exception proof")
     compile_check()
     validator_source = pathlib.Path(__file__).read_text()
     need(validator_source, "L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_NOTIFICATION = 3", "stub object constants differ from pin")
     need(probe, "L4H_OBJ_ENDPOINT", "probe endpoint constant reference missing")
     print("constants=pin-match L4H_OBJ_TCB=1 L4H_OBJ_ENDPOINT=2 L4H_OBJ_REPLY=6 L4H_RIGHTS_ALL=15")
     print(f"L4H_FOREIGN_DOMAIN_PROBE_PASS pin={PIN}")
-    print("gaps=independent-vspace-ownership,scheduling-priority,production-cross-vcpu-ipi-semantics,concurrent-fki,xnu,production,physical-host")
+    print("gaps=independent-vspace-ownership,scheduling-priority,production-cross-vcpu-ipi-semantics,stable-machine-abi,concurrent-fki,xnu,production,physical-host")
 
 
 if __name__ == "__main__":

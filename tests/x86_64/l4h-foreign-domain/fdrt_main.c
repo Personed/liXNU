@@ -365,7 +365,10 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 					WRITE_ONCE(s->shared_words[0], 1UL);
 					pr_info("FDRT: cross-vcpu preempt PASS\n");
 				}
-				fdrt_clear_badges(s, L4H_BADGE_TIMER | L4H_BADGE_IPI);
+				if (s->timer_armed && !s->timer_seen)
+					fdrt_clear_badges(s, L4H_BADGE_IPI);
+				else
+					fdrt_clear_badges(s, L4H_BADGE_TIMER | L4H_BADGE_IPI);
 				continue;
 			}
 			if ((pending & L4H_BADGE_TIMER) && s->timer_armed && !s->timer_seen) {
@@ -375,10 +378,10 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 					       s->u.state, gp[L4H_GP_IP], timer_spin_start, timer_spin_end, pending);
 					return -EIO;
 				}
+				fdrt_clear_badges(s, L4H_BADGE_TIMER);
 				fdrt_restore_timer(s);
 				s->timer_seen = true;
 				WRITE_ONCE(s->shared_words[5], 1UL);
-				fdrt_clear_badges(s, L4H_BADGE_TIMER);
 				pr_info("FDRT: timer PASS\n");
 				continue;
 			}

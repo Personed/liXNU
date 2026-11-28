@@ -82,7 +82,7 @@ This harness is intentionally outside normal CI because it downloads and builds 
 
 ## Validated local result
 
-The simplified cross-vCPU runtime/harness validation commit is recorded by the follow-up documentation commit in this branch. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
+On 2026-11-28 the simplified cross-vCPU harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and two dom0 vCPUs. The runtime/harness content was the tree at validation commit `8f8849ed221cf762585662c70141f2c54cf7e1dc`; this documentation note is added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
 
 ```text
 FDRT: SDK 6.18.65-l4h

@@ -154,8 +154,9 @@ static int fdrt_signal_thread(void *data)
 		l4h_signal(L4H_CPTR(L4H_SLOT_VCPU(s->cpu) + L4H_VCPU_IPI));
 		WRITE_ONCE(s->signal_counter, READ_ONCE(s->shared_words[2]));
 		WRITE_ONCE(s->signal_counter_seq, seq);
-		while (!kthread_should_stop() && !READ_ONCE(s->shared_words[0]) &&
-		       READ_ONCE(s->shared_words[3]) != seq)
+		for (int wait = 0; wait < 20 &&
+		     !kthread_should_stop() && !READ_ONCE(s->shared_words[0]) &&
+		     READ_ONCE(s->shared_words[3]) != seq; wait++)
 			msleep(1);
 	}
 	return 0;
@@ -224,10 +225,10 @@ static int fdrt_expect_syscall(struct fdrt_state *s, unsigned long *gp,
 	return 0;
 }
 
-static void fdrt_clear_test_badges(struct fdrt_state *s)
+static void fdrt_clear_badges(struct fdrt_state *s, unsigned long badges)
 {
-	__atomic_and_fetch(&l4h_vcpus[s->cpu].ntfn_pending,
-			   ~(L4H_BADGE_TIMER | L4H_BADGE_IPI), __ATOMIC_ACQ_REL);
+	__atomic_and_fetch(&l4h_vcpus[s->cpu].ntfn_pending, ~badges,
+			   __ATOMIC_ACQ_REL);
 }
 
 static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
@@ -242,14 +243,14 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 	gp[L4H_GP_EFLAGS] = FDRT_USER_RFLAGS;
 	l4h_user_mark_dirty(&s->u, 1);
 
-	for (int iter = 0; iter < 64; iter++) {
+	for (int iter = 0; iter < 1024; iter++) {
 		l4h_user_run(&s->u, gp, 1);
 		if (s->u.stop == L4H_STOP_INTERRUPT) {
 			unsigned long pending = READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending);
 
 			if (!(pending & L4H_BADGE_IPI)) {
 				pr_info("FDRT: local interrupt ignored pending=%lx\n", pending);
-				fdrt_clear_test_badges(s);
+				fdrt_clear_badges(s, L4H_BADGE_TIMER);
 				continue;
 			}
 			if (!atomic_read(&s->signal_sent) ||
@@ -285,7 +286,7 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 						gp[L4H_GP_IP], spin_start, spin_end, counter_ready, advanced);
 				}
 			}
-			fdrt_clear_test_badges(s);
+			fdrt_clear_badges(s, L4H_BADGE_TIMER | L4H_BADGE_IPI);
 			continue;
 		}
 		switch (stage) {

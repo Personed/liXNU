@@ -160,6 +160,7 @@ def main() -> None:
     vspace = (src / "guest/linux/arch/l4h/kernel/vspace.c").read_text()
     abitest = (src / "tests/guest/abitest/sel4.c").read_text()
     guest_h = (src / "include/l4h/guest.h").read_text()
+    abi_h = (src / "include/l4h/abi.h").read_text()
 
     enum_m = re.search(r"enum l4h_obj_type\s*\{(?P<body>.*?)\};", guest_h, re.S)
     if not enum_m:
@@ -178,6 +179,12 @@ def main() -> None:
         if obj_values.get(name) != expected:
             fail(f"pinned {name} is {obj_values.get(name)}, expected {expected}")
     need(guest_h, "#define L4H_RIGHTS_ALL		15", "pinned L4H_RIGHTS_ALL is not 15")
+    for phrase in [
+        "#define L4H_SLOT_VCPU_BASE      64", "#define L4H_VCPU_STRIDE         8",
+        "#define L4H_VCPU_EP             1", "#define L4H_VCPU_IPI            5",
+        "#define L4H_BADGE_TIMER", "#define L4H_BADGE_IPI",
+    ]:
+        need(abi_h, phrase, f"pinned ABI constant missing/changed: {phrase}")
 
     for sym in ["l4h_obj_alloc", "l4h_obj_free", "l4h_slot_alloc", "l4h_slot_delete"]:
         need(caps, f"EXPORT_SYMBOL_GPL({sym});", f"missing caps export {sym}")
@@ -234,9 +241,11 @@ def main() -> None:
     need(runtime, "shared_words[1]", "runtime probe lacks user-running rendezvous")
     need(runtime, "fdrt_user_spin - fdrt_user_prog", "runtime probe lacks preempted spin-IP evidence")
     need(runtime, "l4h_user_run(&s->u, gp, 1)", "runtime probe does not read registers on interrupt")
-    need(runtime, "fdrt_clear_test_badges", "runtime probe does not preserve concurrent IPI evidence while clearing timer badges")
+    need(runtime, "fdrt_clear_badges", "runtime probe does not clear timer and IPI badges separately")
     need(runtime, "signal_counter_seq", "runtime probe lacks post-signal spin-counter evidence")
     need(runtime, "unproven IPI retry", "runtime probe does not retry unproven IPI delivery")
+    need(runtime, "wait < 20", "runtime probe lacks bounded ACK retransmission wait")
+    need(runtime, "iter < 1024", "runtime probe lacks sufficient causal retry budget")
     init = runtime.split("static int __init fdrt_init", 1)[1].split("static void __exit", 1)[0]
     if "s->u.sc_vcpu = -1" not in init:
         fail("runtime init does not initialize scheduling ownership")
@@ -247,6 +256,7 @@ def main() -> None:
 
     harness = (ROOT / "tests/x86_64/run-l4h-real-probe.sh").read_text()
     need(harness, "L4H_DOM0_VCPUS=2", "real harness does not provision two dom0 vCPUs")
+    need(harness, "grep -aq \"FDRT: FAIL\"", "real harness does not reject probe failure markers")
     need(user_asm, "addq\t%rcx, %rdi", "user probe does not prove the faulting load resumed")
     need(user_asm, "movq\t$1, 8(%r13)", "user probe does not write the spinning rendezvous")
     need(user_asm, "fdrt_user_spin_end:", "user probe does not delimit the spin loop")

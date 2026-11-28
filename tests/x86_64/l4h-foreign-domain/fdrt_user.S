@@ -3,8 +3,8 @@
 	.section .rodata, "a"
 	.balign 16
 	.globl fdrt_user_prog, fdrt_user_after_getpid, fdrt_user_abi_sync, fdrt_user_nofsgs
-	.globl fdrt_user_spin, fdrt_user_spin_end, fdrt_user_timer_spin, fdrt_user_timer_spin_end
-	.globl fdrt_user_ud2, fdrt_user_end
+	.globl fdrt_user_spin, fdrt_user_spin_end
+	.globl fdrt_user_ud2, fdrt_user_ud2_fault, fdrt_user_end
 fdrt_user_prog:
 	movq	$39, %rax		/* getpid: must trap */
 	movq	$-1, %rdx		/* would otherwise be an seL4 syscall number */
@@ -19,6 +19,9 @@ fdrt_user_after_getpid:
 	movq	$0x600000, %r13		/* shared page */
 	movq	%xmm0, %r8		/* supervisor-written FPU state evidence */
 	movq	%r8, 16(%r13)
+	fnstcw	48(%r13)		/* supervisor-written x87 control evidence */
+	movw	$0x037e, 56(%r13)
+	fldcw	56(%r13)		/* user-written x87 control evidence */
 	rdfsbase %r8			/* supervisor-written fs/gs evidence */
 	rdgsbase %r9
 	movq	%r8, 24(%r13)
@@ -38,11 +41,6 @@ fdrt_user_spin:
 	testq	%r12, %r12
 	jz	1b
 fdrt_user_spin_end:
-fdrt_user_timer_spin:
-1:	movq	40(%r13), %r12		/* timer release written after TIMER stop */
-	testq	%r12, %r12
-	jz	1b
-fdrt_user_timer_spin_end:
 	movq	$0x500000, %rbx		/* deliberately unmapped: VM fault */
 	movq	(%rbx), %rcx		/* zero page is mapped by the supervisor */
 	movq	%r15, %rdi		/* exit(saved getpid return value) */
@@ -51,6 +49,9 @@ fdrt_user_timer_spin_end:
 	syscall
 1:	jmp	1b
 fdrt_user_ud2:
+	movabsq	$0x4644525445584158, %rax
+	movabsq	$0x4644525445584449, %rdi
+fdrt_user_ud2_fault:
 	ud2				/* controlled synchronous user exception */
 fdrt_user_nofsgs:
 	movq	$999, %rax		/* explicit harness failure if FSGSBASE is absent */

@@ -251,9 +251,10 @@ def main() -> None:
     need(runtime, "l4h_user_run(&s->u, gp, 1)", "runtime probe does not read registers on interrupt")
     need(runtime, "fdrt_clear_badges", "runtime probe does not clear timer and IPI badges separately")
     need(runtime, "iter < 1024", "runtime probe lacks sufficient causal retry budget")
-    need(runtime, "WRITE_ONCE(s->shared_words[5], 1UL)", "runtime probe lacks timer release marker")
+    need(runtime, "WRITE_ONCE(s->shared_words[0], 1UL)", "runtime probe lacks timer release marker")
+    need(runtime, "fdrt_rdtsc() < s->timer_deadline", "runtime probe lacks timer deadline causality")
     need(runtime, "l4h_timer_arm(s->timer_saved_deadline)", "runtime probe does not restore the Linux vCPU deadline")
-    if runtime.index("s->timer_saved_deadline = l4h_vcpus[s->cpu].timer_deadline") > runtime.index("l4h_timer_arm(fdrt_rdtsc() + FDRT_TIMER_DELTA)"):
+    if runtime.index("s->timer_saved_deadline = l4h_vcpus[s->cpu].timer_deadline") > runtime.index("l4h_timer_arm(s->timer_deadline)"):
         fail("runtime probe does not save the Linux vCPU deadline before overwriting it")
     init = runtime.split("static int __init fdrt_init", 1)[1].split("static void __exit", 1)[0]
     if "s->u.sc_vcpu = -1" not in init:
@@ -272,7 +273,7 @@ def main() -> None:
     for phrase in [
         "rdfsbase %r8", "rdgsbase %r9", "wrfsbase %r8", "wrgsbase %r9",
         "movq\t%xmm0, %r8", "movq\t%rax, %xmm1", "cpuid", "fdrt_user_nofsgs",
-        "fdrt_user_timer_spin_end:", "ud2",
+        "ud2",
     ]:
         need(user_asm, phrase, f"user probe missing machine-ABI evidence {phrase}")
     need(harness, "FDRT: fpu PASS", "real harness does not require FPU proof")

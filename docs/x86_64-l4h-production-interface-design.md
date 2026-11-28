@@ -106,14 +106,14 @@ Reserve a small upstream-defined foreign-event bit range in the vCPU notificatio
 
 ```text
 foreign_event_register(domain, cpu_mask, bit_count, quota) -> event_handle, first_bit
-foreign_event_signal(cpu, event_handle, reason32) -> sets attributed foreign bit/state
+foreign_event_signal(cpu, event_handle) -> sets the attributed foreign bit/state
 foreign_event_wait_or_collect(domain, cpu, timeout) -> attributed events
 foreign_event_unregister(domain, event_handle) -> after drain/ack
 ```
 
 The exact bit allocation is an upstream decision. Semantics are more important than bit positions:
 
-- foreign bits are level/edge evidence for control events, not a counted data stream; payloads belong in per-domain shared memory or endpoints;
+- foreign bits are finite level/edge evidence for control events, not a counted data stream and not a payload channel; payloads/reason words belong in per-domain shared memory or endpoints;
 - generic Linux event collection must never consume unclaimed foreign bits silently; it must leave them pending or hand them to the registered owner;
 - coalescing is allowed only within the same domain/reason semantics and must be explicitly acknowledged; independent domains must not merge into one anonymous bit;
 - if no consumer is registered, the event remains pending and visible as a faulted/idle domain state rather than disappearing;
@@ -178,13 +178,13 @@ Open upstream decisions: exact priority classes, whether foreign scheduling cont
 
 ```text
 foreign_timer_create(domain, cpu, flags) -> timer_handle
-foreign_timer_arm(timer_handle, deadline, generation)
+foreign_timer_arm(timer_handle, tsc_deadline, generation)
 foreign_timer_cancel(timer_handle, generation) -> cancel result
 foreign_timer_ack(timer_handle, generation) -> accepts expiry
 foreign_timer_destroy(timer_handle) -> after cancel/drain
 ```
 
-The provider keeps per-vCPU ordered deadlines. Only the earliest deadline is programmed into `seL4_TCB_SetTimer`. Expiry is routed to the owning client and becomes an attributed foreign event when the client is foreign. Linux clockevent expiry remains owned by Linux. Provider internal waits are anonymous short-lived clients or use a separate internal priority class.
+The provider keeps per-vCPU ordered deadlines in the same TSC time base as the pinned timer path. Only the earliest deadline is programmed into `seL4_TCB_SetTimer`. Expiry is routed to the owning client and becomes an attributed foreign event when the client is foreign. Linux clockevent expiry remains owned by Linux. Provider internal waits are anonymous short-lived clients or use a separate internal priority class.
 
 Coalescing and ordering rules:
 

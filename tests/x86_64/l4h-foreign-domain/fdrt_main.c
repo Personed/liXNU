@@ -321,9 +321,9 @@ static int __init fdrt_init(void)
 	preempt_enable();
 
 out:
-	fdrt_cleanup(s);
 	fdrt_frame_put(&zero);
 	fdrt_frame_put(&prog);
+	fdrt_cleanup(s);
 	kfree(s);
 out_no_state:
 	if (err)

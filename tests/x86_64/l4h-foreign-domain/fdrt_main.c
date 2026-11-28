@@ -284,6 +284,10 @@ static int __init fdrt_init(void)
 	int err;
 
 	s = kzalloc(sizeof(*s), GFP_KERNEL);
+	if (s) {
+		s->u.fault_ep_vcpu = -1;
+		s->u.sc_vcpu = -1;
+	}
 	if (!s) {
 		err = -ENOMEM;
 		goto out_no_state;

@@ -82,7 +82,7 @@ This harness is intentionally outside normal CI because it downloads and builds 
 
 ## Validated local result
 
-On 2026-11-28 the real harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, and the upstream `xapic-nopcid` seL4 variant. The runtime/harness content was the tree at validation commit `1c45a4246f97622fa9ad911573fd20b8f668aadd`; this documentation note may be added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
+On 2026-11-28 the real harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, and the upstream `xapic-nopcid` seL4 variant. The runtime/harness content was the tree at validation commit `272666664c5a56d2404febc316cffc03c9bcea09`; this documentation note may be added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
 
 ```text
 FDRT: SDK 6.18.65-l4h

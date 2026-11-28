@@ -39,7 +39,10 @@ fdrt_user_abi_sync:
 fdrt_user_spin:
 1:	movq	(%r13), %r12		/* release flag written after preempt */
 	testq	%r12, %r12
-	jz	1b
+	jnz	2f
+	incq	64(%r13)		/* heartbeat proves the user is inside this loop */
+	jmp	1b
+2:
 fdrt_user_spin_end:
 	movq	$0x500000, %rbx		/* deliberately unmapped: VM fault */
 	movq	(%rbx), %rcx		/* zero page is mapped by the supervisor */

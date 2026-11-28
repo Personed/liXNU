@@ -247,6 +247,9 @@ def main() -> None:
     ]:
         need(runtime, phrase, f"runtime probe missing {phrase}")
     need(runtime, "shared_words[1]", "runtime probe lacks user-running rendezvous")
+    need(runtime, "shared_words[8]", "runtime probe lacks in-spin heartbeat rendezvous")
+    need(runtime, "fdrt_timer_event", "runtime probe lacks coalesced timer consumption")
+    need(runtime, "timer_was_armed", "runtime probe does not capture timer arming before IPI handling")
     need(runtime, "fdrt_user_spin - fdrt_user_prog", "runtime probe lacks preempted spin-IP evidence")
     need(runtime, "l4h_user_run(&s->u, gp, 1)", "runtime probe does not read registers on interrupt")
     need(runtime, "fdrt_clear_badges", "runtime probe does not clear timer and IPI badges separately")
@@ -273,7 +276,7 @@ def main() -> None:
     for phrase in [
         "rdfsbase %r8", "rdgsbase %r9", "wrfsbase %r8", "wrgsbase %r9",
         "movq\t%xmm0, %r8", "movq\t%rax, %xmm1", "cpuid", "fdrt_user_nofsgs",
-        "ud2",
+        "ud2", "incq\t64(%r13)",
     ]:
         need(user_asm, phrase, f"user probe missing machine-ABI evidence {phrase}")
     need(harness, "FDRT: fpu PASS", "real harness does not require FPU proof")

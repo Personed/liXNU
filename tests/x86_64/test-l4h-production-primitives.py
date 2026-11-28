@@ -132,7 +132,11 @@ def main() -> None:
             fail(f"runtime probe rollback order missing {label}")
         pos = new_pos
     cleanup = runtime.split("static void fdrt_cleanup", 1)[1].split("static int fdrt_signal_thread", 1)[0]
-    if cleanup.find("l4h_obj_free") > cleanup.find("l4h_vspace_put"):
+    obj_free_pos = cleanup.find("l4h_obj_free")
+    vspace_put_pos = cleanup.find("l4h_vspace_put")
+    if obj_free_pos < 0 or vspace_put_pos < 0:
+        fail("runtime probe cleanup lacks object free or borrowed-VSpace return")
+    if obj_free_pos > vspace_put_pos:
         fail("runtime probe returns the borrowed VSpace before object cleanup")
 
     for phrase in [

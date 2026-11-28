@@ -72,8 +72,9 @@ docker run "${docker_args[@]}" \
     tools/mkinitramfs.sh "$out/fdrt.cpio.gz" \
       /work/tests/x86_64/l4h-foreign-domain/init-fdrt \
       "$out/mod/l4h_fdprobe.ko" "$out/mod/l4h_fdruntime.ko" >/dev/null
+    rm -f build/qemu.log
     PATH="/l4h/build/tcg-qemu-bin:$PATH" L4H_KERNEL_VARIANT=xapic-nopcid \
-      L4H_QEMU_CPU="max,-vmx,-svm" L4H_DOM0_VCPUS=2 SEL4_PREFIX=/l4h/build/sel4-xapic-nopcid \
+      L4H_QEMU_CPU="max,-vmx,-svm" L4H_DOM0_VCPUS=3 SEL4_PREFIX=/l4h/build/sel4-xapic-nopcid \
       L4H_GUEST_SDK=build/linux-l4h/sdk.erofs \
       tools/run-dom0.sh "$out/fdrt.cpio.gz" "console=hvc0" '"$timeout"' >/dev/null || true
     grep -a "FDRT:\|l4h_fdprobe:" build/qemu.log || true
@@ -86,6 +87,9 @@ docker run "${docker_args[@]}" \
     grep -aq "FDRT: timer PASS" build/qemu.log
     grep -aq "FDRT: syscall/fault/resume PASS" build/qemu.log
     grep -aq "FDRT: user exception PASS" build/qemu.log
+    grep -aq "FDRT: multi-domain rollback PASS" build/qemu.log
+    grep -aq "FDRT: multi-domain concurrency PASS" build/qemu.log
+    grep -aq "FDRT: multi-domain PASS" build/qemu.log
     grep -aq "FDRT: PASS" build/qemu.log
   '
 echo "L4H_REAL_RUNTIME_PROBE_PASS pin=$pin"

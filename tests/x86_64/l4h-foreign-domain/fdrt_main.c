@@ -6,9 +6,12 @@
  * harness, not XNU integration and not a complete foreign-kernel-domain API.
  */
 #include <linux/atomic.h>
+#include <linux/completion.h>
 #include <linux/cpu.h>
 #include <linux/delay.h>
+#include <linux/errno.h>
 #include <linux/gfp.h>
+#include <linux/jiffies.h>
 #include <linux/kthread.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -52,12 +55,17 @@
 #define FDRT_UD2_AX 0x4644525445584158ul
 #define FDRT_UD2_DI 0x4644525445584449ul
 #define FDRT_TIMER_DELTA 1000000ull
+#define FDRT_MD_MAGIC0 0x4d44305132545553ull
+#define FDRT_MD_MAGIC1 0x4d44315232545553ull
+#define FDRT_ERR_INJECTED (-12345)
+#define FDRT_MD_TIMEOUT msecs_to_jiffies(5000)
 
 #define L4H_TCB_FLAG_FPU_DISABLED 1UL
 #define L4H_TCB_FLAG_TRAP_SYSCALLS 2UL
 
 extern char fdrt_user_prog[], fdrt_user_after_getpid[], fdrt_user_abi_sync[], fdrt_user_spin[];
 extern char fdrt_user_spin_end[];
+extern char fdrt_user_spin_only[], fdrt_user_spin_only_loop[], fdrt_user_spin_only_end[];
 extern char fdrt_user_ud2[], fdrt_user_ud2_fault[], fdrt_user_end[];
 
 struct fdrt_frame {
@@ -374,6 +382,12 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 			unsigned long pending = READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending);
 			bool timer_was_armed = s->timer_armed && !s->timer_seen;
 
+			if ((pending & L4H_BADGE_IPI) && !atomic_read(&s->signal_sent)) {
+				/* Linux scheduler IPIs can still be in flight before the
+				 * controlled signal exists; they belong to the normal vCPU path. */
+				l4h_poll_events();
+				continue;
+			}
 			if (pending & L4H_BADGE_IPI) {
 				if (!atomic_read(&s->signal_sent) ||
 				    READ_ONCE(l4h_vcpus[s->cpu].ipi_pending) ||
@@ -503,13 +517,13 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 	return -EIO;
 }
 
-static int fdrt_prepare_context(struct fdrt_state *s)
+static int fdrt_prepare_context(struct fdrt_state *s, int cpu, bool deschedule_current)
 {
 	unsigned long flags_endpoint;
 	int err;
 
-	s->cpu = l4h_this_vcpu_id();
-	if (l4h_vcpus[s->cpu].sc_owner)
+	s->cpu = cpu;
+	if (deschedule_current && l4h_vcpus[s->cpu].sc_owner)
 		l4h_user_deschedule(l4h_vcpus[s->cpu].sc_owner);
 	s->u.tcb = fdrt_obj(s, L4H_OBJ_TCB);
 	s->u.reply = fdrt_obj(s, L4H_OBJ_REPLY);
@@ -535,6 +549,603 @@ static int fdrt_prepare_context(struct fdrt_state *s)
 	s->u.fault_ep_vcpu = s->cpu;
 	s->u.sc_vcpu = -1;
 	return 0;
+}
+
+
+enum fdrt_md_inject {
+	FDRT_MD_INJECT_NONE,
+	FDRT_MD_INJECT_AFTER_VSPACE,
+	FDRT_MD_INJECT_AFTER_MAPPINGS,
+	FDRT_MD_INJECT_AFTER_OBJECTS,
+	FDRT_MD_INJECT_AFTER_CONFIGURE,
+};
+
+enum fdrt_md_run_mode {
+	FDRT_MD_RUN_PREEMPT,
+	FDRT_MD_RUN_EXIT,
+};
+
+struct fdrt_md_domain {
+	int id;
+	int cpu;
+	unsigned long magic;
+	struct fdrt_state *s;
+	struct fdrt_frame prog;
+	struct fdrt_frame shared;
+	unsigned long gp[FDRT_GP_WORDS];
+	unsigned long spin_loop_start;
+	unsigned long spin_loop_end;
+	struct task_struct *runner;
+	struct task_struct *signaler;
+	struct completion run_done;
+	struct completion sig_done;
+	struct completion cleanup_done;
+	atomic_t signal_arm;
+	atomic_t signal_sent;
+	int signal_cpu;
+	int sig_result;
+	int run_mode;
+	int run_result;
+	unsigned long preempts;
+};
+
+static int fdrt_md_setup(struct fdrt_md_domain *d, enum fdrt_md_inject inject)
+{
+	struct fdrt_state *s;
+	int err;
+
+	s = kzalloc(sizeof(*s), GFP_KERNEL);
+	if (!s)
+		return -ENOMEM;
+	d->s = s;
+	s->u.fault_ep_vcpu = -1;
+	s->u.sc_vcpu = -1;
+	s->signal_cpu = -1;
+	s->vspace = l4h_vspace_get();
+	if (!s->vspace)
+		return -ENOMEM;
+	if (inject == FDRT_MD_INJECT_AFTER_VSPACE)
+		return FDRT_ERR_INJECTED;
+
+	err = fdrt_frame_get(&d->prog);
+	if (!err)
+		err = fdrt_frame_get(&d->shared);
+	if (err)
+		return err;
+	memcpy(d->prog.kva, fdrt_user_prog, fdrt_user_end - fdrt_user_prog);
+	err = fdrt_map_frame(s, &d->prog, FDRT_USER_VA, L4H_PROT_READ | L4H_PROT_EXEC);
+	if (!err)
+		err = fdrt_map_frame(s, &d->shared, FDRT_SHARED_VA,
+				     L4H_PROT_READ | L4H_PROT_WRITE);
+	if (err)
+		return err;
+	if (inject == FDRT_MD_INJECT_AFTER_MAPPINGS)
+		return FDRT_ERR_INJECTED;
+
+	err = fdrt_prepare_context(s, d->cpu, false);
+	if (err)
+		return err;
+	if (inject == FDRT_MD_INJECT_AFTER_OBJECTS)
+		return FDRT_ERR_INJECTED;
+	if (l4h_tcb_configure_user(s->u.tcb, l4h_empty_cnode_cptr(), s->vspace))
+		return -EIO;
+
+	s->shared_words = d->shared.kva;
+	WRITE_ONCE(s->shared_words[10], d->magic);
+	s->u.vspace = s->vspace;
+	s->u.state = L4H_UCTX_FRESH;
+	s->u.regs_valid = 1;
+	d->gp[L4H_GP_SP] = FDRT_USER_SP;
+	d->gp[L4H_GP_IP] = FDRT_USER_VA + (fdrt_user_spin_only - fdrt_user_prog);
+	d->gp[L4H_GP_EFLAGS] = FDRT_USER_RFLAGS;
+	d->spin_loop_start = FDRT_USER_VA + (fdrt_user_spin_only_loop - fdrt_user_prog);
+	d->spin_loop_end = FDRT_USER_VA + (fdrt_user_spin_only_end - fdrt_user_prog);
+	if (inject == FDRT_MD_INJECT_AFTER_CONFIGURE)
+		return FDRT_ERR_INJECTED;
+	return 0;
+}
+
+static int fdrt_md_runner(void *data)
+{
+	struct fdrt_md_domain *d = data;
+	struct fdrt_state *s = d->s;
+	int err = -EIO;
+
+	d->run_result = -EIO;
+	if (!s || l4h_this_vcpu_id() != d->cpu) {
+		pr_err("FDRT: FAIL md runner cpu mismatch cpu=%d target=%d\n",
+		       s ? l4h_this_vcpu_id() : -1, d->cpu);
+		complete(&d->run_done);
+		return 0;
+	}
+
+	for (int iter = 0; iter < 256; iter++) {
+		l4h_user_run(&s->u, d->gp, 1);
+		if (s->u.stop == L4H_STOP_INTERRUPT) {
+			unsigned long pending;
+
+			pending = READ_ONCE(l4h_vcpus[d->cpu].ntfn_pending);
+			if (!atomic_read(&d->signal_arm)) {
+				/* Before arming there can be no probe IPI, so generic event
+				 * collection cannot consume probe evidence. Once the user is
+				 * demonstrably spinning, drain the shared vCPU event path one
+				 * last time and arm the one-shot cross-vCPU signal. */
+				l4h_poll_events();
+				if (READ_ONCE(s->shared_words[1]) && READ_ONCE(s->shared_words[8])) {
+					l4h_poll_events();
+					atomic_set(&d->signal_arm, 1);
+				}
+				continue;
+			}
+			if (!(pending & L4H_BADGE_IPI)) {
+				/* The probe signal may already be active in the seL4 notification
+				 * without having been collected into ntfn_pending. Do not call the
+				 * generic event path here: its poll could consume that reasonless
+				 * bit. Timer expiry remains recoverable from timer_deadline even
+				 * if this shared badge copy is cleared for the short controlled window. */
+				if (pending & L4H_BADGE_TIMER)
+					fdrt_clear_badges(s, L4H_BADGE_TIMER);
+				continue;
+			}
+			if (READ_ONCE(l4h_vcpus[d->cpu].ipi_pending) ||
+			    d->signal_cpu == d->cpu || d->signal_cpu < 0 ||
+			    s->u.state != L4H_UCTX_PREEMPTED) {
+				pr_err("FDRT: FAIL md ambiguous/non-probe IPI state=%d pending=%lx reasons=%lx cpu=%d/%d\n",
+				       s->u.state, pending, READ_ONCE(l4h_vcpus[d->cpu].ipi_pending),
+				       d->signal_cpu, d->cpu);
+				goto out;
+			}
+			if (d->gp[L4H_GP_IP] < d->spin_loop_start ||
+			    d->gp[L4H_GP_IP] >= d->spin_loop_end) {
+				pr_err("FDRT: FAIL md preempt ip=%lx range=%lx-%lx\n",
+				       d->gp[L4H_GP_IP], d->spin_loop_start, d->spin_loop_end);
+				goto out;
+			}
+			d->preempts++;
+			fdrt_clear_badges(s, L4H_BADGE_IPI);
+			atomic_set(&d->signal_arm, 0);
+			l4h_poll_events();
+			if (d->run_mode == FDRT_MD_RUN_PREEMPT) {
+				err = 0;
+				goto out;
+			}
+			continue;
+		}
+		if (s->u.stop == L4H_STOP_SYSCALL && d->gp[L4H_GP_AX] == FDRT_SYS_EXIT &&
+		    d->gp[L4H_GP_DI] == d->magic) {
+			if (d->run_mode == FDRT_MD_RUN_PREEMPT) {
+				pr_err("FDRT: FAIL md exit before preempt\n");
+				goto out;
+			}
+			err = 0;
+			goto out;
+		}
+		pr_err("FDRT: FAIL md unexpected stop=%d ax=%lx di=%lx ip=%lx\n",
+		       s->u.stop, d->gp[L4H_GP_AX], d->gp[L4H_GP_DI], d->gp[L4H_GP_IP]);
+		goto out;
+	}
+	pr_err("FDRT: FAIL md event loop exhausted sent=%d cpu=%d/%d rendezvous=%lx heartbeat=%lx ipi=%lx ntfn=%lx state=%d stop=%d\n",
+	       atomic_read(&d->signal_sent), d->signal_cpu, d->cpu,
+	       READ_ONCE(s->shared_words[1]), READ_ONCE(s->shared_words[8]),
+	       READ_ONCE(l4h_vcpus[d->cpu].ipi_pending), READ_ONCE(l4h_vcpus[d->cpu].ntfn_pending),
+	       s->u.state, s->u.stop);
+out:
+	d->run_result = err;
+	complete(&d->run_done);
+	return 0;
+}
+
+static int fdrt_md_signaler(void *data)
+{
+	struct fdrt_md_domain *d = data;
+	struct fdrt_state *s = d->s;
+	unsigned long deadline = jiffies + FDRT_MD_TIMEOUT;
+
+	d->sig_result = -ETIMEDOUT;
+	while (time_before(jiffies, deadline)) {
+		if (s && atomic_read(&d->signal_arm) &&
+		    !READ_ONCE(l4h_vcpus[d->cpu].ipi_pending)) {
+			d->signal_cpu = l4h_this_vcpu_id();
+			atomic_set(&d->signal_sent, 1);
+			l4h_signal(L4H_CPTR(L4H_SLOT_VCPU(d->cpu) + L4H_VCPU_IPI));
+			pr_info("FDRT: md probe signal sent cpu=%d target=%d\n",
+				d->signal_cpu, d->cpu);
+			d->sig_result = 0;
+			break;
+		}
+		msleep(1);
+	}
+	if (d->sig_result)
+		pr_err("FDRT: FAIL md signaler timeout cpu=%d target=%d rendezvous=%lx heartbeat=%lx ipi=%lx\n",
+		       l4h_this_vcpu_id(), d->cpu,
+		       s ? READ_ONCE(s->shared_words[1]) : 0,
+		       s ? READ_ONCE(s->shared_words[8]) : 0,
+		       READ_ONCE(l4h_vcpus[d->cpu].ipi_pending));
+	complete(&d->sig_done);
+	return 0;
+}
+
+static int fdrt_md_start_runner(struct fdrt_md_domain *d, enum fdrt_md_run_mode mode)
+{
+	reinit_completion(&d->run_done);
+	d->run_mode = mode;
+	d->run_result = -EIO;
+	d->runner = kthread_create(fdrt_md_runner, d, "fdrt_md_run%d", d->id);
+	if (IS_ERR(d->runner)) {
+		d->runner = NULL;
+		return PTR_ERR(d->runner);
+	}
+	kthread_bind(d->runner, d->cpu);
+	wake_up_process(d->runner);
+	return 0;
+}
+
+static int fdrt_md_start_signaler(struct fdrt_md_domain *d, int origin_cpu)
+{
+	reinit_completion(&d->sig_done);
+	atomic_set(&d->signal_sent, 0);
+	d->signal_cpu = -1;
+	d->sig_result = -EIO;
+	d->signaler = kthread_create(fdrt_md_signaler, d, "fdrt_md_sig%d", d->id);
+	if (IS_ERR(d->signaler)) {
+		d->signaler = NULL;
+		return PTR_ERR(d->signaler);
+	}
+	kthread_bind(d->signaler, origin_cpu);
+	wake_up_process(d->signaler);
+	return 0;
+}
+
+static int fdrt_md_wait_runner(struct fdrt_md_domain *d)
+{
+	int err;
+
+	if (!d->runner)
+		return -ENODEV;
+	if (!wait_for_completion_timeout(&d->run_done, FDRT_MD_TIMEOUT)) {
+		if (d->s) {
+			WRITE_ONCE(d->s->shared_words[0], 1UL);
+			l4h_signal(L4H_CPTR(L4H_SLOT_VCPU(d->cpu) + L4H_VCPU_IPI));
+		}
+		wait_for_completion_timeout(&d->run_done, msecs_to_jiffies(500));
+		d->run_result = -ETIMEDOUT;
+	}
+	err = d->run_result;
+	if (d->runner) {
+		kthread_stop(d->runner);
+		d->runner = NULL;
+	}
+	return err;
+}
+
+static int fdrt_md_wait_signaler(struct fdrt_md_domain *d)
+{
+	int err;
+
+	if (!d->signaler)
+		return -ENODEV;
+	if (!wait_for_completion_timeout(&d->sig_done, FDRT_MD_TIMEOUT))
+		d->sig_result = -ETIMEDOUT;
+	err = d->sig_result;
+	if (d->signaler) {
+		kthread_stop(d->signaler);
+		d->signaler = NULL;
+	}
+	return err;
+}
+
+static int fdrt_md_preempt_once(struct fdrt_md_domain *d, int origin_cpu)
+{
+	int err, sigerr;
+
+	err = fdrt_md_start_runner(d, FDRT_MD_RUN_PREEMPT);
+	if (!err)
+		err = fdrt_md_start_signaler(d, origin_cpu);
+	if (!err) {
+		sigerr = fdrt_md_wait_signaler(d);
+		err = fdrt_md_wait_runner(d);
+		if (!err)
+			err = sigerr;
+	} else {
+		if (d->signaler)
+			fdrt_md_wait_signaler(d);
+		if (d->runner)
+			fdrt_md_wait_runner(d);
+	}
+	return err;
+}
+
+static int fdrt_md_run_to_exit(struct fdrt_md_domain *d)
+{
+	/* The controlled signal phase is over: later reasonless kicks are normal
+	 * shared-vCPU events, not probe evidence. */
+	atomic_set(&d->signal_arm, 0);
+	atomic_set(&d->signal_sent, 0);
+	d->signal_cpu = -1;
+	int err = fdrt_md_start_runner(d, FDRT_MD_RUN_EXIT);
+
+	if (!err)
+		err = fdrt_md_wait_runner(d);
+	return err;
+}
+
+static int fdrt_md_cleanup_thread(void *data)
+{
+	struct fdrt_md_domain *d = data;
+	struct fdrt_state *s = d->s;
+
+	if (s) {
+		if (s->u.tcb)
+			l4h_tcb_suspend(s->u.tcb);
+		if (s->u.sc_vcpu >= 0)
+			l4h_user_deschedule(&s->u);
+	}
+	fdrt_frame_put(&d->shared);
+	fdrt_frame_put(&d->prog);
+	if (s) {
+		fdrt_cleanup(s);
+		kfree(s);
+		d->s = NULL;
+	}
+	complete(&d->cleanup_done);
+	return 0;
+}
+
+static void fdrt_md_cleanup(struct fdrt_md_domain *d)
+{
+	struct task_struct *t;
+
+	if (!d->s)
+		return;
+	reinit_completion(&d->cleanup_done);
+	t = kthread_create(fdrt_md_cleanup_thread, d, "fdrt_md_clean%d", d->id);
+	if (IS_ERR(t)) {
+		pr_err("FDRT: FAIL md cleanup thread err=%ld\n", PTR_ERR(t));
+		return;
+	}
+	kthread_bind(t, d->cpu);
+	wake_up_process(t);
+	wait_for_completion_timeout(&d->cleanup_done, FDRT_MD_TIMEOUT);
+	kthread_stop(t);
+}
+
+static int fdrt_md_wait_spinning(struct fdrt_md_domain *d)
+{
+	unsigned long deadline = jiffies + FDRT_MD_TIMEOUT;
+
+	while (time_before(jiffies, deadline)) {
+		if (d->s && READ_ONCE(d->s->shared_words[1]) &&
+		    READ_ONCE(d->s->shared_words[8]))
+			return 0;
+		msleep(1);
+	}
+	return -ETIMEDOUT;
+}
+
+static int fdrt_md_concurrency_evidence(struct fdrt_md_domain *a,
+					struct fdrt_md_domain *b)
+{
+	unsigned int overlapping = 0;
+
+	for (int sample = 0; sample < 8; sample++) {
+		unsigned long a0 = READ_ONCE(a->s->shared_words[8]);
+		unsigned long b0 = READ_ONCE(b->s->shared_words[8]);
+		unsigned long a1, b1;
+
+		udelay(100);
+		a1 = READ_ONCE(a->s->shared_words[8]);
+		b1 = READ_ONCE(b->s->shared_words[8]);
+		if (a1 != a0 && b1 != b0)
+			overlapping++;
+	}
+	if (overlapping < 4) {
+		pr_err("FDRT: FAIL md heartbeat overlap windows=%u\n", overlapping);
+		return -EIO;
+	}
+	return 0;
+}
+
+static int fdrt_md_wait_preempts(struct fdrt_md_domain *d, unsigned long count)
+{
+	unsigned long deadline = jiffies + FDRT_MD_TIMEOUT;
+
+	while (time_before(jiffies, deadline)) {
+		if (READ_ONCE(d->preempts) >= count)
+			return 0;
+		msleep(1);
+	}
+	return -ETIMEDOUT;
+}
+
+static int fdrt_md_rollback_validation(struct fdrt_md_domain *a,
+				       struct fdrt_md_domain *b,
+				       int origin_cpu)
+{
+	static const enum fdrt_md_inject points[] = {
+		FDRT_MD_INJECT_AFTER_VSPACE,
+		FDRT_MD_INJECT_AFTER_MAPPINGS,
+		FDRT_MD_INJECT_AFTER_OBJECTS,
+		FDRT_MD_INJECT_AFTER_CONFIGURE,
+	};
+	unsigned long heartbeat;
+	int err;
+
+	err = fdrt_md_setup(a, FDRT_MD_INJECT_NONE);
+	if (err)
+		return err;
+	err = fdrt_md_preempt_once(a, origin_cpu);
+	if (err)
+		return err;
+	if (!a->preempts)
+		return -EIO;
+	heartbeat = READ_ONCE(a->s->shared_words[8]);
+
+	for (size_t i = 0; i < ARRAY_SIZE(points); i++) {
+		err = fdrt_md_setup(b, points[i]);
+		if (err != FDRT_ERR_INJECTED) {
+			pr_err("FDRT: FAIL md injection point %zu err=%d\n", i, err);
+			return err ?: -EIO;
+		}
+		fdrt_md_cleanup(b);
+		if (b->s || b->prog.obj.cptr || b->shared.obj.cptr) {
+			pr_err("FDRT: FAIL md partial cleanup residue point=%zu\n", i);
+			return -EIO;
+		}
+		if (!a->s || a->s->u.state != L4H_UCTX_PREEMPTED ||
+		    READ_ONCE(a->s->shared_words[8]) != heartbeat) {
+			pr_err("FDRT: FAIL md first domain disturbed point=%zu\n", i);
+			return -EIO;
+		}
+		pr_info("FDRT: md rollback injection %d PASS\n", points[i]);
+	}
+
+	WRITE_ONCE(a->s->shared_words[0], 1UL);
+	err = fdrt_md_run_to_exit(a);
+	if (err)
+		return err;
+	pr_info("FDRT: multi-domain rollback PASS\n");
+	return 0;
+}
+
+static int fdrt_md_concurrency_validation(struct fdrt_md_domain *a,
+					  struct fdrt_md_domain *b, int control_cpu)
+{
+	int err, err2;
+
+	err = fdrt_md_setup(a, FDRT_MD_INJECT_NONE);
+	if (!err)
+		err = fdrt_md_setup(b, FDRT_MD_INJECT_NONE);
+	if (err)
+		return err;
+	err = fdrt_md_start_runner(a, FDRT_MD_RUN_EXIT);
+	if (!err)
+		err = fdrt_md_start_runner(b, FDRT_MD_RUN_EXIT);
+	if (!err)
+		err = fdrt_md_wait_spinning(a);
+	if (!err)
+		err = fdrt_md_wait_spinning(b);
+	if (!err)
+		err = fdrt_md_concurrency_evidence(a, b);
+	if (!err)
+		err = fdrt_md_start_signaler(a, control_cpu);
+	if (!err)
+		err = fdrt_md_wait_signaler(a);
+	if (!err)
+		err = fdrt_md_wait_preempts(a, 1);
+	if (!err)
+		err = fdrt_md_start_signaler(b, control_cpu);
+	if (!err)
+		err = fdrt_md_wait_signaler(b);
+	if (!err)
+		err = fdrt_md_wait_preempts(b, 1);
+	if (!err) {
+		pr_info("FDRT: multi-domain concurrency PASS\n");
+		WRITE_ONCE(a->s->shared_words[0], 1UL);
+		WRITE_ONCE(b->s->shared_words[0], 1UL);
+	}
+	err2 = fdrt_md_wait_runner(a);
+	if (!err)
+		err = err2;
+	err2 = fdrt_md_wait_runner(b);
+	if (!err)
+		err = err2;
+	if (!err && (a->preempts != 1 || b->preempts != 1)) {
+		pr_err("FDRT: FAIL md preempt counts %lu/%lu\n", a->preempts, b->preempts);
+		err = -EIO;
+	}
+	return err;
+}
+
+static void fdrt_md_init_domain(struct fdrt_md_domain *d, int id, int cpu,
+				unsigned long magic)
+{
+	memset(d, 0, sizeof(*d));
+	d->id = id;
+	d->cpu = cpu;
+	d->magic = magic;
+	init_completion(&d->run_done);
+	init_completion(&d->sig_done);
+	init_completion(&d->cleanup_done);
+}
+
+struct fdrt_md_job {
+	struct completion done;
+	int result;
+};
+
+static int fdrt_md_orchestrator(void *data)
+{
+	struct fdrt_md_job *job = data;
+	struct fdrt_md_domain a, b;
+	int control_cpu = l4h_this_vcpu_id();
+	int foreign0 = -1, foreign1 = -1, c;
+	int err, cleanup_err = 0;
+
+	for_each_online_cpu(c) {
+		if (c == control_cpu)
+			continue;
+		if (foreign0 < 0)
+			foreign0 = c;
+		else if (foreign1 < 0) {
+			foreign1 = c;
+			break;
+		}
+	}
+	if (foreign1 < 0) {
+		pr_err("FDRT: FAIL multi-domain requires a control vCPU plus two foreign vCPUs\n");
+		job->result = -ENODEV;
+		complete(&job->done);
+		return 0;
+	}
+	fdrt_md_init_domain(&a, 0, foreign0, FDRT_MD_MAGIC0);
+	fdrt_md_init_domain(&b, 1, foreign1, FDRT_MD_MAGIC1);
+
+	err = fdrt_md_rollback_validation(&a, &b, control_cpu);
+	fdrt_md_cleanup(&a);
+	fdrt_md_cleanup(&b);
+	if (!err) {
+		memset(&a.gp, 0, sizeof(a.gp));
+		memset(&b.gp, 0, sizeof(b.gp));
+		a.preempts = b.preempts = 0;
+		err = fdrt_md_concurrency_validation(&a, &b, control_cpu);
+	}
+	fdrt_md_cleanup(&a);
+	fdrt_md_cleanup(&b);
+	if (a.s || b.s)
+		cleanup_err = -EIO;
+	if (!err)
+		err = cleanup_err;
+	if (!err)
+		pr_info("FDRT: multi-domain PASS\n");
+	job->result = err;
+	complete(&job->done);
+	return 0;
+}
+
+static int fdrt_md_validate(void)
+{
+	struct fdrt_md_job job;
+	struct task_struct *t;
+	int control_cpu = -1, c;
+	int err;
+
+	for_each_online_cpu(c) {
+		control_cpu = c;
+		break;
+	}
+	if (control_cpu < 0)
+		return -ENODEV;
+	init_completion(&job.done);
+	job.result = -EIO;
+	t = kthread_create(fdrt_md_orchestrator, &job, "fdrt_md_ctl");
+	if (IS_ERR(t))
+		return PTR_ERR(t);
+	kthread_bind(t, control_cpu);
+	wake_up_process(t);
+	wait_for_completion_timeout(&job.done, FDRT_MD_TIMEOUT * 4);
+	err = job.result;
+	kthread_stop(t);
+	return err;
 }
 
 static int __init fdrt_init(void)
@@ -595,7 +1206,7 @@ static int __init fdrt_init(void)
 	}
 
 	preempt_disable();
-	err = fdrt_prepare_context(s);
+	err = fdrt_prepare_context(s, l4h_this_vcpu_id(), true);
 	if (!err) {
 		int other = -1, c;
 
@@ -635,6 +1246,8 @@ out:
 	fdrt_cleanup(s);
 	kfree(s->fpu);
 	kfree(s);
+	if (!err)
+		err = fdrt_md_validate();
 out_no_state:
 	if (err)
 		pr_err("FDRT: FAIL closed err=%d\n", err);

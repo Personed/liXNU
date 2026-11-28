@@ -36,7 +36,7 @@
 #define L4H_TCB_FLAG_FPU_DISABLED 1UL
 #define L4H_TCB_FLAG_TRAP_SYSCALLS 2UL
 
-extern char fdrt_user_prog[], fdrt_user_after_getpid[], fdrt_user_end[];
+extern char fdrt_user_prog[], fdrt_user_after_getpid[], fdrt_user_spin[], fdrt_user_spin_end[], fdrt_user_end[];
 
 struct fdrt_frame {
 	struct l4h_obj obj;
@@ -59,6 +59,9 @@ struct fdrt_state {
 	atomic_t signal_sent;
 	int signal_cpu;
 	volatile unsigned long *shared_words;
+	volatile unsigned long signal_seq;
+	volatile unsigned long signal_counter;
+	volatile unsigned long signal_counter_seq;
 	bool preempt_seen;
 };
 
@@ -143,10 +146,17 @@ static int fdrt_signal_thread(void *data)
 	while (!kthread_should_stop() &&
 	       (!atomic_read(&s->signal_arm) || !READ_ONCE(s->shared_words[1])))
 		msleep(1);
-	if (!kthread_should_stop()) {
+	for (unsigned long seq = 1;
+	     !kthread_should_stop() && !READ_ONCE(s->shared_words[0]); seq++) {
+		WRITE_ONCE(s->signal_seq, seq);
 		s->signal_cpu = l4h_this_vcpu_id();
 		atomic_set(&s->signal_sent, 1);
 		l4h_signal(L4H_CPTR(L4H_SLOT_VCPU(s->cpu) + L4H_VCPU_IPI));
+		WRITE_ONCE(s->signal_counter, READ_ONCE(s->shared_words[2]));
+		WRITE_ONCE(s->signal_counter_seq, seq);
+		while (!kthread_should_stop() && !READ_ONCE(s->shared_words[0]) &&
+		       READ_ONCE(s->shared_words[3]) != seq)
+			msleep(1);
 	}
 	return 0;
 }
@@ -214,8 +224,15 @@ static int fdrt_expect_syscall(struct fdrt_state *s, unsigned long *gp,
 	return 0;
 }
 
+static void fdrt_clear_test_badges(struct fdrt_state *s)
+{
+	__atomic_and_fetch(&l4h_vcpus[s->cpu].ntfn_pending,
+			   ~(L4H_BADGE_TIMER | L4H_BADGE_IPI), __ATOMIC_ACQ_REL);
+}
+
 static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
-			 unsigned long after_getpid)
+			 unsigned long after_getpid, unsigned long spin_start,
+			 unsigned long spin_end)
 {
 	unsigned long gp[FDRT_GP_WORDS] = { 0 };
 	int err, stage = 0;
@@ -226,13 +243,13 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 	l4h_user_mark_dirty(&s->u, 1);
 
 	for (int iter = 0; iter < 64; iter++) {
-		l4h_user_run(&s->u, gp, 0);
+		l4h_user_run(&s->u, gp, 1);
 		if (s->u.stop == L4H_STOP_INTERRUPT) {
 			unsigned long pending = READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending);
 
 			if (!(pending & L4H_BADGE_IPI)) {
 				pr_info("FDRT: local interrupt ignored pending=%lx\n", pending);
-				l4h_poll_events();
+				fdrt_clear_test_badges(s);
 				continue;
 			}
 			if (!atomic_read(&s->signal_sent) ||
@@ -244,11 +261,31 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 				return -EIO;
 			}
 			if (!s->preempt_seen) {
-				s->preempt_seen = true;
-				WRITE_ONCE(s->shared_words[0], 1UL);
-				pr_info("FDRT: cross-vcpu preempt PASS\n");
+				unsigned long seq = READ_ONCE(s->signal_seq);
+				bool counter_ready = false;
+				bool in_spin, advanced;
+
+				for (int wait = 0; wait < 1000; wait++) {
+					if (READ_ONCE(s->signal_counter_seq) == seq) {
+						counter_ready = true;
+						break;
+					}
+					udelay(1);
+				}
+				in_spin = gp[L4H_GP_IP] >= spin_start && gp[L4H_GP_IP] < spin_end;
+				advanced = counter_ready &&
+					   READ_ONCE(s->shared_words[2]) != READ_ONCE(s->signal_counter);
+				if (in_spin && advanced) {
+					s->preempt_seen = true;
+					WRITE_ONCE(s->shared_words[0], 1UL);
+					pr_info("FDRT: cross-vcpu preempt PASS\n");
+				} else {
+					WRITE_ONCE(s->shared_words[3], seq);
+					pr_info("FDRT: unproven IPI retry ip=%lx spin=%lx-%lx ready=%d advanced=%d\n",
+						gp[L4H_GP_IP], spin_start, spin_end, counter_ready, advanced);
+				}
 			}
-			l4h_poll_events();
+			fdrt_clear_test_badges(s);
 			continue;
 		}
 		switch (stage) {
@@ -400,7 +437,9 @@ static int __init fdrt_init(void)
 	if (!err && l4h_tcb_configure_user(s->u.tcb, l4h_empty_cnode_cptr(), s->vspace))
 		err = -EIO;
 	if (!err)
-		err = fdrt_run_loop(s, &zero, after_getpid);
+		err = fdrt_run_loop(s, &zero, after_getpid,
+					 FDRT_USER_VA + (fdrt_user_spin - fdrt_user_prog),
+					 FDRT_USER_VA + (fdrt_user_spin_end - fdrt_user_prog));
 	if (s->u.tcb)
 		l4h_tcb_suspend(s->u.tcb);
 	if (s->u.sc_vcpu >= 0)

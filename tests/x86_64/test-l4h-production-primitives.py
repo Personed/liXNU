@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Validate pinned upstream evidence behind the production-primitives assessment."""
 import pathlib
+import subprocess
 import sys
 
 PIN = "69c0a8d24d2c0e6d830ff515b79f71c28baac9a9"
@@ -23,6 +24,12 @@ def main() -> None:
     if len(sys.argv) != 2:
         fail("usage: test-l4h-production-primitives.py L4H_SRC")
     src = pathlib.Path(sys.argv[1])
+    try:
+        head = subprocess.check_output(["git", "-C", str(src), "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        fail("L4H_SRC is not a git checkout at the pinned upstream revision")
+    if head != PIN:
+        fail(f"unpinned L4H commit {head}; expected {PIN}")
     required = [
         "include/l4h/guest.h",
         "include/l4h/abi.h",
@@ -107,6 +114,26 @@ def main() -> None:
     need(caps, "EXPORT_SYMBOL_GPL(l4h_obj_free);", "object free export evidence changed")
     need(ksyms, "EXPORT_SYMBOL_GPL(l4h_user_run);", "user-run export evidence changed")
     need(ksyms, "EXPORT_SYMBOL_GPL(l4h_signal);", "signal export evidence changed")
+
+    runtime = (ROOT / "tests/x86_64/l4h-foreign-domain/fdrt_main.c").read_text()
+    init_tail = runtime.split("err = fdrt_run_loop", 1)[1]
+    ordered = [
+        ("l4h_tcb_suspend(s->u.tcb)", "suspend before rollback"),
+        ("l4h_user_deschedule(&s->u)", "deschedule before rollback"),
+        ("fdrt_frame_put(&shared)", "frame rollback after deschedule"),
+        ("fdrt_frame_put(&zero)", "zero-frame rollback after deschedule"),
+        ("fdrt_frame_put(&prog)", "program-frame rollback after deschedule"),
+        ("fdrt_cleanup(s)", "object cleanup after frame rollback"),
+    ]
+    pos = -1
+    for needle, label in ordered:
+        new_pos = init_tail.find(needle, pos + 1)
+        if new_pos < 0:
+            fail(f"runtime probe rollback order missing {label}")
+        pos = new_pos
+    cleanup = runtime.split("static void fdrt_cleanup", 1)[1].split("static int fdrt_signal_thread", 1)[0]
+    if cleanup.find("l4h_obj_free") > cleanup.find("l4h_vspace_put"):
+        fail("runtime probe returns the borrowed VSpace before object cleanup")
 
     for phrase in [
         "independent dynamic VSpace ownership",

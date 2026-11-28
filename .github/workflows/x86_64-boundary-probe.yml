@@ -54,6 +54,8 @@ jobs:
         run: bash tests/x86_64/test-x86-mediation-enablers.sh
       - name: Validate x86 L4H foreign-domain probe evidence
         run: bash tests/x86_64/test-l4h-foreign-domain-probe.sh
+      - name: Validate x86 L4H production-primitives assessment evidence
+        run: bash tests/x86_64/test-l4h-production-primitives.sh
       - name: Run boundary probe and check kernel release rejection in QEMU TCG
         run: |
           release=$(cat "$KDIR/include/config/kernel.release")

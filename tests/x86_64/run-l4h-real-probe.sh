@@ -8,6 +8,8 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 pin=69c0a8d24d2c0e6d830ff515b79f71c28baac9a9
 src=${L4H_SRC:-${L4H_CACHE:-$HOME/.cache/xnulinux-l4h}/src}
 home=${L4H_DOCKER_HOME:-${L4H_CACHE:-$HOME/.cache/xnulinux-l4h}/docker-home}
+src=$(realpath -m "$src")
+home=$(realpath -m "$home")
 image=${L4H_DOCKER_IMAGE:-xnulinux-l4h:trixie}
 timeout=${L4H_TIMEOUT:-300}
 
@@ -20,6 +22,10 @@ if [ "$(git -C "$src" rev-parse HEAD)" != "$pin" ]; then
   git -C "$src" checkout -q "$pin"
 fi
 git -C "$src" submodule update --init --recursive
+if [ -n "$(git -C "$src" status --porcelain)" ]; then
+  echo "L4H source tree is not clean at the pinned commit" >&2
+  exit 1
+fi
 mkdir -p "$home"
 
 docker build -q -t "$image" - >/dev/null <<'DOCKERFILE'
@@ -66,9 +72,11 @@ docker run "${docker_args[@]}" \
       /work/tests/x86_64/l4h-foreign-domain/init-fdrt \
       "$out/mod/l4h_fdprobe.ko" "$out/mod/l4h_fdruntime.ko" >/dev/null
     PATH="/l4h/build/tcg-qemu-bin:$PATH" L4H_KERNEL_VARIANT=xapic-nopcid \
-      L4H_QEMU_CPU="max,-vmx,-svm" L4H_GUEST_SDK=build/linux-l4h/sdk.erofs \
+      L4H_QEMU_CPU="max,-vmx,-svm" SEL4_PREFIX=/l4h/build/sel4-xapic-nopcid \
+      L4H_GUEST_SDK=build/linux-l4h/sdk.erofs \
       tools/run-dom0.sh "$out/fdrt.cpio.gz" "console=hvc0" '"$timeout"' >/dev/null || true
     grep -a "FDRT:\|l4h_fdprobe:" build/qemu.log || true
+    grep -aq "FDRT: SDK" build/qemu.log
     grep -aq "l4h_fdprobe: PASS capability-probe" build/qemu.log
     grep -aq "FDRT: syscall/fault/resume PASS" build/qemu.log
     grep -aq "FDRT: PASS" build/qemu.log

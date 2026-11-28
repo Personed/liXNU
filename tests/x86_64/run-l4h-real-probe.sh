@@ -9,7 +9,7 @@ pin=69c0a8d24d2c0e6d830ff515b79f71c28baac9a9
 src=${L4H_SRC:-${L4H_CACHE:-$HOME/.cache/xnulinux-l4h}/src}
 home=${L4H_DOCKER_HOME:-${L4H_CACHE:-$HOME/.cache/xnulinux-l4h}/docker-home}
 image=${L4H_DOCKER_IMAGE:-xnulinux-l4h:trixie}
-timeout=${L4H_TIMEOUT:-120}
+timeout=${L4H_TIMEOUT:-300}
 
 if [ ! -d "$src/.git" ]; then
   mkdir -p "$(dirname "$src")"
@@ -35,8 +35,12 @@ RUN apt-get update -q && apt-get install -y -q --no-install-recommends \
     ccache clang libclang-dev && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 
-docker run --rm --device=/dev/kvm \
-  -v "$src:/l4h" -v "$repo:/work:ro" -v "$home:/root" -w /l4h \
+docker_args=(--rm -v "$src:/l4h" -v "$repo:/work:ro" -v "$home:/root" -w /l4h)
+if [ -e /dev/kvm ]; then
+  docker_args+=(--device=/dev/kvm)
+fi
+
+docker run "${docker_args[@]}" \
   "$image" bash -euxo pipefail -c '
     export PATH=/root/.cargo/bin:$PATH
     bash tools/ci-setup.sh x86_64

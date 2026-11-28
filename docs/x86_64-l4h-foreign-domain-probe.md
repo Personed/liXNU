@@ -10,7 +10,7 @@ Pinned upstream evidence: `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c2
 
 `tests/x86_64/l4h-foreign-domain/fdrt_main.c` and `fdrt_user.S` form the first synthetic runtime probe. The runtime probe:
 
-- borrows one empty process VSpace with `l4h_vspace_get()` and returns it after deleting its copied frame capabilities;
+- borrows one empty process VSpace with `l4h_vspace_get()` and returns it only after unmapping/freeing the probe frames and page-table objects;
 - copies a small x86_64 instruction page into the borrowed VSpace through module-visible capability and paging exports;
 - creates a module-owned TCB/reply/fault-endpoint context using the pinned `struct l4h_uctx` layout;
 - runs it with `l4h_user_run()`, traps a synthetic `getpid` syscall, returns `777`, traps a page fault at `0x500000`, maps a zero page there, resumes the faulting instruction, and requires a later `exit(777)` syscall as the post-fault marker;
@@ -75,7 +75,7 @@ Useful overrides:
 ```sh
 L4H_SRC=/path/to/l4h tests/x86_64/run-l4h-real-probe.sh
 L4H_CACHE=/path/to/cache tests/x86_64/run-l4h-real-probe.sh
-L4H_TIMEOUT=180 tests/x86_64/run-l4h-real-probe.sh
+L4H_TIMEOUT=300 tests/x86_64/run-l4h-real-probe.sh
 ```
 
 This harness is intentionally outside normal CI because it downloads and builds a full seL4/Linux/Rust hypervisor system. Its result must be recorded with the exact upstream pin, host QEMU/kernel versions, commands, and QEMU log markers. A successful run is evidence for the small synthetic runtime probe only; it is not evidence of independent VSpace ownership, production scheduling/IPI semantics, concurrent FKI integration, XNU compatibility, or physical-host support.

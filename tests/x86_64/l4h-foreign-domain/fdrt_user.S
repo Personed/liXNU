@@ -8,6 +8,9 @@ fdrt_user_prog:
 	movq	$-1, %rdx		/* would otherwise be an seL4 syscall number */
 	syscall
 fdrt_user_after_getpid:
+1:	movq	0x600000, %r12		/* shared exit flag written after preempt */
+	testq	%r12, %r12
+	jz	1b
 	movq	$0x500000, %rbx		/* deliberately unmapped: VM fault */
 	movq	(%rbx), %rcx		/* zero page is mapped by the supervisor */
 	movq	%rax, %rdi		/* exit(resumed getpid return value) */

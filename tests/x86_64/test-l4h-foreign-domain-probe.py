@@ -40,7 +40,7 @@ def compile_check() -> None:
             "#define MODULE_DESCRIPTION(x)\n#define MODULE_LICENSE(x)\n"
         )
         (inc / "linux/printk.h").write_text(
-            "#pragma once\n#define ENOMEM 12\n#define EINVAL 22\n#define EIO 5\n"
+            "#pragma once\n#define ENOMEM 12\n#define EINVAL 22\n#define EIO 5\n#define ENODEV 19\n"
             "static inline int pr_err(const char *fmt, ...) { (void)fmt; return 0; }\n"
             "static inline int pr_info(const char *fmt, ...) { (void)fmt; return 0; }\n"
         )
@@ -49,6 +49,26 @@ def compile_check() -> None:
         )
         (inc / "linux/smp.h").write_text(
             "#pragma once\nstatic inline int smp_processor_id(void) { return 0; }\n"
+        )
+        (inc / "linux/atomic.h").write_text(
+            "#pragma once\ntypedef struct { int counter; } atomic_t;\n"
+            "static inline int atomic_read(const atomic_t *v) { return v->counter; }\n"
+            "static inline void atomic_set(atomic_t *v, int i) { v->counter = i; }\n"
+        )
+        (inc / "linux/cpu.h").write_text(
+            "#pragma once\n#define nr_cpu_ids 4\n#define for_each_online_cpu(c) for ((c) = 0; (c) < 4; (c)++)\n"
+        )
+        (inc / "linux/delay.h").write_text(
+            "#pragma once\nstatic inline void msleep(unsigned int ms) { (void)ms; }\n"
+        )
+        (inc / "linux/kthread.h").write_text(
+            "#pragma once\nstruct task_struct { unsigned long dummy; };\n"
+            "#define IS_ERR(p) ((unsigned long)(p) > (unsigned long)-4096)\n"
+            "#define PTR_ERR(p) ((long)(p))\n"
+            "struct task_struct *kthread_create(int (*)(void *), void *, const char *, ...);\n"
+            "void kthread_bind(struct task_struct *, unsigned int);\n"
+            "int kthread_stop(struct task_struct *);\nint kthread_should_stop(void);\n"
+            "int wake_up_process(struct task_struct *);\n"
         )
         (inc / "linux/gfp.h").write_text(
             "#pragma once\n#define GFP_KERNEL 0\n#define __GFP_ZERO 0\nstruct page;\n"
@@ -79,7 +99,7 @@ def compile_check() -> None:
             "enum { L4H_STOP_NONE = 0, L4H_STOP_SYSCALL, L4H_STOP_PAGEFAULT, L4H_STOP_EXCEPTION, L4H_STOP_INTERRUPT };\n"
             "enum { L4H_UCTX_NONE = 0, L4H_UCTX_FRESH, L4H_UCTX_FAULTED, L4H_UCTX_PREEMPTED };\n"
             "enum { L4H_GP_R15 = 0, L4H_GP_R14 = 1, L4H_GP_R13 = 2, L4H_GP_R12 = 3, L4H_GP_BP = 4, L4H_GP_BX = 5, L4H_GP_R11 = 6, L4H_GP_R10 = 7, L4H_GP_R9 = 8, L4H_GP_R8 = 9, L4H_GP_AX = 10, L4H_GP_CX = 11, L4H_GP_DX = 12, L4H_GP_SI = 13, L4H_GP_DI = 14, L4H_GP_ORIG_AX = 15, L4H_GP_IP = 16, L4H_GP_EFLAGS = 18, L4H_GP_SP = 19 };\n"
-            "#define L4H_ROOT_DEPTH 20\n#define L4H_SLOT_VCPU(v) (64 + (v) * 64)\n#define L4H_VCPU_EP 1\n"
+            "#define L4H_ROOT_DEPTH 20\n#define L4H_SLOT_VCPU(v) (64 + (v) * 64)\n#define L4H_VCPU_EP 1\n#define L4H_VCPU_IPI 5\n#define L4H_BADGE_IPI (1ull << 1)\n#define L4H_CPTR(root) (root)\n#define READ_ONCE(x) (x)\n"
             "extern const int l4h_pt_level_obj[L4H_NR_PT_LEVELS];\n"
             "struct l4h_obj { unsigned long cptr; void *chunk; unsigned long pad; };\n"
             "struct l4h_bootinfo { unsigned long ram_base_va; };\n"
@@ -103,7 +123,7 @@ def compile_check() -> None:
             "int l4h_tcb_suspend(unsigned long);\nunsigned long l4h_fpu_state_size(void);\n"
             "int l4h_user_run(struct l4h_uctx *, unsigned long *, int);\n"
             "void l4h_user_mark_dirty(struct l4h_uctx *, int);\n"
-            "void l4h_user_deschedule(struct l4h_uctx *);\nvoid l4h_poll_events(void);\n"
+            "void l4h_user_deschedule(struct l4h_uctx *);\nvoid l4h_poll_events(void);\nvoid l4h_signal(unsigned long);\n"
         )
         (inc / "l4h_sys.h").write_text(api)
         (inc / "l4h").mkdir()
@@ -209,7 +229,7 @@ def main() -> None:
         "l4h_poll_events", "l4h_user_deschedule",
     ]:
         need(runtime, sym, f"runtime probe does not exercise {sym}")
-    for phrase in ["L4H_STOP_SYSCALL", "L4H_STOP_PAGEFAULT", "FDRT_GETPID_RESULT", "post-fault exit"]:
+    for phrase in ["L4H_STOP_SYSCALL", "L4H_STOP_PAGEFAULT", "FDRT_GETPID_RESULT", "post-fault exit", "l4h_signal", "L4H_VCPU_IPI", "L4H_BADGE_IPI", "cross-vcpu preempt PASS"]:
         need(runtime, phrase, f"runtime probe missing {phrase}")
     init = runtime.split("static int __init fdrt_init", 1)[1].split("static void __exit", 1)[0]
     if "s->u.sc_vcpu = -1" not in init:
@@ -219,6 +239,8 @@ def main() -> None:
     if re.search(r"\bseL4_", runtime):
         fail("runtime probe uses direct libsel4 calls")
 
+    harness = (ROOT / "tests/x86_64/run-l4h-real-probe.sh").read_text()
+    need(harness, "L4H_DOM0_VCPUS=2", "real harness does not provision two dom0 vCPUs")
     need(user_asm, "addq\t%rcx, %rdi", "user probe does not prove the faulting load resumed")
     compile_check()
     validator_source = pathlib.Path(__file__).read_text()

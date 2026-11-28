@@ -73,12 +73,13 @@ docker run "${docker_args[@]}" \
       /work/tests/x86_64/l4h-foreign-domain/init-fdrt \
       "$out/mod/l4h_fdprobe.ko" "$out/mod/l4h_fdruntime.ko" >/dev/null
     PATH="/l4h/build/tcg-qemu-bin:$PATH" L4H_KERNEL_VARIANT=xapic-nopcid \
-      L4H_QEMU_CPU="max,-vmx,-svm" SEL4_PREFIX=/l4h/build/sel4-xapic-nopcid \
+      L4H_QEMU_CPU="max,-vmx,-svm" L4H_DOM0_VCPUS=2 SEL4_PREFIX=/l4h/build/sel4-xapic-nopcid \
       L4H_GUEST_SDK=build/linux-l4h/sdk.erofs \
       tools/run-dom0.sh "$out/fdrt.cpio.gz" "console=hvc0" '"$timeout"' >/dev/null || true
     grep -a "FDRT:\|l4h_fdprobe:" build/qemu.log || true
     grep -aq "FDRT: SDK" build/qemu.log
     grep -aq "l4h_fdprobe: PASS capability-probe" build/qemu.log
+    grep -aq "FDRT: cross-vcpu preempt PASS" build/qemu.log
     grep -aq "FDRT: syscall/fault/resume PASS" build/qemu.log
     grep -aq "FDRT: PASS" build/qemu.log
   '

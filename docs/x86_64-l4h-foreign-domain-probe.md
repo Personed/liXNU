@@ -13,8 +13,8 @@ Pinned upstream evidence: `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c2
 - borrows one empty process VSpace with `l4h_vspace_get()` and returns it only after unmapping/freeing the probe frames and page-table objects;
 - copies a small x86_64 instruction page into the borrowed VSpace through module-visible capability and paging exports;
 - creates a module-owned TCB/reply/fault-endpoint context using the pinned `struct l4h_uctx` layout;
-- runs it with `l4h_user_run()`, traps a synthetic `getpid` syscall, returns `777`, traps a page fault at `0x500000`, maps a zero page there, resumes the faulting instruction, and requires a later `exit(777)` syscall as the post-fault marker;
-- handles interrupt stops by dispatching pending L4H events and retrying, rather than treating preemption as failure; the current pass criteria do not prove that this interrupt-stop retry path executed, so it remains defensive rather than validated behavior;
+- runs it with `l4h_user_run()`, traps a synthetic `getpid` syscall, returns `777`, then spins on a shared-memory flag while a kernel thread on another online vCPU signals the target vCPU notification slot; the probe requires a preempted interrupt stop carrying the reasonless IPI badge, writes the flag through the kernel alias, resumes the same context, then traps a page fault at `0x500000`, maps a zero page there, resumes the faulting instruction, and requires a later `exit(777)` syscall as the post-fault marker;
+- ignores timer-only interrupt stops as local events, distinguishes them from the probe signal by badge/reason state, and treats the `L4H_SLOT_VCPU(cpu)+L4H_VCPU_IPI` slot as an internal-ABI hypothesis validated only for this harness rather than a stable module interface;
 - suspends/deschedules the context and rolls back slots, objects, and the borrowed VSpace.
 
 The runtime probe deliberately performs **no direct libsel4 invocation**. It uses the module-visible provider operations exported by the pinned guest kernel. That distinguishes it from upstream `tests/guest/abitest`, which remains a useful test-only template but runs below Linux with direct libsel4 calls and interrupts off. The probe is still synthetic and small; it is not yet a concurrent FKI implementation.
@@ -25,7 +25,7 @@ The artifact must not be read as proof of these capabilities:
 
 1. **Independent VSpace ownership.** `l4h_vspace_get()` borrows a finite process-VSpace pool entry and must return it; it does not create an independently owned, unlimited domain VSpace.
 2. **Scheduling/priority control.** `l4h_tcb_sched()`, `l4h_tcb_bind_notification()`, and `l4h_sc_unbind()` are provider operations in the pin but are not exported by `arch/l4h/kernel/ksyms.c` for external modules. `l4h_user_run()` internally binds the current vCPU user scheduling context, but that is not a general exported priority/scheduling API.
-3. **Cross-vCPU interruption/IPI semantics.** `l4h_send_ipi()` is likewise not established as a module-safe export; Linux-generic SMP/IPI behavior under concurrent foreign-domain execution remains unvalidated.
+3. **Production cross-vCPU interruption/IPI semantics.** One synthetic reasonless notification through `l4h_signal()` and the internal IPI slot is validated in this harness, but `l4h_send_ipi()` is not established as a module-safe export, the slot layout is not a stable ABI guarantee, and Linux-generic SMP/IPI behavior under concurrent foreign-domain execution remains unvalidated.
 4. **Concurrent FKI integration.** The probe runs one synthetic context during module initialization. It does not implement FKI transactions, concurrent user tasks, XNU memory ownership, exception ownership, or production rollback semantics.
 5. **XNU integration.** No XNU code, patch, stable ABI, boot artifact, physical-host claim, or production safety claim is implied.
 
@@ -62,7 +62,7 @@ The harness verifies facts by file: object/slot exports in `caps.c`, provider ex
 3. extracts `sdk.erofs` and builds both probe modules as external modules;
 4. packages a busybox initramfs containing the modules and `init-fdrt`;
 5. boots the pinned L4H/seL4 system in QEMU with the SDK exposed as `/dev/l4hsdk` (the harness uses TCG plus upstream's xAPIC/no-PCID kernel variant so nested or feature-limited development hosts are handled without modifying upstream);
-6. requires the capability probe pass marker, `FDRT: syscall/fault/resume PASS`, and final `FDRT: PASS` in the QEMU log.
+6. provisions two dom0 vCPUs and requires the capability probe pass marker, `FDRT: cross-vcpu preempt PASS`, `FDRT: syscall/fault/resume PASS`, and final `FDRT: PASS` in the QEMU log.
 
 Run it on an x86_64 host with Docker. `/dev/kvm` is optional and unused by the TCG harness:
 
@@ -78,17 +78,18 @@ L4H_CACHE=/path/to/cache tests/x86_64/run-l4h-real-probe.sh
 L4H_TIMEOUT=300 tests/x86_64/run-l4h-real-probe.sh
 ```
 
-This harness is intentionally outside normal CI because it downloads and builds a full seL4/Linux/Rust hypervisor system. Its result must be recorded with the exact upstream pin, host QEMU/kernel versions, commands, and QEMU log markers. A successful run is evidence for the small synthetic runtime probe only; it is not evidence of independent VSpace ownership, production scheduling/IPI semantics, concurrent FKI integration, XNU compatibility, or physical-host support.
+This harness is intentionally outside normal CI because it downloads and builds a full seL4/Linux/Rust hypervisor system. Its result must be recorded with the exact upstream pin, host QEMU/kernel versions, commands, and QEMU log markers. A successful run is evidence for the small synthetic runtime probe only, including one controlled cross-vCPU preemption experiment through the internal per-vCPU IPI slot hypothesis. It is not evidence that this slot layout is a stable module ABI, and it is not evidence of independent VSpace ownership, production scheduling/priority or general IPI semantics, concurrent FKI integration, XNU compatibility, or physical-host support.
 
 ## Validated local result
 
-On 2026-11-28 the real harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, and the upstream `xapic-nopcid` seL4 variant. The runtime/harness content was the tree at validation commit `272666664c5a56d2404febc316cffc03c9bcea09`; this documentation note may be added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
+The runtime/harness validation for the cross-vCPU probe is recorded by the follow-up documentation commit in this branch. The required QEMU markers are:
 
 ```text
 FDRT: SDK 6.18.65-l4h
 l4h_fdprobe: PASS capability-probe
+FDRT: cross-vcpu preempt PASS
 FDRT: syscall/fault/resume PASS
 FDRT: PASS
 ```
 
-This validates only the small synthetic module-visible runtime path above. It does not close independent-VSpace, scheduling/priority, cross-vCPU IPI, concurrent-FKI, XNU, production, or physical-host gaps.
+This validates only the small synthetic module-visible runtime path above. It does not close independent-VSpace, scheduling/priority, production cross-vCPU IPI semantics, concurrent-FKI, XNU, production, or physical-host gaps.

@@ -28,10 +28,10 @@ The harness requires host `/dev/kvm` and either VMX or SVM before it starts, pas
 It also fails closed unless the host vulnerability report establishes a conservative virtualization-safety boundary:
 
 - `meltdown` must report `Not affected`, because the upstream non-SKIM kernel refuses to boot on a CPU reported as Meltdown-vulnerable;
-- `l1tf` must report `Not affected` or an explicit VMX cache-flush mitigation;
+- `l1tf` must report `Not affected` or an explicit VMX cache-flush mitigation, and any `SMT vulnerable` report is rejected;
 - a missing vulnerability report is a failure, never a skip.
 
-Missing host KVM, missing VMX/SVM, missing container `/dev/kvm`, missing dom0 `/dev/kvm`, an upstream `KVMTEST: FAIL`, a kernel fault, or a dom0 restart is also an explicit failure.
+`KVMTEST_TIMEOUT` must be numeric and is passed to the disposable container as Docker environment rather than interpolated into its shell command. Missing host KVM, missing VMX/SVM, missing container `/dev/kvm`, missing dom0 `/dev/kvm`, an upstream `KVMTEST: FAIL`, a kernel fault, or a dom0 restart is also an explicit failure.
 
 ## Observed blocked result on this host
 

@@ -60,8 +60,13 @@ def main() -> None:
 
     require(run, "Meltdown-safe non-SKIM VT-x", "Meltdown safety fail-closed check")
     require(run, "L1TF-safe VMX", "L1TF safety fail-closed check")
+    require(run, "SMT vulnerable", "L1TF SMT-vulnerable rejection")
+    require(run, "KVMTEST_TIMEOUT must be a positive integer", "numeric timeout validation")
+    require(run, "-e \"KVMTEST_TIMEOUT=$timeout\"", "Docker timeout environment passing")
     require(run, "missing vulnerability report", "missing CPU vulnerability report failure")
     require(run, "/l4h/tests/guest/init-kvmtest:ro", "read-only initramfs shadow")
+    if "KVMTEST_TIMEOUT='\"$timeout\"'" in run:
+        fail("harness must not interpolate timeout into the container shell command")
     if "SKIM_WINDOW=ON" in run:
         fail("harness must not use SKIM because upstream disables VT-x/SVM with SKIM")
     if "rdcl_no" in run or "+pdpe1gb" in run:

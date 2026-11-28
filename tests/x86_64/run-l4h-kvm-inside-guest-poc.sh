@@ -12,6 +12,12 @@ src=$(realpath -m "$src")
 home=$(realpath -m "$home")
 image=${L4H_DOCKER_IMAGE:-xnulinux-l4h:trixie}
 timeout=${KVMTEST_TIMEOUT:-300}
+case "$timeout" in
+  ''|*[!0-9]*)
+    echo "KVMPOC: FAIL KVMTEST_TIMEOUT must be a positive integer number of seconds" >&2
+    exit 1
+    ;;
+esac
 
 if [ ! -e /dev/kvm ]; then
   echo "KVMPOC: FAIL host has no /dev/kvm" >&2
@@ -32,6 +38,10 @@ case "$meltdown" in
     ;;
 esac
 case "$l1tf" in
+  *"SMT vulnerable"*)
+    echo "KVMPOC: FAIL host cannot establish L1TF-safe VMX operation with SMT vulnerable: $l1tf" >&2
+    exit 1
+    ;;
   *"Not affected"*|*"VMX: conditional cache flushes"*|*"VMX: cache flushes"*) ;;
   *)
     echo "KVMPOC: FAIL host cannot establish L1TF-safe VMX operation: ${l1tf:-missing vulnerability report}" >&2
@@ -82,7 +92,7 @@ RUN apt-get update -q && apt-get install -y -q --no-install-recommends \
     ccache clang libclang-dev && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 
-docker_args=(--rm -v "$src:/l4h" -v "$repo:/work:ro" -v "$home:/root" -w /l4h \
+docker_args=(--rm -e "KVMTEST_TIMEOUT=$timeout" -v "$src:/l4h" -v "$repo:/work:ro" -v "$home:/root" -w /l4h \
   -v "$config_override:/l4h/kernel/configs/l4h-x86_64.cmake:ro" \
   -v "$repo/tests/x86_64/l4h-kvm-poc/init-kvmtest:/l4h/tests/guest/init-kvmtest:ro" \
   --device=/dev/kvm)
@@ -109,6 +119,10 @@ docker run "${docker_args[@]}" \
         ;;
     esac
     case "$l1tf" in
+      *"SMT vulnerable"*)
+        echo "KVMPOC: FAIL container cannot establish L1TF-safe VMX operation with SMT vulnerable: $l1tf" >&2
+        exit 1
+        ;;
       *"Not affected"*|*"VMX: conditional cache flushes"*|*"VMX: cache flushes"*) ;;
       *)
         echo "KVMPOC: FAIL container cannot establish L1TF-safe VMX operation: ${l1tf:-missing vulnerability report}" >&2
@@ -124,8 +138,8 @@ docker run "${docker_args[@]}" \
     grep -q "^#define CONFIG_VTX  *1$" "$gen"
 
     rm -f build/kvmpoc-run.log
-    KVMTEST_TIMEOUT='"$timeout"' L4H_KERNEL_VARIANT=kvm-nohuge \
-      SEL4_PREFIX=/l4h/build/sel4-kvm-nohuge L4H_QEMU_CPU="host,+invtsc" \
+    L4H_KERNEL_VARIANT=kvm-nohuge SEL4_PREFIX=/l4h/build/sel4-kvm-nohuge \
+      L4H_QEMU_CPU="host,+invtsc" \
       tests/run-kvmtest.sh >build/kvmpoc-run.log 2>&1 || {
         cat build/kvmpoc-run.log
         grep -aE "KVMPOC|KVMTEST|kernel fault|qemu-system" build/qemu.log 2>/dev/null || true

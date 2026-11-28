@@ -80,8 +80,12 @@ docker run "${docker_args[@]}" \
     if grep -aq "FDRT: FAIL" build/qemu.log; then exit 1; fi
     grep -aq "FDRT: SDK" build/qemu.log
     grep -aq "l4h_fdprobe: PASS capability-probe" build/qemu.log
+    grep -aq "FDRT: fpu PASS" build/qemu.log
+    grep -aq "FDRT: fsgs PASS" build/qemu.log
     grep -aq "FDRT: cross-vcpu preempt PASS" build/qemu.log
+    grep -aq "FDRT: timer PASS" build/qemu.log
     grep -aq "FDRT: syscall/fault/resume PASS" build/qemu.log
+    grep -aq "FDRT: user exception PASS" build/qemu.log
     grep -aq "FDRT: PASS" build/qemu.log
   '
 echo "L4H_REAL_RUNTIME_PROBE_PASS pin=$pin"

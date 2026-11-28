@@ -61,8 +61,9 @@ def main() -> None:
     require(run, "Meltdown-safe non-SKIM VT-x", "Meltdown safety fail-closed check")
     require(run, "L1TF-safe VMX", "L1TF safety fail-closed check")
     require(run, "SMT vulnerable", "L1TF SMT-vulnerable rejection")
-    require(run, "KVMTEST_TIMEOUT must be a positive integer", "numeric timeout validation")
+    require(run, "KVMTEST_TIMEOUT must be a positive decimal integer without leading zeros", "numeric timeout validation")
     require(run, "-e \"KVMTEST_TIMEOUT=$timeout\"", "Docker timeout environment passing")
+    require(run, "cmp -s \"$config_tmp\" \"$config_override\"", "unchanged config cache preservation")
     require(run, "missing vulnerability report", "missing CPU vulnerability report failure")
     require(run, "/l4h/tests/guest/init-kvmtest:ro", "read-only initramfs shadow")
     if "KVMTEST_TIMEOUT='\"$timeout\"'" in run:
@@ -104,6 +105,7 @@ def main() -> None:
         "boot_sys.c:926",
         "Mitigation: PTI",
         "VT-x stays off with the SKIM window",
+        "before the conservative security preflight was added",
         "downstream harness configuration",
         "KernelHugePage OFF",
         "VT-x/AMD-V",

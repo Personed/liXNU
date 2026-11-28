@@ -13,8 +13,9 @@ home=$(realpath -m "$home")
 image=${L4H_DOCKER_IMAGE:-xnulinux-l4h:trixie}
 timeout=${KVMTEST_TIMEOUT:-300}
 case "$timeout" in
-  ''|*[!0-9]*)
-    echo "KVMPOC: FAIL KVMTEST_TIMEOUT must be a positive integer number of seconds" >&2
+  [1-9]|[1-9][0-9]*) ;;
+  *)
+    echo "KVMPOC: FAIL KVMTEST_TIMEOUT must be a positive decimal integer without leading zeros" >&2
     exit 1
     ;;
 esac
@@ -71,8 +72,15 @@ mkdir -p "$home"
 # container view with the same file except KernelHugePage OFF.
 config_src="$src/kernel/configs/l4h-x86_64.cmake"
 config_override="$home/l4h-x86_64-kvm-nohuge.cmake"
+config_tmp=$(mktemp "$home/l4h-x86_64-kvm-nohuge.cmake.XXXXXX")
+trap 'rm -f "$config_tmp"' EXIT
 sed 's/^set(KernelHugePage ON CACHE BOOL "")$/set(KernelHugePage OFF CACHE BOOL "")/' \
-  "$config_src" >"$config_override"
+  "$config_src" >"$config_tmp"
+if [ ! -f "$config_override" ] || ! cmp -s "$config_tmp" "$config_override"; then
+  mv "$config_tmp" "$config_override"
+else
+  rm -f "$config_tmp"
+fi
 if [ "$(grep -c '^set(KernelHugePage OFF CACHE BOOL "")$' "$config_override")" -ne 1 ] ||
    grep -q '^set(KernelHugePage ON CACHE BOOL "")$' "$config_override"; then
   echo "KVMPOC: FAIL could not derive KernelHugePage OFF config from the pinned upstream file" >&2

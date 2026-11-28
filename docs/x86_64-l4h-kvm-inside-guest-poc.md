@@ -35,6 +35,8 @@ It also fails closed unless the host vulnerability report establishes a conserva
 
 ## Observed blocked result on this host
 
+The boot log in this section came from a harness execution before the conservative security preflight was added. With the current harness, the same host stops before QEMU at that preflight, so the log is preserved as evidence of the second blocker rather than presented as output reproducible by the current script on this host.
+
 On the current host, the downstream `KernelHugePage OFF` configuration was generated without editing the pinned upstream source. The resulting kernel build had `KernelHugePage:BOOL=OFF`, `CONFIG_HUGE_PAGE` disabled, and `CONFIG_VTX 1`. QEMU started through nested KVM with `-cpu host,+invtsc`; QEMU warned that the host does not support the requested `invtsc` CPUID bit, but continued.
 
 That first configuration step got past the huge-page blocker. The boot then failed before dom0 with this exact evidence:

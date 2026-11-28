@@ -13,8 +13,7 @@ home=$(realpath -m "$home")
 image=${L4H_DOCKER_IMAGE:-xnulinux-l4h:trixie}
 timeout=${KVMTEST_TIMEOUT:-300}
 case "$timeout" in
-  [1-9]|[1-9][0-9]*) ;;
-  *)
+  ''|*[!0-9]*|0*)
     echo "KVMPOC: FAIL KVMTEST_TIMEOUT must be a positive decimal integer without leading zeros" >&2
     exit 1
     ;;

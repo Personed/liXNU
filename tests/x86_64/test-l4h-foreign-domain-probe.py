@@ -90,6 +90,25 @@ def main() -> None:
     caps = (src / "guest/linux/arch/l4h/kernel/caps.c").read_text()
     vspace = (src / "guest/linux/arch/l4h/kernel/vspace.c").read_text()
     abitest = (src / "tests/guest/abitest/sel4.c").read_text()
+    guest_h = (src / "include/l4h/guest.h").read_text()
+
+    enum_m = re.search(r"enum l4h_obj_type\s*\{(?P<body>.*?)\};", guest_h, re.S)
+    if not enum_m:
+        fail("l4h_obj_type enum missing from pinned guest.h")
+    obj_values = {}
+    value = -1
+    for raw in enum_m.group("body").split(","):
+        item = raw.split("/*", 1)[0].strip()
+        if not item.startswith("L4H_OBJ_"):
+            continue
+        name = item.split()[0]
+        value += 1
+        obj_values[name] = value
+    expected_obj_values = {"L4H_OBJ_TCB": 1, "L4H_OBJ_ENDPOINT": 2, "L4H_OBJ_REPLY": 6}
+    for name, expected in expected_obj_values.items():
+        if obj_values.get(name) != expected:
+            fail(f"pinned {name} is {obj_values.get(name)}, expected {expected}")
+    need(guest_h, "#define L4H_RIGHTS_ALL		15", "pinned L4H_RIGHTS_ALL is not 15")
 
     for sym in ["l4h_obj_alloc", "l4h_obj_free", "l4h_slot_alloc", "l4h_slot_delete"]:
         need(caps, f"EXPORT_SYMBOL_GPL({sym});", f"missing caps export {sym}")
@@ -129,6 +148,10 @@ def main() -> None:
         need(probe, phrase, f"probe missing fail-closed/scope marker {phrase}")
 
     compile_check()
+    validator_source = pathlib.Path(__file__).read_text()
+    need(validator_source, "enum { L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_REPLY = 6 };\\n", "stub object constants differ from pin")
+    need(probe, "L4H_OBJ_ENDPOINT", "probe endpoint constant reference missing")
+    print("constants=pin-match L4H_OBJ_TCB=1 L4H_OBJ_ENDPOINT=2 L4H_OBJ_REPLY=6 L4H_RIGHTS_ALL=15")
     print(f"L4H_FOREIGN_DOMAIN_PROBE_PASS pin={PIN}")
     print("gaps=independent-vspace-ownership,scheduling-priority,cross-vcpu-interruption-ipi,runtime-syscall-fault-probe")
 

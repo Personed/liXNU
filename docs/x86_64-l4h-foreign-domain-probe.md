@@ -82,7 +82,7 @@ This harness is intentionally outside normal CI because it downloads and builds 
 
 ## Validated local result
 
-The runtime/harness validation for the cross-vCPU probe is recorded by the follow-up documentation commit in this branch. The required QEMU markers are:
+On 2026-11-28 the real harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and two dom0 vCPUs. The runtime/harness content was the tree at validation commit `1cc93b6521291fe5adb0578bb0e74d7f77c39ce4`; this documentation note is added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
 
 ```text
 FDRT: SDK 6.18.65-l4h

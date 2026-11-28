@@ -58,7 +58,7 @@ docker run "${docker_args[@]}" \
     L4H_KERNEL_VARIANT=xapic-nopcid L4H_LAPIC_MODE=XAPIC L4H_PCID=OFF \
         L4H_SKIM_WINDOW=OFF bash tools/build-kernel.sh
     bash tools/build-sdk.sh
-    out=build/fdruntime-probe
+    out=/l4h/build/fdruntime-probe
     rm -rf "$out"
     mkdir -p "$out/tree" "$out/mod"
     fsck.erofs --extract="$out/tree" build/linux-l4h/sdk.erofs >/dev/null

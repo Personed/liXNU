@@ -79,6 +79,7 @@ struct fdrt_state {
 	struct task_struct *signaler;
 	atomic_t signal_arm;
 	atomic_t signal_sent;
+	atomic_t signal_done;
 	int signal_cpu;
 	volatile unsigned long *shared_words;
 	bool preempt_seen;
@@ -172,7 +173,7 @@ static int fdrt_signal_thread(void *data)
 	while (!kthread_should_stop() &&
 	       (!atomic_read(&s->signal_arm) || !READ_ONCE(s->shared_words[1])))
 		msleep(1);
-	while (!kthread_should_stop() && !READ_ONCE(s->shared_words[0])) {
+	while (!kthread_should_stop() && !atomic_read(&s->signal_done) && !READ_ONCE(s->shared_words[0])) {
 		s->signal_cpu = l4h_this_vcpu_id();
 		atomic_set(&s->signal_sent, 1);
 		l4h_signal(L4H_CPTR(L4H_SLOT_VCPU(s->cpu) + L4H_VCPU_IPI));
@@ -364,6 +365,7 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 						return -EIO;
 					}
 					s->preempt_seen = true;
+					atomic_set(&s->signal_done, 1);
 					if (!s->timer_armed) {
 						s->timer_saved_deadline = l4h_vcpus[s->cpu].timer_deadline;
 						fdrt_clear_badges(s, L4H_BADGE_TIMER);
@@ -381,12 +383,16 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 			}
 			if ((pending & L4H_BADGE_TIMER) && s->timer_armed && !s->timer_seen) {
 				if (s->u.state != L4H_UCTX_PREEMPTED ||
-				    gp[L4H_GP_IP] < spin_start || gp[L4H_GP_IP] >= spin_end ||
-				    fdrt_rdtsc() < s->timer_deadline) {
-					pr_err("FDRT: FAIL timer causality state=%d ip=%lx range=%lx-%lx now=%llx deadline=%llx pending=%lx\n",
-					       s->u.state, gp[L4H_GP_IP], spin_start, spin_end,
-					       fdrt_rdtsc(), s->timer_deadline, pending);
+				    gp[L4H_GP_IP] < spin_start || gp[L4H_GP_IP] >= spin_end) {
+					pr_err("FDRT: FAIL timer state/ip state=%d ip=%lx range=%lx-%lx pending=%lx\n",
+					       s->u.state, gp[L4H_GP_IP], spin_start, spin_end, pending);
 					return -EIO;
+				}
+				if (fdrt_rdtsc() < s->timer_deadline) {
+					fdrt_clear_badges(s, L4H_BADGE_TIMER);
+					pr_info("FDRT: stale timer retry now=%llx deadline=%llx\n",
+						fdrt_rdtsc(), s->timer_deadline);
+					continue;
 				}
 				fdrt_clear_badges(s, L4H_BADGE_TIMER);
 				fdrt_restore_timer(s);

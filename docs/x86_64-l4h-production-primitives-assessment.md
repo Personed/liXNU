@@ -147,3 +147,13 @@ Risks include use-after-free of TCB/VSpace/frame caps, a fault arriving after ro
 3. **Only after that design is accepted:** implement the smallest upstream/provider change and validate it in the existing QEMU/L4H harness, with Linux stress/concurrency and rollback fault injection.
 
 No lane in this assessment authorizes XNU integration or declares a stable machine ABI.
+
+## Static validation
+
+Run the evidence validator with:
+
+```sh
+tests/x86_64/test-l4h-production-primitives.sh
+```
+
+Expected output begins with `L4H_PRODUCTION_PRIMITIVES_PASS pin=69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`. The validator checks that the pinned upstream object model, exports, scheduling ownership, shared timer, IPI, VSpace-pool, host ASID-assignment, and object rollback evidence still match this assessment; it does not build or run a foreign domain.

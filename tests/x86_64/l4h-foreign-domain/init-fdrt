@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # dom0 init for the pinned L4H foreign-domain runtime probe.
 mount -t proc proc /proc
 mount -t sysfs sys /sys

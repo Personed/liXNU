@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Build and boot the x86_64 L4H foreign-domain probes against pinned upstream.
 # This heavyweight harness is intentionally outside normal CI.  It uses Docker
 # with Debian trixie because upstream pins its build/test environment there.

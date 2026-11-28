@@ -283,6 +283,8 @@ def main() -> None:
         "fdrt_md_lifecycle_stress", "FDRT_MD_LIFECYCLE_CYCLES 8", "multi-domain lifecycle stress PASS",
         "fdrt_md_vspace_capacity_validation", "l4h_bootinfo->nr_vspaces", "md vspace exhaustion PASS",
         "multi-domain vspace capacity PASS", "FDRT_MD_INJECT_ROUNDS 2",
+        "fdrt_md_cancel_validation", "FDRT_MD_CANCEL_CYCLES 4", "fdrt_md_preempted_inactive",
+        "multi-domain preempted cancel PASS", "reverse = cycle & 1", "l4h_vcpus[d->cpu].sc_owner",
     ]:
         need(runtime, phrase, f"multi-domain probe missing {phrase}")
     md_cleanup = runtime.split("static int fdrt_md_cleanup_thread", 1)[1].split("static void fdrt_md_cleanup", 1)[0]
@@ -331,6 +333,7 @@ def main() -> None:
     need(harness, "FDRT: user exception PASS", "real harness does not require user exception proof")
     need(harness, "FDRT: multi-domain lifecycle stress PASS", "real harness does not require lifecycle stress proof")
     need(harness, "FDRT: multi-domain vspace capacity PASS", "real harness does not require VSpace capacity proof")
+    need(harness, "FDRT: multi-domain preempted cancel PASS", "real harness does not require preempted-cancel proof")
     need(harness, "FDRT: multi-domain rollback PASS", "real harness does not require rollback proof")
     need(harness, "FDRT: multi-domain concurrency PASS", "real harness does not require concurrency proof")
     need(harness, "FDRT: multi-domain PASS", "real harness does not require multi-domain completion")

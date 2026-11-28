@@ -61,6 +61,7 @@
 #define FDRT_MD_TIMEOUT msecs_to_jiffies(5000)
 #define FDRT_MD_LIFECYCLE_CYCLES 8
 #define FDRT_MD_INJECT_ROUNDS 2
+#define FDRT_MD_CANCEL_CYCLES 4
 
 #define L4H_TCB_FLAG_FPU_DISABLED 1UL
 #define L4H_TCB_FLAG_TRAP_SYSCALLS 2UL
@@ -1127,6 +1128,125 @@ static int fdrt_md_vspace_capacity_validation(struct fdrt_md_domain *a,
 	return 0;
 }
 
+
+static bool fdrt_md_preempted_inactive(struct fdrt_md_domain *d)
+{
+	return d->s && d->s->u.state == L4H_UCTX_PREEMPTED &&
+	       d->s->u.sc_vcpu < 0 && !l4h_vcpus[d->cpu].sc_owner;
+}
+
+static int fdrt_md_cancel_check_other(struct fdrt_md_domain *other,
+				      unsigned long heartbeat, const char *which)
+{
+	if (!fdrt_md_preempted_inactive(other) ||
+	    READ_ONCE(other->s->shared_words[8]) != heartbeat) {
+		pr_err("FDRT: FAIL md cancel %s disturbed state=%d sc=%d owner=%px heartbeat=%lx/%lx\n",
+		       which, other->s ? other->s->u.state : -1,
+		       other->s ? other->s->u.sc_vcpu : -1,
+		       l4h_vcpus[other->cpu].sc_owner,
+		       other->s ? READ_ONCE(other->s->shared_words[8]) : 0,
+		       heartbeat);
+		return -EIO;
+	}
+	return 0;
+}
+
+static int fdrt_md_cancel_one(struct fdrt_md_domain *victim,
+			      struct fdrt_md_domain *other,
+			      unsigned long other_heartbeat, const char *which)
+{
+	if (!fdrt_md_preempted_inactive(victim)) {
+		pr_err("FDRT: FAIL md cancel %s victim not inactive state=%d sc=%d owner=%px\n",
+		       which, victim->s ? victim->s->u.state : -1,
+		       victim->s ? victim->s->u.sc_vcpu : -1,
+		       l4h_vcpus[victim->cpu].sc_owner);
+		return -EIO;
+	}
+	fdrt_md_cleanup(victim);
+	if (victim->s || victim->prog.obj.cptr || victim->shared.obj.cptr ||
+	    l4h_vcpus[victim->cpu].sc_owner) {
+		pr_err("FDRT: FAIL md cancel %s residue victim=%px owner=%px frames=%lx/%lx\n",
+		       which, victim->s, l4h_vcpus[victim->cpu].sc_owner,
+		       victim->prog.obj.cptr, victim->shared.obj.cptr);
+		return -EIO;
+	}
+	if (!other)
+		return 0;
+	return fdrt_md_cancel_check_other(other, other_heartbeat, which);
+}
+
+static int fdrt_md_cancel_cycle(struct fdrt_md_domain *a,
+				struct fdrt_md_domain *b, int control_cpu, bool reverse)
+{
+	struct fdrt_md_domain *first = reverse ? b : a;
+	struct fdrt_md_domain *second = reverse ? a : b;
+	unsigned long heartbeat_a, heartbeat_b;
+	int err;
+
+	err = fdrt_md_setup(a, FDRT_MD_INJECT_NONE);
+	if (!err)
+		err = fdrt_md_setup(b, FDRT_MD_INJECT_NONE);
+	if (!err)
+		err = fdrt_md_preempt_once(a, control_cpu);
+	if (!err)
+		err = fdrt_md_preempt_once(b, control_cpu);
+	if (err)
+		goto out;
+	if (a->preempts != 1 || b->preempts != 1) {
+		err = -EIO;
+		goto out;
+	}
+	heartbeat_a = READ_ONCE(a->s->shared_words[8]);
+	heartbeat_b = READ_ONCE(b->s->shared_words[8]);
+	err = fdrt_md_cancel_one(first, second,
+				 reverse ? heartbeat_a : heartbeat_b,
+				 reverse ? "reverse-first" : "forward-first");
+	if (!err)
+		err = fdrt_md_cancel_one(second, NULL, 0,
+					 reverse ? "reverse-second" : "forward-second");
+out:
+	fdrt_md_cleanup(a);
+	fdrt_md_cleanup(b);
+	if (!err && (a->s || b->s || a->prog.obj.cptr || a->shared.obj.cptr ||
+		     b->prog.obj.cptr || b->shared.obj.cptr ||
+		     l4h_vcpus[a->cpu].sc_owner || l4h_vcpus[b->cpu].sc_owner)) {
+		pr_err("FDRT: FAIL md cancel cycle residue\n");
+		err = -EIO;
+	}
+	return err;
+}
+
+static int fdrt_md_cancel_validation(struct fdrt_md_domain *a,
+				     struct fdrt_md_domain *b, int control_cpu)
+{
+	int expected = (int)l4h_bootinfo->nr_vspaces - (int)nr_cpu_ids;
+	int before, after, err = 0;
+
+	before = fdrt_md_vspace_lending_check(expected, "pre-cancel");
+	if (before < 0)
+		return before;
+	for (int cycle = 0; cycle < FDRT_MD_CANCEL_CYCLES; cycle++) {
+		bool reverse = cycle & 1;
+
+		err = fdrt_md_cancel_cycle(a, b, control_cpu, reverse);
+		if (err) {
+			pr_err("FDRT: FAIL md cancel cycle=%d reverse=%d err=%d\n",
+			       cycle, reverse, err);
+			return err;
+		}
+		pr_info("FDRT: md preempted cancel cycle %d PASS reverse=%d\n",
+			cycle, reverse);
+	}
+	after = fdrt_md_vspace_lending_check(expected, "post-cancel");
+	if (after < 0)
+		return after;
+	if (after != before)
+		return -EIO;
+	pr_info("FDRT: multi-domain preempted cancel PASS cycles=%d vspaces=%d\n",
+		FDRT_MD_CANCEL_CYCLES, after);
+	return 0;
+}
+
 static int fdrt_md_concurrency_validation(struct fdrt_md_domain *a,
 					  struct fdrt_md_domain *b, int control_cpu)
 {
@@ -1223,6 +1343,8 @@ static int fdrt_md_orchestrator(void *data)
 	err = fdrt_md_lifecycle_stress(&a, &b, control_cpu);
 	if (!err)
 		err = fdrt_md_vspace_capacity_validation(&a, &b, control_cpu);
+	if (!err)
+		err = fdrt_md_cancel_validation(&a, &b, control_cpu);
 	if (!err)
 		err = fdrt_md_rollback_validation(&a, &b, control_cpu);
 	fdrt_md_cleanup(&a);

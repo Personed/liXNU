@@ -329,6 +329,30 @@ static int fdrt_check_abi_evidence(struct fdrt_state *s, unsigned long *gp)
 	return 0;
 }
 
+static int fdrt_timer_event(struct fdrt_state *s, unsigned long *gp,
+				    unsigned long spin_start, unsigned long spin_end,
+				    unsigned long pending)
+{
+	if (s->u.state != L4H_UCTX_PREEMPTED ||
+	    gp[L4H_GP_IP] < spin_start || gp[L4H_GP_IP] >= spin_end) {
+		pr_err("FDRT: FAIL timer state/ip state=%d ip=%lx range=%lx-%lx pending=%lx\n",
+		       s->u.state, gp[L4H_GP_IP], spin_start, spin_end, pending);
+		return -EIO;
+	}
+	if (fdrt_rdtsc() < s->timer_deadline) {
+		fdrt_clear_badges(s, L4H_BADGE_TIMER);
+		pr_info("FDRT: stale timer retry now=%llx deadline=%llx\n",
+			fdrt_rdtsc(), s->timer_deadline);
+		return 0;
+	}
+	fdrt_clear_badges(s, L4H_BADGE_TIMER);
+	fdrt_restore_timer(s);
+	s->timer_seen = true;
+	WRITE_ONCE(s->shared_words[0], 1UL);
+	pr_info("FDRT: timer PASS\n");
+	return 1;
+}
+
 static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 			 unsigned long after_getpid, unsigned long abi_sync,
 			 unsigned long spin_start, unsigned long spin_end,
@@ -348,6 +372,7 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 		l4h_user_run(&s->u, gp, 1);
 		if (s->u.stop == L4H_STOP_INTERRUPT) {
 			unsigned long pending = READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending);
+			bool timer_was_armed = s->timer_armed && !s->timer_seen;
 
 			if (pending & L4H_BADGE_IPI) {
 				if (!atomic_read(&s->signal_sent) ||
@@ -375,30 +400,17 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 					}
 					pr_info("FDRT: cross-vcpu preempt PASS\n");
 				}
-				if (s->timer_armed && !s->timer_seen)
-					fdrt_clear_badges(s, L4H_BADGE_IPI);
-				else
-					fdrt_clear_badges(s, L4H_BADGE_TIMER | L4H_BADGE_IPI);
-				continue;
-			}
-			if ((pending & L4H_BADGE_TIMER) && s->timer_armed && !s->timer_seen) {
-				if (s->u.state != L4H_UCTX_PREEMPTED ||
-				    gp[L4H_GP_IP] < spin_start || gp[L4H_GP_IP] >= spin_end) {
-					pr_err("FDRT: FAIL timer state/ip state=%d ip=%lx range=%lx-%lx pending=%lx\n",
-					       s->u.state, gp[L4H_GP_IP], spin_start, spin_end, pending);
-					return -EIO;
-				}
-				if (fdrt_rdtsc() < s->timer_deadline) {
-					fdrt_clear_badges(s, L4H_BADGE_TIMER);
-					pr_info("FDRT: stale timer retry now=%llx deadline=%llx\n",
-						fdrt_rdtsc(), s->timer_deadline);
+				fdrt_clear_badges(s, L4H_BADGE_IPI);
+				if (!(timer_was_armed && (pending & L4H_BADGE_TIMER))) {
+					if (!timer_was_armed)
+						fdrt_clear_badges(s, L4H_BADGE_TIMER);
 					continue;
 				}
-				fdrt_clear_badges(s, L4H_BADGE_TIMER);
-				fdrt_restore_timer(s);
-				s->timer_seen = true;
-				WRITE_ONCE(s->shared_words[0], 1UL);
-				pr_info("FDRT: timer PASS\n");
+			}
+			if ((pending & L4H_BADGE_TIMER) && timer_was_armed) {
+				err = fdrt_timer_event(s, gp, spin_start, spin_end, pending);
+				if (err < 0)
+					return err;
 				continue;
 			}
 			pr_info("FDRT: local interrupt ignored pending=%lx\n", pending);

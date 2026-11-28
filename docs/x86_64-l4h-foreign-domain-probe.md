@@ -14,7 +14,7 @@ Pinned upstream evidence: `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c2
 - copies a small x86_64 instruction page into the borrowed VSpace through module-visible capability and paging exports;
 - creates a module-owned TCB/reply/fault-endpoint context using the pinned `struct l4h_uctx` layout;
 - runs it with `l4h_user_run()`, traps a synthetic `getpid` syscall, returns `777`, traps a page fault at `0x500000`, maps a zero page there, resumes the faulting instruction, and requires a later `exit(777)` syscall as the post-fault marker;
-- handles interrupt stops by dispatching pending L4H events and retrying, rather than treating preemption as failure;
+- handles interrupt stops by dispatching pending L4H events and retrying, rather than treating preemption as failure; the current pass criteria do not prove that this interrupt-stop retry path executed, so it remains defensive rather than validated behavior;
 - suspends/deschedules the context and rolls back slots, objects, and the borrowed VSpace.
 
 The runtime probe deliberately performs **no direct libsel4 invocation**. It uses the module-visible provider operations exported by the pinned guest kernel. That distinguishes it from upstream `tests/guest/abitest`, which remains a useful test-only template but runs below Linux with direct libsel4 calls and interrupts off. The probe is still synthetic and small; it is not yet a concurrent FKI implementation.
@@ -64,7 +64,7 @@ The harness verifies facts by file: object/slot exports in `caps.c`, provider ex
 5. boots the pinned L4H/seL4 system in QEMU with the SDK exposed as `/dev/l4hsdk` (the harness uses TCG plus upstream's xAPIC/no-PCID kernel variant so nested or feature-limited development hosts are handled without modifying upstream);
 6. requires the capability probe pass marker, `FDRT: syscall/fault/resume PASS`, and final `FDRT: PASS` in the QEMU log.
 
-Run it on an x86_64 host with Docker and `/dev/kvm`:
+Run it on an x86_64 host with Docker. `/dev/kvm` is optional and unused by the TCG harness:
 
 ```sh
 tests/x86_64/run-l4h-real-probe.sh

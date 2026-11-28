@@ -30,6 +30,7 @@ struct fdprobe_state {
 	bool reply_valid;
 	bool tcb_valid;
 	bool fault_ep_valid;
+	bool fault_ep_minted;
 	bool configured;
 };
 
@@ -38,8 +39,12 @@ static void fdprobe_cleanup(struct fdprobe_state *s)
 	if (s->configured)
 		l4h_tcb_suspend(s->tcb.cptr);
 	if (s->fault_ep_valid) {
-		l4h_slot_delete(s->fault_ep);
+		if (s->fault_ep_minted)
+			l4h_slot_delete(s->fault_ep);
+		else
+			l4h_slot_free(s->fault_ep);
 		s->fault_ep_valid = false;
+		s->fault_ep_minted = false;
 	}
 	if (s->tcb_valid) {
 		l4h_obj_free(&s->tcb);
@@ -95,6 +100,7 @@ static int __init l4h_fdprobe_init(void)
 			     L4H_RIGHTS_ALL, s.badge);
 	if (err)
 		goto fail;
+	s.fault_ep_minted = true;
 
 	cspace = l4h_empty_cnode_cptr();
 	err = l4h_tcb_configure_user(s.tcb.cptr, cspace, s.vspace);

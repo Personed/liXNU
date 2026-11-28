@@ -47,12 +47,12 @@ def compile_check() -> None:
         )
         api = (
             "#pragma once\n#include <stdbool.h>\n"
-            "enum { L4H_OBJ_ENDPOINT, L4H_OBJ_REPLY = 6, L4H_OBJ_TCB = 1 };\n"
+            "enum { L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_REPLY = 6 };\n"
             "enum { L4H_RIGHTS_ALL = 15 };\n"
             "struct l4h_obj { unsigned long cptr; void *chunk; unsigned long pad; };\n"
             "unsigned long l4h_provider_features(void);\nint l4h_this_vcpu_id(void);\n"
             "unsigned long l4h_uctx_alloc_badge(void);\nunsigned long l4h_empty_cnode_cptr(void);\n"
-            "unsigned long l4h_slot_alloc(void);\nvoid l4h_slot_delete(unsigned long);\n"
+            "unsigned long l4h_slot_alloc(void);\nvoid l4h_slot_free(unsigned long);\nvoid l4h_slot_delete(unsigned long);\n"
             "int l4h_obj_alloc(int, int, struct l4h_obj *);\nvoid l4h_obj_free(struct l4h_obj *);\n"
             "int l4h_cnode_mint(unsigned long, int, unsigned long, int, int, unsigned long);\n"
             "unsigned long l4h_vspace_get(void);\nvoid l4h_vspace_put(unsigned long);\n"

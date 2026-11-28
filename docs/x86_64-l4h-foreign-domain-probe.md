@@ -87,7 +87,7 @@ This harness is intentionally outside normal CI because it downloads and builds 
 
 ## Validated local result
 
-On 2026-11-28 the machine-ABI harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and two dom0 vCPUs. The runtime/harness content was the tree at validation commit `5ed9359c9cc16dc38e2dc21d9b4e8e44831b31e8`; this documentation note is added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
+On 2026-11-28 the multi-domain harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and three dom0 vCPUs. The runtime/harness content was the tree at validation commit `30dd748b07416e15fec08c698b71e8cfa308a34c`; this documentation note is added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
 
 ```text
 FDRT: SDK 6.18.65-l4h
@@ -98,10 +98,17 @@ FDRT: cross-vcpu preempt PASS
 FDRT: timer PASS
 FDRT: syscall/fault/resume PASS
 FDRT: user exception PASS
+FDRT: md rollback injection 1 PASS
+FDRT: md rollback injection 2 PASS
+FDRT: md rollback injection 3 PASS
+FDRT: md rollback injection 4 PASS
+FDRT: multi-domain rollback PASS
+FDRT: multi-domain concurrency PASS
+FDRT: multi-domain PASS
 FDRT: PASS
 ```
 
-The run also showed the pinned FPU transfer size as 832 bytes. This validates only the small synthetic module-visible machine-ABI evidence above. It does not establish a stable machine ABI; it does not cover AVX/AVX-512 or feature negotiation, independent VSpace ownership, production scheduling/priority or general IPI semantics, a private timer/clockevent ownership API, concurrent FKI integration, XNU compatibility, production use, or physical-host support.
+The run also showed the pinned FPU transfer size as 832 bytes. This validates only the small synthetic module-visible machine-ABI and bounded two-domain evidence above. It does not establish a stable machine ABI; it does not cover AVX/AVX-512 or feature negotiation, independent VSpace ownership, production scheduling/priority or general IPI/event multiplexing semantics, a private timer/clockevent ownership API, production concurrent FKI integration, XNU compatibility, production use, or physical-host support.
 
 Earlier, on 2026-11-28 the simplified cross-vCPU harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and two dom0 vCPUs. The runtime/harness content was the tree at validation commit `8f8849ed221cf762585662c70141f2c54cf7e1dc`; this documentation note is added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
 

@@ -11,6 +11,7 @@ PIN = "69c0a8d24d2c0e6d830ff515b79f71c28baac9a9"
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PROBE = ROOT / "tests/x86_64/l4h-foreign-domain/l4h_fdprobe.c"
 RUNTIME = ROOT / "tests/x86_64/l4h-foreign-domain/fdrt_main.c"
+USER_ASM = ROOT / "tests/x86_64/l4h-foreign-domain/fdrt_user.S"
 
 
 def fail(msg: str) -> None:
@@ -133,6 +134,7 @@ def main() -> None:
 
     probe = PROBE.read_text()
     runtime = RUNTIME.read_text()
+    user_asm = USER_ASM.read_text()
     ksyms = (src / "guest/linux/arch/l4h/kernel/ksyms.c").read_text()
     caps = (src / "guest/linux/arch/l4h/kernel/caps.c").read_text()
     vspace = (src / "guest/linux/arch/l4h/kernel/vspace.c").read_text()
@@ -209,9 +211,11 @@ def main() -> None:
         need(runtime, sym, f"runtime probe does not exercise {sym}")
     for phrase in ["L4H_STOP_SYSCALL", "L4H_STOP_PAGEFAULT", "FDRT_GETPID_RESULT", "post-fault exit"]:
         need(runtime, phrase, f"runtime probe missing {phrase}")
+    need(runtime, "s->u.sc_vcpu = -1", "runtime probe does not initialize scheduling ownership")
     if re.search(r"\bseL4_", runtime):
         fail("runtime probe uses direct libsel4 calls")
 
+    need(user_asm, "addq\t%rcx, %rdi", "user probe does not prove the faulting load resumed")
     compile_check()
     validator_source = pathlib.Path(__file__).read_text()
     need(validator_source, "L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_NOTIFICATION = 3", "stub object constants differ from pin")

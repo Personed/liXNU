@@ -49,7 +49,7 @@ Here **B** means the ring-3 deep-paravirtualized foreign-domain path validated s
 |---|---|---|
 | Hardware virtualization | Not required for the basic L4H route. | Required: VT-x or AMD-V. |
 | XNU privileged execution | XNU would run in ring 3 or in a deeply rewritten/mediating form; ring-0 semantics must be emulated. | XNU can run as ring-0 guest software in a VM. |
-| Kernel fault behavior | The pinned L4H evidence says a guest-kernel fault stops the guest; recoverable mediation requires further design or upstream/provider change. | Faults and privileged events have a VM-exit mediation boundary; XNU-specific handling still unvalidated. |
+| Kernel fault behavior | Recoverable XNU-domain fault mediation remains unvalidated. The synthetic probe proved a repairable page fault in a user execution context, not recovery of an XNU kernel domain; the upstream statement that a guest-kernel fault stops the guest concerns the Linux guest kernel fault domain, not proof about a separate B domain. | Faults and privileged events have a VM-exit mediation boundary; XNU-specific handling still unvalidated. |
 | Syscall entry | Must be translated through trap/syscall-stop semantics or XNU patches. | Hardware syscall/sysenter state is modeled more directly, within feature limits. |
 | Interrupts/SMP | Cross-vCPU preemption is only a synthetic validated primitive; production IPI/scheduling semantics remain open. | KVM provides software APIC/IPI machinery, but without APICv/AVIC/posted interrupts and with unmeasured XNU correctness. |
 | Implementation complexity | Requires foreign-domain ABI, memory ownership, scheduling, fault mediation, concurrent FKI integration, and possibly upstream changes. | Requires a VMM/machine model, XNU boot adaptation, memory/device architecture, and hardware-specific validation. |
@@ -58,13 +58,13 @@ Here **B** means the ring-3 deep-paravirtualized foreign-domain path validated s
 
 ## Technical hypothesis, not an architecture freeze
 
-E/KVM-inside-guest is the more plausible production-safe machine boundary on hardware with working VT-x or AMD-V because it preserves ring-0 execution and mediates machine-level faults through VM exits. It should be treated as a candidate primary path for virtualization-capable Intel/AMD hosts.
+E/KVM-inside-guest is the more plausible production-safe machine boundary on hardware with working VT-x or AMD-V because it preserves ring-0 execution and mediates machine-level faults through VM exits. It should be treated as a candidate primary **L4H machine-boundary experiment** for virtualization-capable Intel/AMD hosts. This does not replace the repository's native x86_64 hosted-XNU port objective, and it is architecturally closer to the complementary QEMU/KVM route than to stock-native FKI hosting.
 
 E cannot be the only xnulinux path if the objective includes arbitrary PCs without usable hardware virtualization. B remains architecturally important for that broader compatibility goal, but B still lacks a proven recoverable XNU-kernel-fault boundary and production scheduling/IPI/independent-VSpace semantics.
 
 Therefore this assessment does **not** select a final architecture. The bounded hypothesis is:
 
-1. use E as the preferred experimental machine boundary where VT-x/SVM exists;
+1. use E as the preferred experimental L4H machine boundary where VT-x/SVM exists, without treating it as native-port acceptance;
 2. keep B as the compatibility/deep-paravirtualization research path where hardware virtualization is absent or E's feature gaps are fatal;
 3. do not claim XNU support from either path until an actual XNU boot, syscall/fault recovery, SMP/interrupt validation, rollback, and physical-host acceptance exist.
 

@@ -49,6 +49,7 @@ fi
 docker run "${docker_args[@]}" \
   "$image" bash -euxo pipefail -c '
     export PATH=/root/.cargo/bin:$PATH
+    git config --global --add safe.directory '*'
     bash tools/ci-setup.sh x86_64
     mkdir -p build/tcg-qemu-bin
     cp /work/tests/x86_64/l4h-foreign-domain/qemu-tcg-wrapper.sh build/tcg-qemu-bin/qemu-system-x86_64

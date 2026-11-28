@@ -40,12 +40,12 @@ def compile_check() -> None:
             "#define MODULE_DESCRIPTION(x)\n#define MODULE_LICENSE(x)\n"
         )
         (inc / "linux/printk.h").write_text(
-            "#pragma once\n#define ENOMEM 12\n#define EINVAL 22\n#define EIO 5\n#define ENODEV 19\n"
+            "#pragma once\n#define ENOMEM 12\n#define EINVAL 22\n#define EIO 5\n#define ENODEV 19\n#define ETIMEDOUT 110\n"
             "static inline int pr_err(const char *fmt, ...) { (void)fmt; return 0; }\n"
             "static inline int pr_info(const char *fmt, ...) { (void)fmt; return 0; }\n"
         )
         (inc / "linux/kernel.h").write_text(
-            "#pragma once\n#include <limits.h>\n#define PAGE_SIZE 4096\n#include \"printk.h\"\n"
+            "#pragma once\n#include <limits.h>\n#define PAGE_SIZE 4096\n#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))\n#include \"printk.h\"\n"
         )
         (inc / "linux/smp.h").write_text(
             "#pragma once\nstatic inline int smp_processor_id(void) { return 0; }\n"
@@ -55,9 +55,21 @@ def compile_check() -> None:
             "static inline int atomic_read(const atomic_t *v) { return v->counter; }\n"
             "static inline void atomic_set(atomic_t *v, int i) { v->counter = i; }\n"
         )
+        (inc / "linux/completion.h").write_text(
+            "#pragma once\nstruct completion { unsigned long done; };\n"
+            "static inline void init_completion(struct completion *c) { c->done = 0; }\n"
+            "static inline void reinit_completion(struct completion *c) { c->done = 0; }\n"
+            "static inline void complete(struct completion *c) { c->done = 1; }\n"
+            "static inline unsigned long wait_for_completion_timeout(struct completion *c, unsigned long timeout) { (void)c; return timeout; }\n"
+        )
         (inc / "linux/cpu.h").write_text(
             "#pragma once\n#define nr_cpu_ids 4\n#define for_each_online_cpu(c) for ((c) = 0; (c) < 4; (c)++)\n"
         )
+        (inc / "linux/mutex.h").write_text("#pragma once\nstruct mutex { unsigned long locked; };\nstatic inline void mutex_init(struct mutex *m) { m->locked = 0; }\nstatic inline void mutex_lock(struct mutex *m) { m->locked = 1; }\nstatic inline void mutex_unlock(struct mutex *m) { m->locked = 0; }\n")
+        (inc / "linux/jiffies.h").write_text(
+            "#pragma once\nextern unsigned long jiffies;\n#define time_before(a,b) ((long)((b) - (a)) > 0)\n#define msecs_to_jiffies(ms) (ms)\n"
+        )
+        (inc / "linux/errno.h").write_text("#pragma once\n#include \"printk.h\"\n")
         (inc / "linux/delay.h").write_text(
             "#pragma once\nstatic inline void msleep(unsigned int ms) { (void)ms; }\nstatic inline void udelay(unsigned int us) { (void)us; }\n"
         )
@@ -197,6 +209,7 @@ def main() -> None:
         "l4h_page_map", "l4h_pt_map",
     ]:
         need(ksyms, f"EXPORT_SYMBOL_GPL({sym});", f"missing module export {sym}")
+    need(ksyms, "EXPORT_SYMBOL(l4h_poll_events);", "missing module export l4h_poll_events")
     for sym in ["l4h_kernel_va_get", "l4h_kernel_va_put", "l4h_kernel_map_frame"]:
         need(vspace, f"EXPORT_SYMBOL_GPL({sym});", f"missing module export {sym}")
     for sym in ["l4h_tcb_sched", "l4h_tcb_bind_notification", "l4h_sc_unbind", "l4h_send_ipi"]:
@@ -257,22 +270,52 @@ def main() -> None:
     need(runtime, "WRITE_ONCE(s->shared_words[0], 1UL)", "runtime probe lacks timer release marker")
     need(runtime, "fdrt_rdtsc() < s->timer_deadline", "runtime probe lacks timer deadline causality")
     need(runtime, "l4h_timer_arm(s->timer_saved_deadline)", "runtime probe does not restore the Linux vCPU deadline")
+    for phrase in [
+        "fdrt_md_rollback_validation", "fdrt_md_concurrency_validation", "FDRT_MD_INJECT_AFTER_VSPACE",
+        "FDRT_MD_INJECT_AFTER_MAPPINGS", "FDRT_MD_INJECT_AFTER_OBJECTS", "FDRT_MD_INJECT_AFTER_CONFIGURE",
+        "multi-domain rollback PASS", "md rollback injection", "multi-domain concurrency PASS", "multi-domain PASS",
+        "fdrt_md_cleanup_thread", "l4h_tcb_suspend(s->u.tcb)", "l4h_user_deschedule(&s->u)",
+        "fdrt_frame_put(&d->shared)", "fdrt_frame_put(&d->prog)", "fdrt_cleanup(s)",
+        "kthread_bind(d->runner, d->cpu)", "kthread_bind(d->signaler, origin_cpu)",
+        "fdrt_md_concurrency_evidence", "overlapping < 4", "a->preempts != 1 || b->preempts != 1",
+        "fdrt_md_orchestrator", "control vCPU plus two foreign vCPUs", "kthread_bind(t, control_cpu)",
+        "atomic_set(&d->signal_arm, 1)", "atomic_set(&d->signal_arm, 0)", "l4h_poll_events",
+    ]:
+        need(runtime, phrase, f"multi-domain probe missing {phrase}")
+    md_cleanup = runtime.split("static int fdrt_md_cleanup_thread", 1)[1].split("static void fdrt_md_cleanup", 1)[0]
+    md_ordered = [
+        "l4h_tcb_suspend(s->u.tcb)",
+        "l4h_user_deschedule(&s->u)",
+        "fdrt_frame_put(&d->shared)",
+        "fdrt_frame_put(&d->prog)",
+        "fdrt_cleanup(s)",
+    ]
+    md_pos = -1
+    for needle_text in md_ordered:
+        next_pos = md_cleanup.find(needle_text, md_pos + 1)
+        if next_pos < 0:
+            fail(f"multi-domain cleanup missing or misordered {needle_text}")
+        md_pos = next_pos
     if runtime.index("s->timer_saved_deadline = l4h_vcpus[s->cpu].timer_deadline") > runtime.index("l4h_timer_arm(s->timer_deadline)"):
         fail("runtime probe does not save the Linux vCPU deadline before overwriting it")
     init = runtime.split("static int __init fdrt_init", 1)[1].split("static void __exit", 1)[0]
     if "s->u.sc_vcpu = -1" not in init:
         fail("runtime init does not initialize scheduling ownership")
-    if init.index("s->u.sc_vcpu = -1") > init.index("err = fdrt_prepare_context(s)"):
+    if init.index("s->u.sc_vcpu = -1") > init.index("err = fdrt_prepare_context(s, l4h_this_vcpu_id(), true)"):
         fail("runtime scheduling ownership is initialized too late")
     if re.search(r"\bseL4_", runtime):
         fail("runtime probe uses direct libsel4 calls")
 
     harness = (ROOT / "tests/x86_64/run-l4h-real-probe.sh").read_text()
-    need(harness, "L4H_DOM0_VCPUS=2", "real harness does not provision two dom0 vCPUs")
+    need(harness, "L4H_DOM0_VCPUS=3", "real harness does not provision a control vCPU plus two foreign dom0 vCPUs")
     need(harness, "grep -aq \"FDRT: FAIL\"", "real harness does not reject probe failure markers")
+    need(harness, "rm -f build/qemu.log", "real harness does not remove stale QEMU evidence")
     need(user_asm, "addq\t%rcx, %rdi", "user probe does not prove the faulting load resumed")
     need(user_asm, "movq\t$1, 8(%r13)", "user probe does not write the spinning rendezvous")
     need(user_asm, "fdrt_user_spin_end:", "user probe does not delimit the spin loop")
+    need(user_asm, "fdrt_user_spin_only_loop:", "user probe lacks multi-domain spin loop")
+    need(user_asm, "fdrt_user_spin_only_end:", "user probe does not delimit the multi-domain spin loop")
+    need(user_asm, "movq	80(%r13), %rdi", "user probe lacks per-domain exit magic")
     for phrase in [
         "rdfsbase %r8", "rdgsbase %r9", "wrfsbase %r8", "wrgsbase %r9",
         "movq\t%xmm0, %r8", "movq\t%rax, %xmm1", "cpuid", "fdrt_user_nofsgs",
@@ -283,13 +326,16 @@ def main() -> None:
     need(harness, "FDRT: fsgs PASS", "real harness does not require fs/gs proof")
     need(harness, "FDRT: timer PASS", "real harness does not require timer proof")
     need(harness, "FDRT: user exception PASS", "real harness does not require user exception proof")
+    need(harness, "FDRT: multi-domain rollback PASS", "real harness does not require rollback proof")
+    need(harness, "FDRT: multi-domain concurrency PASS", "real harness does not require concurrency proof")
+    need(harness, "FDRT: multi-domain PASS", "real harness does not require multi-domain completion")
     compile_check()
     validator_source = pathlib.Path(__file__).read_text()
     need(validator_source, "L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_NOTIFICATION = 3", "stub object constants differ from pin")
     need(probe, "L4H_OBJ_ENDPOINT", "probe endpoint constant reference missing")
     print("constants=pin-match L4H_OBJ_TCB=1 L4H_OBJ_ENDPOINT=2 L4H_OBJ_REPLY=6 L4H_RIGHTS_ALL=15")
     print(f"L4H_FOREIGN_DOMAIN_PROBE_PASS pin={PIN}")
-    print("gaps=independent-vspace-ownership,scheduling-priority,production-cross-vcpu-ipi-semantics,stable-machine-abi,concurrent-fki,xnu,production,physical-host")
+    print("gaps=independent-vspace-ownership,scheduling-priority,production-cross-vcpu-ipi-semantics,shared-timer-ownership,stable-machine-abi,production-concurrent-fki,xnu,production,physical-host")
 
 
 if __name__ == "__main__":

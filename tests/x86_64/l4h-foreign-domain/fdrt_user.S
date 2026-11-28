@@ -3,7 +3,7 @@
 	.section .rodata, "a"
 	.balign 16
 	.globl fdrt_user_prog, fdrt_user_after_getpid, fdrt_user_abi_sync, fdrt_user_nofsgs
-	.globl fdrt_user_spin, fdrt_user_spin_end
+	.globl fdrt_user_spin, fdrt_user_spin_end, fdrt_user_spin_only, fdrt_user_spin_only_loop, fdrt_user_spin_only_end
 	.globl fdrt_user_ud2, fdrt_user_ud2_fault, fdrt_user_end
 fdrt_user_prog:
 	movq	$39, %rax		/* getpid: must trap */
@@ -51,6 +51,21 @@ fdrt_user_spin_end:
 	movq	$60, %rax
 	syscall
 1:	jmp	1b
+fdrt_user_spin_only:
+	movq	$0x600000, %r13		/* shared page */
+	movq	$1, 8(%r13)		/* rendezvous: the user is spinning */
+fdrt_user_spin_only_loop:
+1:	movq	(%r13), %r12		/* release flag written by the supervisor */
+	testq	%r12, %r12
+	jnz	2f
+	incq	64(%r13)		/* heartbeat proves the user is inside this loop */
+	jmp	1b
+2:
+fdrt_user_spin_only_end:
+	movq	80(%r13), %rdi		/* exit(supervisor-chosen domain magic) */
+	movq	$60, %rax
+	syscall
+3:	jmp	3b
 fdrt_user_ud2:
 	movabsq	$0x4644525445584158, %rax
 	movabsq	$0x4644525445584449, %rdi

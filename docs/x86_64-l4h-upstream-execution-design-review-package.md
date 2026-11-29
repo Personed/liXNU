@@ -126,6 +126,12 @@ liXNU, the downstream Linux-hosted XNU compatibility project that produced the v
 
 The downstream experimental overlay added finite foreign-event bits 32..39, cooperative owner bytes, and preservation across generic collection for validation. That overlay is not an upstream interface or upstream acceptance. The validation-only harness passed markers for aggregate activation rollback, aggregate multi-context quorum, inactive foreign-event retention/coalescing, hostcall cancel callback-before-cleanup ordering, queued fault cancel/destroy, and concurrent stop/resume/destroy serialization. It also covered stale generations, wrong owner/revoke tokens, wrong foreign-event owner, non-owner collection, invalid masks/owners, coalesced inactive signals, cross-vCPU preemption, activation rollback, cancellation of preempted contexts, unreplied fatal faults, repeated lifecycle, capacity exhaustion/recovery, rollback injection, and concurrent independent domains.
 
+Downstream references (all validation-only, not production evidence):
+
+- [Execution ownership contract](https://github.com/Personed/liXNU/blob/main/docs/x86_64-l4h-execution-ownership-contract.md)
+- [Execution ownership hardening evidence and limitations](https://github.com/Personed/liXNU/blob/main/docs/x86_64-l4h-execution-ownership-hardening.md)
+- [Foreign-domain probe harness notes](https://github.com/Personed/liXNU/blob/main/docs/x86_64-l4h-foreign-domain-probe.md)
+
 This evidence is not production evidence:
 
 - finite foreign notification bits and cooperative owner bytes are not secure production event ownership or scalable attribution;

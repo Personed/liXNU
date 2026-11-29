@@ -234,7 +234,8 @@ void fki_contig_free(struct fki_region *region)
 		region->va = NULL;
 		region->pa = 0;
 		region->size = 0;
-		module_put(THIS_MODULE);
+		if (!release_err)
+			module_put(THIS_MODULE);
 		return;
 	}
 #endif

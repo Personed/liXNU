@@ -47,15 +47,19 @@ The table image must fit inside the owned extent. The audit snapshot must descri
 
 ## Audit requirements
 
-Before any use as staging evidence, the owner must run the full snapshot audit. It must prove that:
+Before any use as staging evidence, the owner must run the full snapshot audit plus the structural checks in this section. Together they must prove that:
 
 - the root and every reachable table page fit inside the audited snapshot;
 - the snapshot itself is contained in the owned physical extent;
 - every present 4 KiB or 2 MiB leaf is contained in the same owned extent;
 - unsupported levels, malformed flags, noncanonical physical addresses, nonzero absent entries, unaligned large leaves, and entries outside the configured physical width fail;
-- recursive or excessive walks fail at the bounded visit limit;
+- excessive walks fail at the bounded visit limit, while understanding that the limit is not cycle detection;
 - the table is not accepted when it contains no valid leaf;
 - intended low and high aliases are both audited when both exist.
+
+The visit budget is a termination bound, not proof of acyclicity. A later implementation must reject reuse of a table page already encountered on the same top-down walk path as a structural cycle, unless a future artifact explicitly documents a recursive mapping and its semantics. Sharing a table page across independent low/high bootstrap paths may be valid when intended; each path still counts as a separate audit visit and must be checked.
+
+Physical leaf overlap must be classified exactly. A partial overlap between physical leaf extents, such as a 4 KiB leaf inside a different 2 MiB leaf, must fail because ownership and byte identity become ambiguous. The exact same physical leaf may appear under more than one virtual address only as an explicit intended alias, such as the pinned low/high bootstrap aliases; those aliases must be documented and independently checked for their effective permissions. Unintended virtual-object overlap is invalid unless the artifact explicitly says the objects share bytes.
 
 The audit proves ownership coverage of the encoded physical addresses. It does not prove that the pointed-to bytes contain the correct collection, zero-fill, entry code, stack, boot arguments, or fixup data. Those byte identities require the separate staging and readback checks.
 
@@ -72,7 +76,7 @@ Every expected mapping must have a canonical virtual-address span, exact physica
 
 For the pinned high-alias profile, virtual addresses must be derived from the same slide/base relationship used by the BootKC layout. The checker must not accept a mapping merely because a flat-copy guess or unrelated alias happens to contain the bytes.
 
-Negative validation must independently cover absent mappings, wrong physical addresses, wrong write permission, wrong NX/execute permission, wrong user permission, noncanonical ranges, overlapping or out-of-owned leaves, malformed entries, snapshot truncation, root outside the snapshot, table-cycle/work-limit behavior, stale lease generation, and mutation after validation. A reused table image after a failed mutation must be re-audited before reuse.
+Negative validation must independently cover absent mappings, wrong physical addresses, wrong write permission, wrong NX/execute permission, wrong user permission, noncanonical ranges, partially overlapping or out-of-owned leaves, unintended virtual-object overlap, malformed entries, snapshot truncation, root outside the snapshot, same-path table-cycle and work-limit behavior, stale lease generation, and mutation after validation. A reused table image after a failed mutation must be re-audited before reuse.
 
 ## BootPTD relationship and aperture limits
 

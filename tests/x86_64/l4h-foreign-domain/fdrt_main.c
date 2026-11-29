@@ -179,6 +179,8 @@ static void fdrt_cleanup(struct fdrt_state *s)
 }
 
 
+static void fdrt_kthread_wait_stop(void);
+
 static int fdrt_signal_thread(void *data)
 {
 	struct fdrt_state *s = data;
@@ -195,6 +197,7 @@ static int fdrt_signal_thread(void *data)
 		atomic_set(&s->signal_sent, 1);
 		l4h_signal(L4H_CPTR(L4H_SLOT_VCPU(s->cpu) + L4H_VCPU_IPI));
 	}
+	fdrt_kthread_wait_stop();
 	return 0;
 }
 
@@ -396,7 +399,9 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 				 * normal vCPU path; draining them also prevents a stale shared
 				 * timer deadline from starving user progress. The signaller
 				 * sets signal_sent before raising the controlled IPI, so this
-				 * path cannot consume probe evidence. */
+				 * path is best-effort: a controlled signal can still race
+				 * in after this read and be consumed, in which case the
+				 * bounded harness fails rather than producing a false PASS. */
 				l4h_poll_events();
 				continue;
 			}
@@ -714,7 +719,7 @@ static int fdrt_md_noise_drain(struct fdrt_md_domain *d)
 	return err;
 }
 
-static void fdrt_md_kthread_wait_stop(void)
+static void fdrt_kthread_wait_stop(void)
 {
 	while (!kthread_should_stop())
 		msleep(1);
@@ -731,7 +736,7 @@ static int fdrt_md_runner(void *data)
 		pr_err("FDRT: FAIL md runner cpu mismatch cpu=%d target=%d\n",
 		       s ? l4h_this_vcpu_id() : -1, d->cpu);
 		complete(&d->run_done);
-		fdrt_md_kthread_wait_stop();
+		fdrt_kthread_wait_stop();
 		return 0;
 	}
 
@@ -816,7 +821,7 @@ static int fdrt_md_runner(void *data)
 out:
 	d->run_result = err;
 	complete(&d->run_done);
-	fdrt_md_kthread_wait_stop();
+	fdrt_kthread_wait_stop();
 	return 0;
 }
 
@@ -857,7 +862,7 @@ static int fdrt_md_signaler(void *data)
 		       s ? READ_ONCE(s->shared_words[8]) : 0,
 		       READ_ONCE(l4h_vcpus[d->cpu].ipi_pending));
 	complete(&d->sig_done);
-	fdrt_md_kthread_wait_stop();
+	fdrt_kthread_wait_stop();
 	return 0;
 }
 
@@ -991,7 +996,7 @@ static int fdrt_md_cleanup_thread(void *data)
 		d->s = NULL;
 	}
 	complete(&d->cleanup_done);
-	fdrt_md_kthread_wait_stop();
+	fdrt_kthread_wait_stop();
 	return 0;
 }
 
@@ -1436,7 +1441,7 @@ static int fdrt_md_orchestrator(void *data)
 		pr_err("FDRT: FAIL multi-domain requires a control vCPU plus two foreign vCPUs\n");
 		job->result = -ENODEV;
 		complete(&job->done);
-		fdrt_md_kthread_wait_stop();
+		fdrt_kthread_wait_stop();
 		return 0;
 	}
 	fdrt_md_init_domain(&a, 0, foreign0, FDRT_MD_MAGIC0);
@@ -1463,7 +1468,7 @@ static int fdrt_md_orchestrator(void *data)
 		pr_info("FDRT: multi-domain PASS\n");
 	job->result = err;
 	complete(&job->done);
-	fdrt_md_kthread_wait_stop();
+	fdrt_kthread_wait_stop();
 	return 0;
 }
 

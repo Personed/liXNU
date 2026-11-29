@@ -47,6 +47,7 @@
 #define SECCOMP_MAGIC_RESULT 0x516d6564
 #define SUD_WRITE_RESULT 0x1234567887654321ULL
 #define DARWIN_EFAULT 14
+#define SUD_TEST_FLAGS (FKI_X86_RFLAGS_CF | FKI_X86_RFLAGS_ZF | FKI_X86_RFLAGS_SF)
 #define STRINGIFY_INNER(x) #x
 #define STRINGIFY(x) STRINGIFY_INNER(x)
 
@@ -73,7 +74,7 @@ __asm__(
 	".type sud_darwin_write,@function\n"
 	"sud_darwin_write:\n\t"
 	"movq %rcx,%r10\n\t"
-	"cmpq $2,%rdi\n\t" /* fd 1 enters with CF set, fd 2 with ZF set. */
+	"cmpq $2,%rdi\n\t" /* fd 1 sets CF/SF, fd 2 sets ZF. */
 	"movl $" STRINGIFY(FOREIGN_BSD_WRITE_NR) ",%eax\n\t"
 	"syscall\n"
 	"sud_darwin_resume:\n\t"
@@ -132,8 +133,8 @@ static void sud_handler(int sig, siginfo_t *info, void *uctx)
 		if (call.args[i + 1] != sud_args[i])
 			_exit(91);
 	error = sud_count == 0 ? 0 : DARWIN_EFAULT;
-	if ((regs.rflags & (FKI_X86_RFLAGS_CF | FKI_X86_RFLAGS_ZF)) !=
-	    (error ? FKI_X86_RFLAGS_ZF : FKI_X86_RFLAGS_CF))
+	if ((regs.rflags & SUD_TEST_FLAGS) !=
+	    (error ? FKI_X86_RFLAGS_ZF : (FKI_X86_RFLAGS_CF | FKI_X86_RFLAGS_SF)))
 		_exit(92);
 	if (fki_x86_darwin_bsd_complete(&regs, FKI_X86_DARWIN_BSD_RET_U64,
 					SUD_WRITE_RESULT, 0, error))
@@ -188,7 +189,7 @@ static int test_syscall_user_dispatch(void)
 	sud_darwin_write(1, sud_args[0], sud_args[1], sud_args[2], sud_args[3],
 			 sud_args[4], &reply);
 	if (sud_count != 1 || reply.rax != SUD_WRITE_RESULT || reply.rdx != 0 ||
-	    (reply.rflags & (FKI_X86_RFLAGS_CF | FKI_X86_RFLAGS_ZF)))
+	    (reply.rflags & SUD_TEST_FLAGS) != FKI_X86_RFLAGS_SF)
 		return 15;
 
 	sud_selector = SYSCALL_DISPATCH_FILTER_BLOCK;
@@ -198,8 +199,7 @@ static int test_syscall_user_dispatch(void)
 			 sud_args[4], &reply);
 	if (sud_count != 2 || reply.rax != DARWIN_EFAULT ||
 	    reply.rdx != sud_args[1] ||
-	    (reply.rflags & (FKI_X86_RFLAGS_CF | FKI_X86_RFLAGS_ZF)) !=
-	    (FKI_X86_RFLAGS_CF | FKI_X86_RFLAGS_ZF))
+	    (reply.rflags & SUD_TEST_FLAGS) != (FKI_X86_RFLAGS_CF | FKI_X86_RFLAGS_ZF))
 		return 17;
 
 	sud_selector = SYSCALL_DISPATCH_FILTER_ALLOW;

@@ -41,6 +41,12 @@ def main():
         "Intel and AMD VM profiles must remain separate",
         "None of these requirements authorize implementation",
         "physical Intel/AMD claims",
+        "four-level paging without LA57 or five-level paging with LA57 enabled",
+        "EFER.NXE governs executable/NX interpretation",
+        "CR0.WP governs supervisor write enforcement",
+        "CR4.PCIDE governs whether PCID low bits are meaningful",
+        "Writes to table bytes must be ordered before root publication",
+        "wrong memory type, mutation without serialization",
     ]:
         if phrase not in text:
             fail(f"missing required contract phrase: {phrase!r}")

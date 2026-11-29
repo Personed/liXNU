@@ -64,6 +64,14 @@ Every failure class must have a deterministic outcome before implementation begi
 
 Rollback must occur in reverse order: stop foreign execution, complete or reject callbacks, remove aliases, invalidate translations, restore host control state, validate host state, scrub memory, and only then release the exact generation. No release may occur while a CPU, TLB entry, callback, alias, or foreign object can still reference the memory.
 
+## Paging mode, control state, and table-memory ordering
+
+The future design must pin the paging mode before validation: four-level paging without LA57 or five-level paging with LA57 enabled. It must reject mixed assumptions, validate CR4.LA57 and the actual table depth consistently, and keep acceptance evidence separate because a four-level synthetic audit does not validate five-level translation. Root width, canonical-address rules, physical-address width, leaf sizes, and all negatives must be repeated or explicitly parameterized for the selected mode.
+
+The design must validate and restore the relevant control state exactly: EFER.NXE governs executable/NX interpretation, CR0.WP governs supervisor write enforcement, and CR4.PCIDE governs whether PCID low bits are meaningful. Synthetic permission evidence is not CPU enforcement. Any future installation must snapshot host values, validate feature support, reject unsupported combinations, install only the planned values, and restore host state in reverse order. Reserved bits, NXE-disabled NX use, PCIDE-disabled nonzero PCIDs, and mismatched LA57/table-depth combinations are invalid.
+
+The table pages themselves require ordering and memory-type rules. Writes to table bytes must be ordered before root publication; subsequent mutations require the same serialization and invalidation protocol as installation. The design must define cacheability/memory type, ordering with respect to the validating CPU and any other CPU, and the fence/serializing operations required before and after root or control-register changes. Future negatives must cover unsupported paging mode, wrong LA57 depth, NXE-disabled NX, CR0.WP mismatch, PCIDE/nonzero-PCID mismatch, stale memory ordering, wrong memory type, mutation without serialization, and missing reverse-order control-state restoration.
+
 ## Required evidence in any future implementation lane
 
 Before any real installation is even claimed, a future implementation lane must provide disposable-VM evidence for construction completeness, same-base/size/provider/generation binding, placement and audit finality, mutation rejection, serialization refusal when primitives are absent, TLB/PCID policy validation, entry/exit fault classification, shutdown/quiescence failure handling, alias cleanup, callback completion, deterministic rollback, exact-generation release after success, quarantine after unproven shutdown or scrub failure, and reuse refusal after quarantine.

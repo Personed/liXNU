@@ -34,6 +34,11 @@ build_copy() {
     CONFIG_DEBUG_INFO_BTF_MODULES= modules
   make -C "$kdir" ARCH=x86_64 M="$tree/xnu-ko" KCFLAGS="$flag" KAFLAGS="$flag" \
     KBUILD_EXTRA_SYMBOLS="$tree/fki-ko/Module.symvers" modules
+  # Kbuild writes the checkout path in the module column. Keep the
+  # module name, symbol CRCs, export types, and namespaces for modpost.
+  awk 'BEGIN { FS = OFS = "\t" } { sub(/^.*\//, "", $3); print }' \
+    "$tree/fki-ko/Module.symvers" > "$tree/fki.Module.symvers"
+  test -s "$tree/fki.Module.symvers"
 }
 
 first="$work/checkout"
@@ -41,14 +46,14 @@ second="$other_work/nested/checkout"
 build_copy "$first"
 build_copy "$second"
 
-for module in fki-ko/fki.ko xnu-ko/xnu.ko; do
-  if ! cmp -s -- "$first/$module" "$second/$module"; then
-    echo "${module##*/} changed across checkout paths" >&2
-    sha256sum -- "$first/$module" "$second/$module" >&2
+for artifact in fki-ko/fki.ko xnu-ko/xnu.ko fki.Module.symvers; do
+  if ! cmp -s -- "$first/$artifact" "$second/$artifact"; then
+    echo "${artifact##*/} changed across checkout paths" >&2
+    sha256sum -- "$first/$artifact" "$second/$artifact" >&2
     exit 1
   fi
-  echo "${module##*/}: byte-identical across checkout paths"
+  echo "${artifact##*/}: byte-identical across checkout paths"
 done
 
 mkdir -- "$output"
-cp -- "$first/fki-ko/fki.ko" "$first/xnu-ko/xnu.ko" "$output/"
+cp -- "$first/fki-ko/fki.ko" "$first/xnu-ko/xnu.ko" "$first/fki.Module.symvers" "$output/"

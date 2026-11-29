@@ -141,6 +141,32 @@ class BootKCStagePlanTest(unittest.TestCase):
         self.assertIn("kernel_header", completed.stderr)
         self.assertEqual(completed.stdout, "")
 
+    def test_staged_image_is_written_only_after_verified_copy(self):
+        report, contents = self.rehearsal_fixture()
+        plan = PLAN(report, SLIDE, SLIDE, RESERVE_BYTES)
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.kc"
+            target = Path(directory) / "staged.img"
+            source.write_bytes(contents)
+            result = STAGING["rehearse_copy"](source, report["ota_boot_collection"], plan, target)
+            data = target.read_bytes()
+            self.assertEqual(len(data), plan["boot_args_fields"]["ksize"])
+            self.assertEqual(data[:0x2000], contents[0x1000:0x3000])
+            self.assertEqual(data[0x2000:0x3000], bytes(0x1000))
+            self.assertEqual(data[0x100000:0x101000], contents[:0x1000])
+            self.assertEqual(data[0x200000:0x201000], contents[0x3000:0x4000])
+            self.assertEqual(result["staged_sha256"], hashlib.sha256(data).hexdigest())
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
+            with self.assertRaises(FileExistsError):
+                STAGING["rehearse_copy"](source, report["ota_boot_collection"], plan, target)
+            self.assertEqual(target.read_bytes(), data)
+            target.unlink()
+            source.write_bytes(b"X" + contents[1:])
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                STAGING["rehearse_copy"](source, report["ota_boot_collection"], plan, target)
+            self.assertFalse(target.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

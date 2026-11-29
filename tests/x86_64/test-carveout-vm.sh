@@ -38,7 +38,8 @@ test -s "$kernel" && test -x "$busybox" || {
 }
 
 mkdir -p "$stage/module" "$stage/rootfs"/{bin,dev,sys}
-cp "$repo/tests/x86_64/carveout-probe/"{Makefile,carveout_probe.c} "$stage/module/"
+cp "$repo/tests/x86_64/carveout-probe/"{Makefile,carveout_probe_main.c} "$stage/module/"
+cp "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout}.{c,h} "$stage/module/"
 make -C "$kdir" ARCH=x86_64 M="$stage/module" CONFIG_DEBUG_INFO_BTF_MODULES= modules
 cc -std=c11 -Wall -Wextra -Werror -I "$repo/xnu-ko" \
   "$repo/tests/x86_64/carveout-probe/check_bootkc_layout.c" \
@@ -47,6 +48,25 @@ cc -std=c11 -Wall -Wextra -Werror -I "$repo/xnu-ko" \
 install -m 0755 "$busybox" "$stage/rootfs/bin/busybox"
 install -m 0644 "$stage/module/carveout_probe.ko" "$stage/rootfs/carveout_probe.ko"
 printf '%s\n' "$bytes" > "$stage/rootfs/bytes"
+if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
+  [[ $profile == full ]] || { echo "BootKC staging requires the full profile" >&2; exit 1; }
+  [[ ${BOOTKC_STAGED_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || {
+    echo "a staged SHA-256 from the verified planner report is required" >&2
+    exit 1
+  }
+  [[ $(stat -c %s "$BOOTKC_STAGED_IMAGE") == 67600384 ]] || {
+    echo "unexpected staged BootKC image size" >&2
+    exit 1
+  }
+  mkdir -p "$stage/rootfs/lib/firmware/lixnu"
+  install -m 0600 "$BOOTKC_STAGED_IMAGE" "$stage/rootfs/lib/firmware/lixnu/staged-bootkc.bin"
+  copied_sha=$(sha256sum "$stage/rootfs/lib/firmware/lixnu/staged-bootkc.bin")
+  [[ ${copied_sha%% *} == "$BOOTKC_STAGED_SHA256" ]] || {
+    echo "staged image SHA-256 changed before VM preparation" >&2
+    exit 1
+  }
+  printf '%s\n' "$BOOTKC_STAGED_SHA256" > "$stage/rootfs/staged.sha256"
+fi
 
 cat > "$stage/rootfs/init" <<'INIT'
 #!/bin/busybox sh
@@ -55,6 +75,16 @@ set -eu
 exec </dev/console >/dev/console 2>&1
 /bin/busybox mount -t sysfs sysfs /sys
 bytes=$(/bin/busybox cat /bytes)
+stage_arg=
+
+if [ -f /staged.sha256 ]; then
+  expected=$(/bin/busybox cat /staged.sha256)
+  actual=$(/bin/busybox sha256sum /lib/firmware/lixnu/staged-bootkc.bin)
+  actual=${actual%% *}
+  test "$actual" = "$expected"
+  echo "LIXNU_BOOTKC_SOURCE sha256=$actual"
+  stage_arg=stage_bootkc=1
+fi
 
 if [ "$bytes" = 2097152 ]; then
   if error=$(/bin/busybox insmod /carveout_probe.ko bytes=134217728 2>&1); then
@@ -73,12 +103,36 @@ if /bin/busybox insmod /carveout_probe.ko bytes="$bytes" max_base=0; then
   exit 1
 fi
 test ! -e /sys/module/carveout_probe
+if [ -n "$stage_arg" ]; then
+  /bin/busybox mv /lib/firmware/lixnu/staged-bootkc.bin /lib/firmware/lixnu/staged-bootkc.saved
+  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" "$stage_arg" 2>&1); then
+    echo 'unexpected successful staging with missing source'
+    exit 1
+  fi
+  test ! -e /sys/module/carveout_probe
+  printf 'truncated' > /lib/firmware/lixnu/staged-bootkc.bin
+  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" "$stage_arg" 2>&1); then
+    echo 'unexpected successful staging with truncated source'
+    exit 1
+  fi
+  test ! -e /sys/module/carveout_probe
+  /bin/busybox rm /lib/firmware/lixnu/staged-bootkc.bin
+  /bin/busybox mv /lib/firmware/lixnu/staged-bootkc.saved /lib/firmware/lixnu/staged-bootkc.bin
+fi
 for attempt in 1 2; do
-  /bin/busybox insmod /carveout_probe.ko bytes="$bytes"
+  if [ -n "$stage_arg" ]; then
+    /bin/busybox insmod /carveout_probe.ko bytes="$bytes" "$stage_arg"
+  else
+    /bin/busybox insmod /carveout_probe.ko bytes="$bytes"
+  fi
   test -d /sys/module/carveout_probe
   /bin/busybox rmmod carveout_probe
   test ! -e /sys/module/carveout_probe
 done
+if [ -n "$stage_arg" ]; then
+  actual=$(/bin/busybox sha256sum /lib/firmware/lixnu/staged-bootkc.bin)
+  test "${actual%% *}" = "$expected"
+fi
 echo LIXNU_CARVEOUT_VM_PASS
 /bin/busybox poweroff -f
 INIT
@@ -102,9 +156,9 @@ if ! grep -Fx LIXNU_CARVEOUT_VM_PASS "$stage/serial.txt" >/dev/null ||
   echo "VM did not report the carveout pass and power-down markers" >&2
   exit 1
 fi
-grep -E 'LIXNU_CARVEOUT|reboot: Power down' "$stage/serial.txt"
+grep -E 'LIXNU_CARVEOUT|LIXNU_BOOTKC|reboot: Power down' "$stage/serial.txt"
 
-mapfile -t events < <(sed -n 's/^.*LIXNU_CARVEOUT \(.*\)$/\1/p' "$stage/serial.txt")
+mapfile -t events < <(sed -n -E 's/^.*LIXNU_(CARVEOUT|BOOTKC) (rejected|released|stage_failed|acquired|staged) /\2 /p' "$stage/serial.txt")
 # Some insmod implementations retry a rejected finit_module via init_module.
 index=0
 while [[ ${events[index]-} == rejected\ base=*" bytes=$bytes "max_base=* ]]; do
@@ -115,17 +169,52 @@ while [[ ${events[index]-} == rejected\ base=*" bytes=$bytes "max_base=* ]]; do
   fi
   index=$((index + 2))
 done
-if (( index == 0 || ${#events[@]} - index != 4 )); then
+if (( index == 0 )); then
   echo "missing rejection and release sequence" >&2
   exit 1
 fi
-for ((i=index; i<${#events[@]}; i+=2)); do
-  acquired=${events[i]}
+if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
+  for expected_error in -2 -22; do
+    failed=0
+    while [[ ${events[index]-} == stage_failed\ base=*" bytes=$bytes error=$expected_error" ]]; do
+      range=${events[index]#stage_failed }
+      if [[ ${events[index+1]-} != "released ${range% error=*}" ]]; then
+        echo "failed staging did not release its allocation" >&2
+        exit 1
+      fi
+      failed=$((failed + 1))
+      index=$((index + 2))
+    done
+    if (( failed == 0 )); then
+      echo "expected staging failure $expected_error was not exercised" >&2
+      exit 1
+    fi
+  done
+fi
+for attempt in 1 2; do
+  staged=
+  if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
+    staged=${events[index]-}
+    index=$((index + 1))
+  fi
+  acquired=${events[index]-}
   if [[ $acquired != acquired\ base=*" bytes=$bytes" ||
-        ${events[i+1]} != "released ${acquired#acquired }" ]]; then
+        ${events[index+1]-} != "released ${acquired#acquired }" ]]; then
     echo "missing acquisition and release pair" >&2
     exit 1
   fi
+  index=$((index + 2))
   base=${acquired#acquired base=}
-  "$stage/check-layout" "${base% bytes=*}" "$bytes"
+  base=${base% bytes=*}
+  "$stage/check-layout" "$base" "$bytes"
+  if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
+    if [[ $staged != "staged base=$base image_bytes=67600384 readback=matched omission=detected corruption=detected" ]]; then
+      echo "missing staged readback for allocation $attempt" >&2
+      exit 1
+    fi
+  fi
 done
+if (( index != ${#events[@]} )); then
+  echo "unexpected carveout event after the final release" >&2
+  exit 1
+fi

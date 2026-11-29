@@ -57,3 +57,13 @@ that the next aligned base returns `-ERANGE`. The guest measurements cover
 allocation and cleanup for these specific profiles. A bounded boot-time
 lease, staging the BootKC into Linux-owned pages, and native hardware boot
 require separate validation.
+
+The Intel OTA workflow can also pass the planner's verified image and its
+SHA-256 to `test-carveout-vm.sh` through `BOOTKC_STAGED_IMAGE` and
+`BOOTKC_STAGED_SHA256`. The guest verifies the digest, then its test module
+checks the layout using the actual allocation base and copies the image into
+the owned interval. It compares the full copy, detects an injected corruption,
+clears the image before release, and retries after missing and truncated input.
+The image already contains the planner's zero-filled bytes. The guest proof
+checks those copied bytes and does not independently perform per-segment
+zero-fill or apply fixups.

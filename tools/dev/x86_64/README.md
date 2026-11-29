@@ -163,6 +163,10 @@ SHA-256 before copying segments into private, non-executable process memory.
 It reads back the copied bytes and zero-filled tails and verifies the reported
 file-backed positions of the outer header, embedded kernel header, and outer
 fixup blob. Without `--bootkc`, the command returns the placement plan alone.
+Add `--staged-image /path/to/new-image` to retain the verified private image
+for a Linux-owned copy probe. The file is created with mode 0600 and its
+SHA-256 appears in `copy_rehearsal.staged_sha256`. The command refuses to
+overwrite an existing file. Keep Apple-derived image bytes outside the repo.
 
 The pinned Intel OTA workflow requests the same rehearsal with
 `--rehearse-staging`. The job stages the temporarily extracted boot member

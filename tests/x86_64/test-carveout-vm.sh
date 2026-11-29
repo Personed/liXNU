@@ -67,7 +67,7 @@ if [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
   "$stage/test-x86-boot-kc" --metadata > "$stage/metadata.txt"
   mkdir -p "$stage/rootfs/lib/firmware/lixnu" "$stage/rootfs/manifest-cases"
   install -m 0600 "$stage/collection.bin" "$stage/rootfs/lib/firmware/lixnu/bootkc-collection.bin"
-  for case_name in valid bad-version trailing zero-length moved-destination truncated; do
+  for case_name in valid bad-version trailing zero-length moved-destination overlap-destination overlap-source truncated; do
     python3 "$repo/tests/x86_64/build-bootkc-manifest.py" --metadata "$stage/metadata.txt"       --collection "$stage/collection.bin" --output "$stage/manifest-$case_name.bin" --mutate "$case_name" >/dev/null
     install -m 0600 "$stage/manifest-$case_name.bin" "$stage/rootfs/manifest-cases/$case_name"
   done
@@ -162,13 +162,17 @@ if [ -f /collection.sha256 ]; then
   test ! -e /sys/module/carveout_probe
   /bin/busybox rm /lib/firmware/lixnu/bootkc-collection.bin
   /bin/busybox mv /lib/firmware/lixnu/bootkc-collection.saved /lib/firmware/lixnu/bootkc-collection.bin
-  for case_name in bad-version trailing zero-length moved-destination truncated; do
+  for case_name in bad-version trailing zero-length moved-destination overlap-destination overlap-source truncated; do
     /bin/busybox cp "/manifest-cases/$case_name" /lib/firmware/lixnu/bootkc-manifest.bin
     case_sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
     if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=${case_sum%% *}" 2>&1); then
       echo "unexpected successful manifest staging with $case_name"
       exit 1
     fi
+    case "$error" in
+      *'Invalid argument'*) ;;
+      *) echo "$error"; exit 1 ;;
+    esac
     test ! -e /sys/module/carveout_probe
   done
   /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
@@ -177,8 +181,22 @@ if [ -f /collection.sha256 ]; then
       echo 'unexpected successful manifest staging with a short digest'
       exit 1
     fi
+    case "$error" in
+      *'Invalid argument'*) ;;
+      *) echo "$error"; exit 1 ;;
+    esac
     test ! -e /sys/module/carveout_probe
   done
+  zero_digest=0000000000000000000000000000000000000000000000000000000000000000
+  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=$zero_digest" 2>&1); then
+    echo 'unexpected successful manifest staging with a wrong digest'
+    exit 1
+  fi
+  case "$error" in
+    *'Invalid argument'*) ;;
+    *) echo "$error"; exit 1 ;;
+  esac
+  test ! -e /sys/module/carveout_probe
 fi
 if [ -f /staged.sha256 ]; then
   /bin/busybox mv /lib/firmware/lixnu/staged-bootkc.bin /lib/firmware/lixnu/staged-bootkc.saved
@@ -264,10 +282,46 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   else
     fki_sizes=(4096 2097152 2097152 2097152)
   fi
-  if (( ${#fki_events[@]} != 2 * ${#fki_sizes[@]} )); then
+  expected_fki_events=$((2 * ${#fki_sizes[@]}))
+  if (( ${#fki_events[@]} < expected_fki_events || ${#fki_events[@]} % 2 )); then
     echo "unexpected number of FKI allocation and release events" >&2
     exit 1
   fi
+  # A retried module initialization may leave allocations from a rejected
+  # attempt. Every such prefix event still has to be a complete acquire/release
+  # pair using one of the sizes exercised by the probe.
+  fki_start=$((${#fki_events[@]} - expected_fki_events))
+  for ((i = 0; i < fki_start; i += 2)); do
+    acquired=${fki_events[i]}
+    if [[ $acquired != acquired\ pa=*" bytes="* ]]; then
+      echo "malformed FKI prefix allocation $i" >&2
+      exit 1
+    fi
+    base=${acquired#acquired pa=}
+    base=${base% bytes=*}
+    size=${acquired##* bytes=}
+    allowed=0
+    for allowed_size in "${fki_sizes[@]}"; do
+      if [[ $size == "$allowed_size" ]]; then
+        allowed=1
+        break
+      fi
+    done
+    if (( ! allowed )); then
+      echo "unexpected FKI prefix allocation size $size" >&2
+      exit 1
+    fi
+    if [[ ${fki_events[i+1]} != "released pa=$base pages=$((size / 4096)) refcounts=verified" ]]; then
+      echo "incomplete FKI prefix allocation $i" >&2
+      exit 1
+    fi
+  done
+
+  # Validate the contiguous final successful sequence and retain its 128 MiB
+  # placements so the copy/manifest markers below are tied to those same
+  # allocations rather than merely appearing somewhere in the serial log.
+  fki_events=("${fki_events[@]:$fki_start:$expected_fki_events}")
+  large_bases=()
   for i in "${!fki_sizes[@]}"; do
     acquired=${fki_events[i*2]}
     size=${fki_sizes[i]}
@@ -281,11 +335,20 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
       echo "missing FKI page-reference verification for allocation $i" >&2
       exit 1
     fi
+    if [[ $size == 134217728 ]]; then
+      large_bases+=("$base")
+    fi
   done
   if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
     mapfile -t fki_copies < <(sed -n 's/^.*LIXNU_FKI_BOOTKC copied pa=\([^ ]*\) bytes=67600384 omission=detected readback=matched$/\1/p' "$stage/serial.txt")
-    if (( ${#fki_copies[@]} != 2 )); then
+    if (( ${#fki_copies[@]} < 2 )); then
       echo "expected two BootKC copies through the FKI allocator" >&2
+      exit 1
+    fi
+    fki_copies=("${fki_copies[@]:$((${#fki_copies[@]} - 2)):2}")
+    if (( ${#large_bases[@]} != 2 )) || \
+      [[ ${fki_copies[0]} != "${large_bases[0]}" || ${fki_copies[1]} != "${large_bases[1]}" ]]; then
+      echo "FKI BootKC copies do not match the final 128 MiB allocations" >&2
       exit 1
     fi
     for base in "${fki_copies[@]}"; do
@@ -293,8 +356,14 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
     done
   elif [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
     mapfile -t fki_manifests < <(sed -n 's/^.*LIXNU_FKI_BOOTKC manifest pa=\([^ ]*\) entries=[0-9]* copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected$/\1/p' "$stage/serial.txt")
-    if (( ${#fki_manifests[@]} != 2 )); then
+    if (( ${#fki_manifests[@]} < 2 )); then
       echo "expected two BootKC manifest stagings through the FKI allocator" >&2
+      exit 1
+    fi
+    fki_manifests=("${fki_manifests[@]:$((${#fki_manifests[@]} - 2)):2}")
+    if (( ${#large_bases[@]} != 2 )) || \
+      [[ ${fki_manifests[0]} != "${large_bases[0]}" || ${fki_manifests[1]} != "${large_bases[1]}" ]]; then
+      echo "FKI BootKC manifests do not match the final 128 MiB allocations" >&2
       exit 1
     fi
     for base in "${fki_manifests[@]}"; do

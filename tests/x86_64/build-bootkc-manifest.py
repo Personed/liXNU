@@ -65,6 +65,12 @@ def mutate(data, kind):
     elif kind == "moved-destination":
         struct.pack_into("<Q", blob, HEADER_SIZE + ENTRY_SIZE + 8,
                          struct.unpack_from("<Q", blob, HEADER_SIZE + ENTRY_SIZE + 8)[0] + 0x1000)
+    elif kind == "overlap-destination":
+        overlapping = struct.unpack_from("<Q", blob, HEADER_SIZE + ENTRY_SIZE + 8)[0]
+        struct.pack_into("<Q", blob, HEADER_SIZE + 8, overlapping)
+    elif kind == "overlap-source":
+        overlapping = struct.unpack_from("<Q", blob, HEADER_SIZE + ENTRY_SIZE + 24)[0]
+        struct.pack_into("<Q", blob, HEADER_SIZE + 24, overlapping)
     elif kind == "truncated":
         blob = blob[:-1]
     elif kind != "valid":
@@ -78,7 +84,7 @@ def main():
     parser.add_argument("--collection", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--mutate", default="valid",
-                        choices=["valid", "bad-version", "trailing", "zero-length", "moved-destination", "truncated"])
+                        choices=["valid", "bad-version", "trailing", "zero-length", "moved-destination", "overlap-destination", "overlap-source", "truncated"])
     args = parser.parse_args()
 
     meta = read_metadata(args.metadata)

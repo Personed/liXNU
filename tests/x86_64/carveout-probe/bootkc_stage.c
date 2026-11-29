@@ -21,7 +21,8 @@ int test_stage_bootkc(void *memory, u64 base, u64 bytes, bool *written)
 	unsigned long i;
 	int err;
 
-	if (bytes != SZ_128M || base > U32_MAX - 2 * SZ_1M)
+	if (bytes != SZ_128M || !base || !IS_ALIGNED(base, BOOTKC_RESERVATION_ALIGN) ||
+	    base > U32_MAX - 2 * SZ_1M)
 		return -EINVAL;
 	args = kzalloc(sizeof(*args), GFP_KERNEL);
 	if (!args)

@@ -59,6 +59,39 @@ class SyntheticCopyTest(unittest.TestCase):
         ok=subprocess.run([str(self.binary),*H["preflight_values"](boot,self.plan,self.meta)],capture_output=True,text=True)
         self.assertEqual(ok.returncode,0,ok.stdout+ok.stderr)
 
+    def test_c_identity_tool_checks_staged_bytes(self):
+        work = Path(self.t.name)
+        verifier = work / "verify-staged"
+        sources = ["macho_parse_x86_64.c", "x86_64_boot_args.c", "x86_64_boot_layout.c",
+                   "x86_64_boot_kc.c", "x86_64_page_table_audit.c"]
+        subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                        "-Wstrict-prototypes", "-I", str(ROOT / "xnu-ko"),
+                        str(ROOT / "tools/dev/x86_64/verify-bootkc-staged.c"),
+                        *(str(ROOT / "xnu-ko" / name) for name in sources),
+                        "-o", str(verifier)], check=True)
+        mem, errors = materialize(self.plan, self.bytes)
+        self.assertEqual(errors, [])
+        staged = work / "staged.bin"
+        staged.write_bytes(mem)
+        boot = self.plan["boot_args_fields"]
+        fields = [str(boot[k]) for k in ("KC_hdrs_vaddr", "kslide", "kaddr", "ksize")]
+        cmd = [str(verifier), str(self.collection), str(staged), *fields]
+        ok = subprocess.run(cmd, text=True, capture_output=True)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("BOOTKC_STAGED_SEGMENTS_MATCH_PRE_REBASE", ok.stdout)
+        hib = H["placement_by_name"](self.plan, b"__HIB")
+        pos = hib["destination_pa"] - boot["kaddr"] + hib["copy_bytes"] - 1
+        with staged.open("r+b") as out:
+            out.seek(pos)
+            out.write(bytes([mem[pos] ^ 1]))
+        bad = subprocess.run(cmd, text=True, capture_output=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("staged identity failed", bad.stderr)
+        same = subprocess.run([str(verifier), str(self.collection), str(self.collection),
+                               *fields], text=True, capture_output=True)
+        self.assertNotEqual(same.returncode, 0)
+        self.assertIn("separate files", same.stderr)
+
     def test_short_source_is_rejected_during_copy(self):
         image=bytearray([0xaa])*self.plan["boot_args_fields"]["ksize"]
         with self.assertRaisesRegex(ValueError,"source truncated"):

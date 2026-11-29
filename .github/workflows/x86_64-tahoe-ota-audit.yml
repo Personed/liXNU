@@ -20,6 +20,11 @@ on:
       - "xnu-ko/x86_64_boot_args.*"
       - "xnu-ko/x86_64_boot_layout.*"
       - "tools/dev/x86_64/plan-bootkc-stage.py"
+      - "tools/dev/x86_64/verify-bootkc-staged.c"
+      - "tests/x86_64/test-bootkc-synthetic-copy.py"
+      - "tests/x86_64/test-x86-boot-kc.c"
+      - "xnu-ko/x86_64_boot_kc.*"
+      - "xnu-ko/x86_64_page_table_audit.*"
       - "tools/dev/x86_64/xnu-fileset-metadata.c"
       - "xnu-ko/macho_parse_x86_64.c"
       - "xnu-ko/macho_parse_x86_64.h"
@@ -37,6 +42,7 @@ jobs:
       - run: python3 tests/x86_64/test-inspect-bootkc-fixups.py
       - run: python3 tests/x86_64/test-plan-bootkc-stage.py
       - run: python3 tests/x86_64/test-build-bootkc-manifest.py
+      - run: python3 tests/x86_64/test-bootkc-synthetic-copy.py
 
   inventory-pinned-intel-ota:
     runs-on: macos-26-intel
@@ -125,6 +131,23 @@ jobs:
           print('Staged image SHA-256:', digest)
           print('Planned placements:', plan['placement_count'])
           PY
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -I xnu-ko \
+            tools/dev/x86_64/verify-bootkc-staged.c xnu-ko/macho_parse_x86_64.c \
+            xnu-ko/x86_64_boot_args.c xnu-ko/x86_64_boot_layout.c \
+            xnu-ko/x86_64_boot_kc.c xnu-ko/x86_64_page_table_audit.c \
+            -o "$work/verify-bootkc-staged"
+          mapfile -t boot_fields < <(python3 - "$work/staging-plan.json" <<'PY'
+          import json
+          import sys
+          boot = json.load(open(sys.argv[1]))['boot_args_fields']
+          for field in ('KC_hdrs_vaddr', 'kslide', 'kaddr', 'ksize'):
+              assert type(boot[field]) is int and boot[field] >= 0
+              print(boot[field])
+          PY
+          )
+          test "${#boot_fields[@]}" -eq 4
+          "$work/verify-bootkc-staged" "$work/BootKernelExtensions.kc" \
+            "$work/staged.bin" "${boot_fields[@]}"
           staged_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["copy_rehearsal"]["staged_sha256"])' "$work/staging-plan.json")
           FKI_CONTIG_PROBE=1 BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \
             tests/x86_64/test-carveout-vm.sh "$KDIR" full

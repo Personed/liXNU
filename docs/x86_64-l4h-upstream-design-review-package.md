@@ -233,10 +233,11 @@ The host-visible resource state machine is intentionally narrow:
 
 ```text
 ABSENT -> RESERVED -> REVOKING -> REVOKED -> RELEASING -> RELEASED
-              \-> FAILED -> REVOKING
+RESERVED -> FAILED -> REVOKING
+REVOKING -> FAILED -> REVOKING
 ```
 
-`RESERVED` means capacity/accounting exists but does not imply downstream execution authority. `REVOKING` is terminal-directed; new memory or execution operations fail closed. `REVOKED` means authority is withdrawn but accounting/root destruction may be incomplete. `FAILED` is a diagnostic state after host-side partial failure and must proceed toward revocation. `CONFIGURED` and `ACTIVE` are provider-local execution states, not host facts in this interface. If upstream later adds host-mediated map/configure/enter operations, upstream must extend this state machine explicitly.
+`RESERVED` means capacity/accounting exists but does not imply downstream execution authority. The `REVOKING -> FAILED -> REVOKING` transition is the retry path for a failed revocation attempt; each retry uses the next monotonically increasing attempt number after the provider repairs the reported cause. `REVOKING` is terminal-directed; new memory or execution operations fail closed. `REVOKED` means authority is withdrawn but accounting/root destruction may be incomplete. `FAILED` is a diagnostic state after host-side partial failure and must proceed toward revocation. `CONFIGURED` and `ACTIVE` are provider-local execution states, not host facts in this interface. If upstream later adds host-mediated map/configure/enter operations, upstream must extend this state machine explicitly.
 
 Capacity accounting must be independent of the finite Linux process-VSpace pool:
 

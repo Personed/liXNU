@@ -78,6 +78,8 @@ def main():
         "ASID allocation authority is not delegated to the guest",
         "reuse is allowed only after `RELEASED`",
         "ABSENT -> RESERVED -> REVOKING -> REVOKED -> RELEASING -> RELEASED",
+        "REVOKING -> FAILED -> REVOKING",
+        "retry path for a failed revocation attempt",
         "`CONFIGURED` and `ACTIVE` are provider-local execution states",
         "release-stores the next `seq`",
         "writes `taken`",

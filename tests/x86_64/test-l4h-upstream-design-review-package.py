@@ -191,6 +191,17 @@ def main():
     for local in headings[1:]:
         if local in copyable:
             fail("local submission material is inside the copyable upstream draft")
+    for phrase in [
+        "finite borrowed Linux process VSpaces are not dynamic production capacity",
+        "does not provide production inactive-domain wakeup",
+        "not a production multi-context scheduler",
+        "not a production hostcall ABI",
+        "not proof of every late-fault race",
+        "not production concurrent scheduling",
+        "not foreign timer multiplexing",
+        "no XNU execution, stable ABI, production readiness, or physical-host support is established",
+    ]:
+        need(copyable, phrase, f"copyable upstream draft missing limitation: {phrase}")
 
     print("L4H_UPSTREAM_DESIGN_REVIEW_PACKAGE_PASS")
     print("scope=docs-only,upstream-facing-design-review,no-external-submission,no-implementation,no-xnu")

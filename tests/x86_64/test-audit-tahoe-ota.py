@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 
+import contextlib
 import hashlib
+import io
 from pathlib import Path
 import plistlib
 import runpy
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 
@@ -194,6 +198,47 @@ class OtaInventoryTests(unittest.TestCase):
                 window = {**valid["fileset_thread_entry_window"], **change}
                 with self.assertRaisesRegex(AUDIT["AuditError"], "pinned BootKC entry window"):
                     AUDIT["require_target_entry_window"]({"fileset_thread_entry_window": window})
+
+    def test_cli_fails_when_required_pinned_entry_window_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive_path = Path(temporary) / "fixture.zip"
+            with zipfile.ZipFile(archive_path, "x") as archive:
+                archive.writestr("fixture", b"verified test archive")
+            archive_bytes = archive_path.read_bytes()
+
+            def report_incomplete_window(archive, inspector, report, **kwargs):
+                report["fileset_thread_entry_window"] = {
+                    "mapping_status": "mapped",
+                    "window_status": "short",
+                    "segment": "__HIB",
+                    "file_offset": AUDIT["TARGET_ENTRY_WINDOW_FILE_OFFSET"],
+                    "requested_bytes": AUDIT["ENTRY_WINDOW_BYTES"],
+                    "bytes": AUDIT["ENTRY_WINDOW_BYTES"] - 1,
+                    "sha256": "a" * 64,
+                }
+
+            original_inspect = AUDIT["inspect"]
+
+            def inspect_fixture(path, report, **kwargs):
+                return original_inspect(
+                    path, report, expected_size=len(archive_bytes),
+                    expected_sha256=hashlib.sha256(archive_bytes).hexdigest(), **kwargs,
+                )
+
+            argv = [
+                "audit-tahoe-ota.py", "--archive", str(archive_path),
+                "--fileset-inspector", str(Path(temporary) / "unused-inspector"),
+                "--audit-kernel-entry", "--require-entry-window",
+            ]
+            output = io.StringIO()
+            with mock.patch.dict(AUDIT["main"].__globals__, {
+                "inspect": inspect_fixture,
+                "inspect_boot_collection": report_incomplete_window,
+            }), mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+                result = AUDIT["main"]()
+
+        self.assertEqual(result, 1)
+        self.assertIn("pinned BootKC entry window", output.getvalue())
 
     def test_installed_delta_requires_the_matching_base_digest(self):
         base = b"prerequisite boot collection"

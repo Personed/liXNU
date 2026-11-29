@@ -21,6 +21,19 @@ Those facts imply three non-negotiable rules for lease operations:
 - completion ordering must be defined in terms of `seq`, `taken`, and `done`, with acquire/release ordering matching the existing control protocol;
 - cancellation/replacement of an in-flight lease request is currently ambiguous in the pin and must either be prohibited by the upstream lease protocol or resolved upstream before implementation.
 
+## Control-page ownership and coexistence
+
+The pinned transport has one global control page per dom0, not one channel per client. Because `/dev/l4hctl` userspace and other kernel consumers can use that same page, per-lease serialization is insufficient. The implementation-ready baseline is therefore a **single kernel-mediated control transport owner** in dom0:
+
+1. the provider/l4h control-transport component is the only component that writes the control page, advances `seq`, signals kick, and waits for `done`;
+2. `/dev/l4hctl` becomes a userspace frontend to that same kernel transport rather than an independent owner of the page;
+3. non-lease host operations and lease operations share one global submission queue, with at most one request written to the control page at a time;
+4. once a request is written it is non-replaceable from the guest side: later requests queue instead of overwriting a request waiting for a deferred answer;
+5. a caller may cancel its wait, but cancellation never cancels or reuses the host-visible `seq`; the transport owner still consumes the terminal response before submitting the next request;
+6. lease operations carry no special priority over host-critical operations, but the queue must be FIFO enough to prevent starvation and must report queueing/backpressure errors rather than silently dropping a lease request.
+
+This is an upstream/provider boundary change relative to the pin. If upstream does not accept that single kernel-mediated owner and non-replacement rule, the lease interface must use an alternate upstream-defined channel rather than the dom0 control page. There is no downstream fallback in which the lease manager, `/dev/l4hctl` userspace, and other operations independently write the same page.
+
 ## Exact upstream operation set
 
 The exact numeric operation values are upstream-assigned. This proposal names them semantically; assigning numbers is part of upstream review, not a downstream decision. Each operation uses `version = L4H_CTL_VERSION` and is serialized through the same control page. Implementations that do not know an operation must fail with `-ENOSYS` before interpreting any argument.
@@ -74,7 +87,24 @@ Response on success:
 | `vals[3]` | granted mapping capacity |
 | `vals[4]` | granted page-table capacity |
 | `vals[5]` | state, initially `RESERVED` |
-| `data[0..]` | host-generated 64-bit `owner_token`, host-generated 64-bit `revoke_token`, granted quota class, and capability-dependent root reference metadata |
+| `data[0..63]` | little-endian `l4h_vspace_lease_create_resp_v1` record defined below |
+
+The successful `CREATE` inline payload is exactly 64 bytes in interface minor 1. All integer fields are little-endian and all reserved bytes are zero:
+
+| Offset | Type | Meaning |
+|---:|---|---|
+| 0 | `u16` | payload layout version, exactly 1 |
+| 2 | `u16` | payload size in bytes, exactly 64 |
+| 4 | `u32` | payload flags; bit 0 means root metadata is present, bit 1 means hierarchical revoke was granted, other bits zero |
+| 8 | `u64` | host-generated nonzero `owner_token` |
+| 16 | `u64` | host-generated nonzero `revoke_token` |
+| 24 | `u64` | host lease epoch used for reuse diagnostics |
+| 32 | `u64` | root reference kind: 0 = host-mediated/no root copy, 1 = provider-private root copy authorized, 2 = upstream extension; other values invalid |
+| 40 | `u64` | opaque root reference handle or slot identifier when kind 1 is granted, otherwise zero; this is not authority for the foreign domain and is never a userspace handle |
+| 48 | `u64` | granted quota class echo |
+| 56 | `u64` | upstream extension offset within the inline data area, or zero when no extension exists |
+
+A host that does not implement the exact version-1 layout must not return success for interface minor 1. A downstream consumer validates version, size, nonzero tokens, reserved zero bits/bytes, root kind, and consistency with discovered capabilities before using the handle. Unknown layout versions or malformed root metadata fail closed and require the lease to be revoked/released if the host already committed it.
 
 The operation is all-or-none. A failure after object allocation but before response must be rolled back by vmmgr before `done`; the client must never receive a partially usable lease. The host must reserve at least the normal per-vCPU/process VSpace minimum before admitting dynamic leases. Capacity exhaustion returns `-ENOSPC`; malformed alignment/range/class returns `-EINVAL`; policy denial returns `-EPERM`; missing upstream support returns `-ENOSYS`.
 
@@ -157,14 +187,16 @@ Release succeeds only after revocation, execution quiescence, mapping withdrawal
 
 ## State machine, tokens, and serialization
 
-The host-visible state machine is:
+The host-visible state machine deliberately covers only resource ownership transitions caused by the operations in this proposal:
 
 ```text
-ABSENT -> RESERVED -> CONFIGURED -> ACTIVE -> REVOKING -> REVOKED -> RELEASING -> RELEASED
-                         \-> FAILED -> REVOKING
+ABSENT -> RESERVED -> REVOKING -> REVOKED -> RELEASING -> RELEASED
+              \-> FAILED -> REVOKING
 ```
 
-`RESERVED` means capacity/accounting exists but no execution authority is available. `CONFIGURED` means memory objects may exist but no context may run. `ACTIVE` means one or more authorized execution contexts may be associated. `REVOKING` is terminal-directed: new memory or execution operations fail closed. `REVOKED` means authority is withdrawn but accounting/root destruction is incomplete. `RELEASED` means no charge remains.
+`RESERVED` means capacity/accounting exists but no downstream execution authority is implied. `REVOKING` is terminal-directed: new memory or execution operations fail closed. `REVOKED` means authority is withdrawn but accounting/root destruction is incomplete. `RELEASED` means no charge remains. `FAILED` is a host diagnostic state entered after a partial host-side configure/revoke failure and always proceeds toward revocation; it is not a success state.
+
+`CONFIGURED` and `ACTIVE` are **provider-local execution states**, not host-visible states in this interface. The host operations above do not configure mappings or enter execution contexts, so nothing in `VSPACE_LEASE_CREATE` can infer or cause `RESERVED -> CONFIGURED -> ACTIVE`. The provider may use those labels internally for the contract-#300 lifecycle after memory/configuration and execution validation, but it must not report them as host facts. If upstream later adds host-mediated map/configure/enter operations, upstream must extend the host state machine and define the exact operations/events causing those transitions before implementation.
 
 The lease handle exposed downstream remains `{lease_id, generation, owner_token, revoke_token, quota_class}`. Tokens are host-generated, nonzero, generation-checked cooperative ownership tokens. They are not security against a malicious guest kernel module and are not a substitute for capability enforcement. The raw ASID-bearing root capability and ASID allocation policy remain host/vmmgr-owned. If upstream permits a root copy, that copy must be provider-private, never exposed to the foreign domain or arbitrary Linux consumers.
 
@@ -176,7 +208,7 @@ All lease operations use the existing control-page ordering:
 4. host writes the terminal response, release-stores `done = seq`, and raises the event;
 5. guest acquires `done` before reading the response.
 
-Lease requests must not read or write arbitrary dom0 RAM. Small extension records use the inline bounded `data` arrays in the request/response page; only future bulk extensions would use the separate host-owned control data area. All integer fields are little-endian. Sizes and capacities are page-aligned or quantum-aligned as discovered; unaligned requests fail before mutation. The downstream provider serializes lease operations so that at most one lease control request per lease is in flight; because the control page is global, upstream must specify cross-operation replacement behavior before implementation.
+Lease requests must not read or write arbitrary dom0 RAM. Small extension records use the inline bounded `data` arrays in the request/response page; only future bulk extensions would use the separate host-owned control data area. All integer fields are little-endian. Sizes and capacities are page-aligned or quantum-aligned as discovered; unaligned requests fail before mutation. All lease operations are submitted through the single kernel-mediated control transport owner defined above; the lease manager never writes the page independently, and per-lease ordering is additional rather than a substitute for global transport ordering.
 
 ## ASID/root ownership and accounting
 
@@ -225,8 +257,8 @@ Upstream-only responsibilities are ASID/root allocation policy, raw capability p
 Before any implementation lane, upstream review must produce at least:
 
 1. assigned operation numbers or an explicit alternate transport, with unknown-operation `-ENOSYS` behavior preserved;
-2. exact request/response payload layouts and little-endian encoding, including token representation and extension-record versioning;
-3. explicit cancellation/replacement semantics for in-flight lease requests;
+2. acceptance or deliberate modification of the exact version-1 payload layouts and little-endian encoding proposed here, including token representation and extension-record versioning;
+3. acceptance of the single kernel-mediated control transport owner plus non-replacement queueing semantics, or an explicit alternate transport with equivalent global ordering;
 4. explicit revoke mode, completion class, and failure semantics;
 5. explicit statement whether root capabilities stay host-private, are copied provider-privately, or are never exposed because memory operations are host-mediated;
 6. capacity/accounting rules proving the Linux per-vCPU reserve and per-guest quotas;
@@ -244,7 +276,8 @@ A later implementation must prove, in pinned QEMU/L4H evidence before any broade
 - repeated create/revoke/release cycles without root/ASID/frame/page-table/capability/slot leaks;
 - no reuse of `(lease_id,generation)` after release within a host epoch;
 - revoke while execution is active cannot leave runnable foreign context or reachable memory;
-- completion ordering around `seq`, `taken`, `done`, deferred answers, and replacement/cancellation behavior;
+- completion ordering around `seq`, `taken`, `done`, and deferred answers, including proof that userspace `/dev/l4hctl` traffic and non-lease host operations queue through the same transport and cannot replace an in-flight lease request;
+- wait-cancellation safety: a canceled caller never cancels/reuses the host-visible `seq` and the transport consumes the terminal response before the next submission;
 - rollback after injected partial create/revoke/memory failures leaves zero partial state;
 - no-starvation evidence under Linux process, IPI, device, and timer traffic;
 - quiescence evidence before memory withdrawal and before release.

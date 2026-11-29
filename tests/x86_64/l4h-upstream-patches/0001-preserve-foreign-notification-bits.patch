@@ -1,5 +1,14 @@
+diff --git a/guest/linux/arch/l4h/kernel/ksyms.c b/guest/linux/arch/l4h/kernel/ksyms.c
+index 5a5f6ef..c955c18 100644
+--- a/guest/linux/arch/l4h/kernel/ksyms.c
++++ b/guest/linux/arch/l4h/kernel/ksyms.c
+@@ -54,3 +54,4 @@ EXPORT_SYMBOL_GPL(l4h_fpu_read);
+ EXPORT_SYMBOL_GPL(l4h_fpu_write);
+ EXPORT_SYMBOL_GPL(l4h_fpu_state_size);
+ EXPORT_SYMBOL_GPL(l4h_flush_icache);
++EXPORT_SYMBOL_GPL(l4h_foreign_events_collect);
 diff --git a/guest/provider/events.c b/guest/provider/events.c
-index 5e797a9..9c46da9 100644
+index 5e797a9..cb5cc3c 100644
 --- a/guest/provider/events.c
 +++ b/guest/provider/events.c
 @@ -57,7 +57,7 @@ int l4h_collect_events(int *timer, unsigned long *ipi, unsigned long *events)
@@ -11,16 +20,91 @@ index 5e797a9..9c46da9 100644
  	unsigned int i;
  	int any = 0;
  
-@@ -70,6 +70,12 @@ int l4h_collect_events(int *timer, unsigned long *ipi, unsigned long *events)
+@@ -70,6 +70,14 @@ int l4h_collect_events(int *timer, unsigned long *ipi, unsigned long *events)
  		seL4_Poll(v->ntfn, &badge);
  		word = badge;
  	}
 +	/* Timer, IPI and event-page badges have Linux-owned state elsewhere.
-+	 * Other badges are foreign to that state: keep them pending for their
-+	 * owner instead of letting this generic drain erase them. */
++	 * Move foreign badges out of the shared notification word so Linux event
++	 * delivery neither consumes nor spins on them.  They remain level bits for
++	 * a foreign supervisor; the transfer window before this store is visible
++	 * to l4h_foreign_events_collect() as a temporary miss, never as loss. */
 +	foreign = word & ~(L4H_BADGE_TIMER | L4H_BADGE_IPI | L4H_BADGE_EVENT);
 +	if (foreign)
-+		__atomic_or_fetch(&v->ntfn_pending, foreign, __ATOMIC_RELEASE);
++		__atomic_or_fetch(&v->foreign_pending, foreign, __ATOMIC_RELEASE);
  
  	*timer = 0;
  	dl = v->timer_deadline;
+@@ -93,6 +101,22 @@ int l4h_collect_events(int *timer, unsigned long *ipi, unsigned long *events)
+ 	return any;
+ }
+ 
++unsigned long l4h_foreign_events_collect(unsigned long mask)
++{
++	struct l4h_vcpu *v = l4h_this_vcpu();
++	unsigned long pending, foreign;
++
++	if (!mask || (mask & ~L4H_BADGE_FOREIGN_MASK))
++		return 0;
++	/* A generic drain may be between removing a bit from ntfn_pending and
++	 * publishing it in foreign_pending.  Collect both independently; a caller
++	 * that arrives in that bounded transfer window can retry without loss.
++	 * ACQ_REL keeps the bit test/clear ordered with the supervisor's claims. */
++	pending = __atomic_fetch_and(&v->ntfn_pending, ~mask, __ATOMIC_ACQ_REL) & mask;
++	foreign = __atomic_fetch_and(&v->foreign_pending, ~mask, __ATOMIC_ACQ_REL) & mask;
++	return pending | foreign;
++}
++
+ /*
+  * The host's steal estimate (wall - run - idle) samples idle_ticks every
+  * 100 ms: a block still in progress at a sample would count as steal,
+diff --git a/include/l4h/abi.h b/include/l4h/abi.h
+index bd4331f..fcef9c8 100644
+--- a/include/l4h/abi.h
++++ b/include/l4h/abi.h
+@@ -214,6 +214,10 @@ typedef int64_t l4h_s64;
+ #define L4H_BADGE_TIMER         (1ull << 0)  /* seL4_TCB_SetTimer expiry */
+ #define L4H_BADGE_IPI           (1ull << 1)  /* another vCPU kicked us */
+ #define L4H_BADGE_EVENT         (1ull << 2)  /* event page has pending bits */
++/* Experimental overlay foreign-event badge range, bits 32..39.  These are
++ * not Linux-owned timer/IPI/event-page state and are not a stable ABI. */
++#define L4H_BADGE_FOREIGN_SHIFT 32
++#define L4H_BADGE_FOREIGN_MASK  (0xffull << L4H_BADGE_FOREIGN_SHIFT)
+ #define L4H_EP_BADGE_TASK       (1ull << 62)
+ 
+ /* ------------------------------------------------------------------------
+diff --git a/include/l4h/guest.h b/include/l4h/guest.h
+index 36c7d71..b490154 100644
+--- a/include/l4h/guest.h
++++ b/include/l4h/guest.h
+@@ -147,6 +147,7 @@ int l4h_tcb_set_high_vspace(unsigned long tcb, unsigned long high_vspace);
+ void l4h_flush_icache(unsigned long start, unsigned long end);
+ int l4h_sc_unbind(unsigned long sc);
+ void l4h_signal(unsigned long ntfn);
++unsigned long l4h_foreign_events_collect(unsigned long mask);
+ void l4h_yield(void);
+ 
+ /* ---- per-vCPU state shared with os-sel4 */
+@@ -178,6 +179,10 @@ struct l4h_vcpu {
+ 	unsigned long long tsc_last_idle;
+ 	/* Times this vCPU blocked waiting for a spinlock (l4h_pv_wait()). */
+ 	unsigned long pv_waits;
++	/* Foreign notification bits moved out of the Linux event path.  This
++	 * experimental overlay word is not owned or consumed by Linux event
++	 * delivery and does not make l4h_events_pending() true by itself. */
++	volatile unsigned long foreign_pending;
+ };
+ 
+ extern struct l4h_vcpu l4h_vcpus[L4H_MAX_VCPUS];
+diff --git a/include/l4h/provider-ops.h b/include/l4h/provider-ops.h
+index 92d9c50..b585895 100644
+--- a/include/l4h/provider-ops.h
++++ b/include/l4h/provider-ops.h
+@@ -97,3 +97,7 @@ L4H_PROVIDER_OP(int, l4h_tcb_set_high_vspace, (unsigned long tcb, unsigned long
+ L4H_PROVIDER_OP(int, l4h_user_run_ex, (struct l4h_uctx *u, unsigned long *gp, int read_regs_on_interrupt, struct l4h_user_ext *ext), (u, gp, read_regs_on_interrupt, ext))
+ /* L4H_PROVIDER_KERNEL_CONFIG: seL4_KernelConfig(key) (l4h/guest.h). */
+ L4H_PROVIDER_OP(int, l4h_kernel_config, (unsigned long key, unsigned long *value), (key, value))
++/* Experimental overlay: atomically collect valid foreign-event badge bits
++ * (L4H_BADGE_FOREIGN_MASK) from this vCPU.  Bits outside the mask are rejected
++ * and neither Linux notification state nor other foreign bits are consumed. */
++L4H_PROVIDER_OP(unsigned long, l4h_foreign_events_collect, (unsigned long mask), (mask))

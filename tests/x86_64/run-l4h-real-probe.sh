@@ -80,6 +80,7 @@ docker run "${docker_args[@]}" \
         tools/run-dom0.sh "$out/fdrt.cpio.gz" "console=hvc0" '"$timeout"' >/dev/null || true
     grep -a "FDRT:\|l4h_fdprobe:" build/qemu.log || true
     if grep -aq "FDRT: FAIL" build/qemu.log; then exit 1; fi
+    if grep -aqE "WARNING:|use-after-free|refcount_t:" build/qemu.log; then exit 1; fi
     grep -aq "FDRT: SDK" build/qemu.log
     grep -aq "l4h_fdprobe: PASS capability-probe" build/qemu.log
     grep -aq "FDRT: fpu PASS" build/qemu.log

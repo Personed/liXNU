@@ -390,9 +390,13 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 			unsigned long pending = READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending);
 			bool timer_was_armed = s->timer_armed && !s->timer_seen;
 
-			if ((pending & L4H_BADGE_IPI) && !atomic_read(&s->signal_sent)) {
-				/* Linux scheduler IPIs can still be in flight before the
-				 * controlled signal exists; they belong to the normal vCPU path. */
+			if (!atomic_read(&s->signal_sent)) {
+				/* Linux timer/IPI/event notifications can still be in flight
+				 * before the controlled signal exists. They belong to the
+				 * normal vCPU path; draining them also prevents a stale shared
+				 * timer deadline from starving user progress. The signaller
+				 * sets signal_sent before raising the controlled IPI, so this
+				 * path cannot consume probe evidence. */
 				l4h_poll_events();
 				continue;
 			}

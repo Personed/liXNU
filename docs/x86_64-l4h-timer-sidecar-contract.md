@@ -83,6 +83,8 @@ Rules:
 - old kernels must not accidentally use a new provider's timer-mux operations merely because unknown trailing provider operation slots are tolerated;
 - new kernels must detect an old provider that lacks the contract before exposing foreign timer operations.
 
+A provider that does not implement the negotiation/discovery contract cannot participate in negotiation. When the kernel detects that absence, it must select an explicit **legacy-only compatibility mode**: do not register or use a sidecar, do not expose foreign timer operations, do not invoke missing timer-mux operations, and use the existing single-deadline Linux/provider ABI only as the legacy contract already defines it. This is a deliberate compatibility decision, not silent acceptance of foreign timers on the legacy variable.
+
 Compatibility outcome matrix:
 
 | Kernel | Provider | Required result |
@@ -94,6 +96,12 @@ Compatibility outcome matrix:
 | Any version/layout mismatch | Any version/layout mismatch | Fail closed: no multiplexed arming, collection, or foreign timer creation. |
 
 “Fail closed” applies to multiplexed timer operation. It does not require breaking the already validated legacy Linux clockevent path unless upstream decides the new provider is inseparable from the new contract. That choice must be explicit in the upstream implementation review.
+
+## Reference validity for remote callers
+
+A remote supervisor must never cache or dereference a sidecar pointer whose lifetime can end concurrently. For the first version, prefer boot-time registration with entries immutable for the lifetime of the provider instance: lookup of the kernel-owned pointer table cannot race removal because removal is impossible until after all provider execution on that vCPU is quiesced.
+
+If upstream later permits dynamic registration, the contract must instead define an acquire/lease or refcount operation with release/acquire ordering, no pointer reuse while any lease exists, and destruction waiting for active references to drain. Serializing the timer queue alone is insufficient: validity must begin before the pointer-table lookup and cover the entire operation.
 
 ## Synchronization and atomicity
 
@@ -127,6 +135,8 @@ The implementation contract should preserve the semantics already encoded in `te
 - one delayed wake after several deadlines keeps every due generation pending;
 - stale badges do not make a future deadline due;
 - `next` is zero only when no armed slot remains.
+
+The current legacy Linux path can replace its outstanding deadline directly, while the simple userspace model rejects a different deadline in an occupied slot. The implementation contract must reconcile that gap with an explicit atomic replace operation (or an equivalently atomic cancel-and-rearm unit). Replacement is valid only for the owning client, only while the old generation is armed and not expired, and must atomically retire the old armed generation, install the newer generation/deadline, and recalculate the programmed earliest deadline. If the sampled time already reaches the old deadline, replacement reports expiry instead of discarding it. Foreign clients may use the same rule, but rollback/drain removal takes precedence over replacement.
 
 The userspace model is serialized and uses a non-wrapping simulated TSC. It does not prove cross-vCPU locking, interrupt masking, clock drift, notification delivery, or provider/kernel mismatch behavior; those are runtime-validation requirements for any future implementation lane.
 

@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Disposable-VM lease-backed BootKC staging validation. */
+#include <crypto/sha2.h>
+#include <linux/errno.h>
+#include <linux/gfp.h>
+#include <linux/firmware.h>
+#include <linux/io.h>
+#include <linux/lixnu_boot_reserve.h>
+#include <linux/mm.h>
+#include <linux/module.h>
+#include <linux/sizes.h>
+#include <linux/string.h>
+#include "bootkc_stage.h"
+#include "bootkc_manifest.h"
+
+#define RESERVE_BYTES SZ_128M
+#define RESERVE_LIMIT 0x3e800000ULL
+
+static bool small_control;
+module_param(small_control, bool, 0400);
+static bool stage_whole;
+module_param(stage_whole, bool, 0400);
+static bool stage_manifest;
+module_param(stage_manifest, bool, 0400);
+static char *whole_sha256;
+module_param(whole_sha256, charp, 0400);
+static char *manifest_sha256;
+module_param(manifest_sha256, charp, 0400);
+
+
+static int hex_value(char c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	return -1;
+}
+
+static bool sha256_hex_matches(const u8 digest[32], const char *text)
+{
+	int i, high, low;
+
+	if (!text || strlen(text) != 64)
+		return false;
+	for (i = 0; i < 32; i++) {
+		high = hex_value(text[i * 2]);
+		low = hex_value(text[i * 2 + 1]);
+		if (high < 0 || low < 0 || digest[i] != ((high << 4) | low))
+			return false;
+	}
+	return !text[64];
+}
+
+static int validate_whole_source(void)
+{
+	const struct firmware *firmware;
+	u8 digest[32];
+	int err;
+
+	err = request_firmware_direct(&firmware, "lixnu/staged-bootkc.bin", NULL);
+	if (err)
+		return err;
+	if (firmware->size != BOOTKC_IMAGE_BYTES) {
+		err = -EINVAL;
+		goto out;
+	}
+	sha256(firmware->data, firmware->size, digest);
+	if (!sha256_hex_matches(digest, whole_sha256))
+		err = -EINVAL;
+out:
+	release_firmware(firmware);
+	return err;
+}
+
+static int validate_lease(const struct lixnu_boot_lease *lease)
+{
+	unsigned long pfn, end_pfn;
+
+	if (lease->start < PAGE_SIZE || lease->start % BOOTKC_RESERVATION_ALIGN ||
+	    lease->size != RESERVE_BYTES || !lease->generation ||
+	    lease->start > RESERVE_LIMIT - lease->size)
+		return -ERANGE;
+	end_pfn = (lease->start + lease->size) >> PAGE_SHIFT;
+	for (pfn = lease->start >> PAGE_SHIFT; pfn < end_pfn; pfn++)
+		if (!pfn_valid(pfn) || !PageReserved(pfn_to_page(pfn)))
+			return -EFAULT;
+	return 0;
+}
+
+static int small_allocation_control(void)
+{
+	struct lixnu_boot_lease lease;
+	void *page, *large;
+	int err;
+
+	page = alloc_pages_exact(SZ_4K, GFP_KERNEL | GFP_DMA32 | __GFP_NOWARN);
+	large = alloc_pages_exact(SZ_2M, GFP_KERNEL | GFP_DMA32 | __GFP_NOWARN);
+	if (!page || !large) {
+		err = -ENOMEM;
+		goto out;
+	}
+	memset(page, 0xa5, SZ_4K);
+	memset(large, 0x5a, SZ_2M);
+	err = memchr_inv(page, 0xa5, SZ_4K) || memchr_inv(large, 0x5a, SZ_2M) ?
+		-EIO : 0;
+out:
+	if (large)
+		free_pages_exact(large, SZ_2M);
+	if (page)
+		free_pages_exact(page, SZ_4K);
+	if (err)
+		return err;
+	err = lixnu_boot_reserve_acquire(&lease);
+	if (err)
+		return err;
+	if (validate_lease(&lease)) {
+		lixnu_boot_reserve_release(&lease);
+		return -ERANGE;
+	}
+	{
+		struct lixnu_boot_lease misaligned = lease;
+
+		misaligned.start += SZ_1M;
+		if (validate_lease(&misaligned) != -ERANGE) {
+			lixnu_boot_reserve_release(&lease);
+			return -EINVAL;
+		}
+		pr_info("LIXNU_BOOT_STAGE alignment_negative result=refused\n");
+	}
+	err = lixnu_boot_reserve_release(&lease);
+	if (err)
+		return err;
+	pr_info("LIXNU_BOOT_STAGE small_control result=pass lease_pa=%#llx generation=%llu\n",
+		(unsigned long long)lease.start, (unsigned long long)lease.generation);
+	return 0;
+}
+
+static int staging_init(void)
+{
+	struct lixnu_boot_lease lease, concurrent, stale;
+	const char *mode = stage_whole ? "whole" : "manifest";
+	bool written = false, mapped = false;
+	u32 entries = 0;
+	void *mapping;
+	int err, scrub_err = 0, release_err;
+
+	err = lixnu_boot_reserve_acquire(&lease);
+	if (err) {
+		pr_info("LIXNU_BOOT_STAGE lease_failed error=%d\n", err);
+		return err;
+	}
+	pr_info("LIXNU_BOOT_STAGE lease_acquired pa=%#llx generation=%llu\n",
+		(unsigned long long)lease.start, (unsigned long long)lease.generation);
+
+	err = lixnu_boot_reserve_acquire(&concurrent);
+	if (err != -EBUSY) {
+		if (!err)
+			lixnu_boot_reserve_release(&concurrent);
+		err = -EINVAL;
+		goto release;
+	}
+	stale = lease;
+	stale.generation++;
+	if (lixnu_boot_reserve_release(&stale) != -ESTALE) {
+		err = -EINVAL;
+		goto release;
+	}
+	err = validate_lease(&lease);
+	if (err) {
+		pr_info("LIXNU_BOOT_STAGE validation_failed pa=%#llx generation=%llu error=%d\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation, err);
+		goto release;
+	}
+	if (stage_whole) {
+		err = validate_whole_source();
+		if (err)
+			goto release;
+	}
+	mapping = memremap(lease.start, lease.size, MEMREMAP_WB);
+	if (!mapping) {
+		err = -ENOMEM;
+		goto release;
+	}
+	mapped = true;
+	if (memchr_inv(mapping, 0, lease.size)) {
+		memset(mapping, 0, lease.size);
+		if (memchr_inv(mapping, 0, lease.size)) {
+			err = -EIO;
+			goto unmap;
+		}
+		pr_info("LIXNU_BOOT_STAGE zero_init pa=%#llx generation=%llu state=zeroed\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation);
+	} else {
+		pr_info("LIXNU_BOOT_STAGE zero_init pa=%#llx generation=%llu state=already_zero\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation);
+	}
+
+	if (stage_whole)
+		err = test_stage_bootkc(mapping, lease.start, lease.size, &written);
+	else
+		err = test_stage_bootkc_manifest(mapping, lease.start, lease.size, &written,
+						 manifest_sha256, &entries);
+	if (err) {
+		pr_info("LIXNU_BOOT_STAGE stage_failed pa=%#llx generation=%llu mode=%s error=%d written=%u\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation,
+			mode, err, written);
+	} else if (!written) {
+		err = -EIO;
+		pr_info("LIXNU_BOOT_STAGE stage_failed pa=%#llx generation=%llu mode=%s error=%d written=0\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation,
+			mode, err);
+	} else {
+		pr_info("LIXNU_BOOT_STAGE staged pa=%#llx generation=%llu mode=%s entries=%u\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation,
+			mode, entries);
+	}
+
+	if (written) {
+		memset(mapping, 0, lease.size);
+		scrub_err = memchr_inv(mapping, 0, lease.size) ? -EIO : 0;
+		if (!scrub_err)
+			pr_info("LIXNU_BOOT_STAGE scrubbed pa=%#llx generation=%llu\n",
+				(unsigned long long)lease.start, (unsigned long long)lease.generation);
+		if (!err)
+			err = scrub_err;
+	}
+unmap:
+	if (mapped)
+		memunmap(mapping);
+release:
+	release_err = lixnu_boot_reserve_release(&lease);
+	if (release_err)
+		pr_info("LIXNU_BOOT_STAGE lease_release_failed pa=%#llx generation=%llu error=%d\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation,
+			release_err);
+	else
+		pr_info("LIXNU_BOOT_STAGE lease_released pa=%#llx generation=%llu\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation);
+	if (err)
+		return err;
+	return release_err;
+}
+
+static int __init lixnu_boot_stage_test_init(void)
+{
+	unsigned int modes = small_control + stage_whole + stage_manifest;
+
+	if (modes != 1 || (stage_manifest && !manifest_sha256) ||
+	    (stage_whole && !whole_sha256))
+		return -EINVAL;
+	if (small_control)
+		return small_allocation_control();
+	return staging_init();
+}
+
+static void __exit lixnu_boot_stage_test_exit(void) { }
+module_init(lixnu_boot_stage_test_init);
+module_exit(lixnu_boot_stage_test_exit);
+MODULE_LICENSE("GPL");

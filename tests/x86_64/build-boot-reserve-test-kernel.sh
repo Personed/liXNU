@@ -28,6 +28,7 @@ make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig
 "$source_dir/scripts/config" --file "$build_dir/.config" \
   -e 64BIT -e BLK_DEV_INITRD -e RD_GZIP -e BINFMT_ELF -e BINFMT_SCRIPT \
   -e MODULES -e MODULE_UNLOAD -e TTY -e SERIAL_8250 -e SERIAL_8250_CONSOLE \
+  -e FW_LOADER -e CRYPTO -e CRYPTO_SHA256 -e CRYPTO_LIB_SHA256 \
   -e PRINTK -e SYSFS -e PROC_FS -e DEVTMPFS -e TMPFS -e KALLSYMS -e SMP -e ACPI -e PCI \
   --set-str LOCALVERSION -lixnutest -d LOCALVERSION_AUTO
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 olddefconfig

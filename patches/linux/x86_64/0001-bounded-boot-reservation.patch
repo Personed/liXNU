@@ -12,10 +12,10 @@ index f791898..7199729 100644
  obj-y			+= bootflag.o e820.o
 diff --git a/arch/x86/kernel/lixnu_boot_reserve.c b/arch/x86/kernel/lixnu_boot_reserve.c
 new file mode 100644
-index 0000000..57561c9
+index 0000000..bac4334
 --- /dev/null
 +++ b/arch/x86/kernel/lixnu_boot_reserve.c
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,139 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Experimental bounded early reservation for the liXNU x86 bootstrap. */
 +#include <linux/errno.h>
@@ -36,6 +36,33 @@ index 0000000..57561c9
 +static bool lixnu_reserve_held;
 +static bool __initdata lixnu_reserve_seen;
 +
++/* memblock_is_region_reserved() only tests intersection, not full coverage. */
++static bool __init lixnu_reservation_covered(phys_addr_t start, phys_addr_t size)
++{
++	phys_addr_t cursor = start, end = start + size, low, high;
++	u64 i;
++
++	for_each_reserved_mem_range(i, &low, &high) {
++		if (high <= cursor)
++			continue;
++		if (low > cursor)
++			return false;
++		if (high >= end)
++			return true;
++		cursor = high;
++	}
++	return false;
++}
++
++static int __init lixnu_parse_bytes(const char *text, unsigned long long *value)
++{
++	unsigned int base = 10;
++
++	if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X'))
++		base = 16;
++	return kstrtoull(text, base, value);
++}
++
 +/* Called by parse_args after setup_arch and before the buddy allocator starts. */
 +static int __init lixnu_reserve_setup(char *arg)
 +{
@@ -54,8 +81,8 @@ index 0000000..57561c9
 +	align_text = strsep(&cursor, ":");
 +	limit_text = strsep(&cursor, ":");
 +	if (!size_text || !align_text || !limit_text || cursor ||
-+	    kstrtoull(size_text, 0, &size) || kstrtoull(align_text, 0, &align) ||
-+	    kstrtoull(limit_text, 0, &limit) || !size ||
++	    lixnu_parse_bytes(size_text, &size) || lixnu_parse_bytes(align_text, &align) ||
++	    lixnu_parse_bytes(limit_text, &limit) || !size ||
 +	    (size & (PAGE_SIZE - 1)) || align < PAGE_SIZE ||
 +	    !is_power_of_2(align) || limit > SZ_4G ||
 +	    (limit & (PAGE_SIZE - 1)) || limit <= PAGE_SIZE ||
@@ -68,9 +95,9 @@ index 0000000..57561c9
 +	}
 +	if ((start & (align - 1)) || start >= limit || size > limit - start ||
 +	    !memblock_is_region_memory(start, size) ||
-+	    !memblock_is_region_reserved(start, size)) {
-+		memblock_phys_free(start, size);
-+		pr_err("liXNU: invalid memblock reservation\n");
++	    !lixnu_reservation_covered(start, size)) {
++		/* Do not unreserve an extent whose ownership cannot be proved. */
++		pr_err("liXNU: invalid memblock reservation; not exposed\n");
 +		return 1;
 +	}
 +	lixnu_reserve_start = start;

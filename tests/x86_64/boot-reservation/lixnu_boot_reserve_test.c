@@ -26,8 +26,7 @@ static int reserve_attempt_thread(void *data)
 
 	wait_for_completion(attempt->start);
 	attempt->result = lixnu_boot_reserve_acquire(&attempt->lease);
-	complete(&attempt->done);
-	return 0;
+	kthread_complete_and_exit(&attempt->done, 0);
 }
 
 static int test_concurrent_leases(void)

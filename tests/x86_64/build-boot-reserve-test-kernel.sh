@@ -24,13 +24,13 @@ dfa6cecef3ee0c4ef3e9768d161f7739d9fbfa5c0a821c11ee53afde8dca3ec6  init/main.c
 SUMS
   patch -p1 --forward --batch < "$repo/patches/linux/x86_64/0001-bounded-boot-reservation.patch"
 )
-make -C "$source_dir" O="$build_dir" tinyconfig
+make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig
 "$source_dir/scripts/config" --file "$build_dir/.config" \
   -e 64BIT -e BLK_DEV_INITRD -e RD_GZIP -e BINFMT_ELF -e BINFMT_SCRIPT \
   -e MODULES -e MODULE_UNLOAD -e TTY -e SERIAL_8250 -e SERIAL_8250_CONSOLE \
   -e PRINTK -e SYSFS -e PROC_FS -e DEVTMPFS -e TMPFS -e KALLSYMS -e SMP -e ACPI -e PCI \
   --set-str LOCALVERSION -lixnutest -d LOCALVERSION_AUTO
-make -C "$source_dir" O="$build_dir" olddefconfig
+make -C "$source_dir" O="$build_dir" ARCH=x86_64 olddefconfig
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
 if (( jobs > 8 )); then jobs=8; fi
-make -C "$source_dir" O="$build_dir" -j"$jobs" bzImage modules
+make -C "$source_dir" O="$build_dir" ARCH=x86_64 -j"$jobs" bzImage modules

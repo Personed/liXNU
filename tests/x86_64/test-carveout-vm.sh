@@ -192,9 +192,9 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   grep -F 'LIXNU_FKI_CONTIG_VM_PASS' "$stage/serial.txt" >/dev/null
   mapfile -t fki_events < <(sed -n -E 's/^.*LIXNU_FKI_CONTIG (acquired|released) /\1 /p' "$stage/serial.txt")
   if [[ $profile == full ]]; then
-    fki_sizes=(2097152 2097152 134217728 134217728)
+    fki_sizes=(4096 2097152 2097152 134217728 134217728)
   else
-    fki_sizes=(2097152 2097152 2097152)
+    fki_sizes=(4096 2097152 2097152 2097152)
   fi
   if (( ${#fki_events[@]} != 2 * ${#fki_sizes[@]} )); then
     echo "unexpected number of FKI allocation and release events" >&2

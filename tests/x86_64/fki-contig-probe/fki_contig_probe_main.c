@@ -91,6 +91,9 @@ static int __init fki_contig_probe_init(void)
 	    untouched.pa != 123 || untouched.size != 456)
 		return -EINVAL;
 
+	err = exercise_region(PAGE_SIZE - 1, PAGE_SIZE);
+	if (err)
+		return err;
 	for (i = 0; i < 2; i++) {
 		err = exercise_region(SZ_1M + 1, SZ_2M);
 		if (err)

@@ -397,9 +397,9 @@ typedef int kern_return_t;
 #define DBG_FUNC_END 2
 #define KERNEL_DEBUG(...) ((void)0)
 #define panic(...) abort()
-#define cppvPsrc 4
+#define cppvPsrc 2
 #define cppvPsnk 1
-#define cppvKmap 2
+#define cppvKmap 64
 #define COPYINPHYS 3
 #define COPYOUTPHYS 4
 static int conversions, shims, copies;

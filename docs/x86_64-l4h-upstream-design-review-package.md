@@ -40,6 +40,16 @@ This request does not ask upstream to:
 - decide the full timer multiplexing design in this thread;
 - implement provider mediation for every downstream execution operation before VSpace ownership is decided.
 
+### Relationship to existing upstream design issues
+
+This request is adjacent to, but does not reopen, three existing upstream design discussions:
+
+- [`losfair/l4h#200`](https://github.com/losfair/l4h/issues/200), “Design: macOS (vma2) guests on aarch64 l4h without EL2 — unmodified XNU at EL0 with a trap-and-emulate monitor”, explored unmodified aarch64 XNU execution under a monitor and is now closed as completed. This request does not claim that design, x86_64 XNU execution, or macOS support.
+- [`losfair/l4h#201`](https://github.com/losfair/l4h/issues/201), “Design: XNU as a rump kernel inside Linux — a macOS personality for arm64 Linux (and l4h guests)”, explored source-built XNU code hosted by Linux on aarch64 and is now closed as completed. This request is not a continuation or acceptance claim for that design; it asks only about x86_64 foreign-domain resource ownership primitives that a Linux guest/provider would need if upstream chooses to support that class of mediated execution.
+- [`losfair/l4h#134`](https://github.com/losfair/l4h/issues/134), “Design: pluggable network drivers outside the TCB (Ethernet + PCIe Wi-Fi)”, is technically unrelated but is the exact upstream style precedent used here: a statused draft, narrow problem statement, explicit progress/evidence boundaries, numbered design decisions, and review before implementation.
+
+The relationship is therefore contextual and stylistic, not a claim that upstream accepted this x86_64 VSpace/ASID proposal or any XNU production path.
+
 ### Pinned transport facts that shape the proposal
 
 At upstream commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, the dom0 control device is one 4 KiB page. `struct l4h_ctl_req` starts at offset 0, `struct l4h_ctl_resp` at `L4H_CTL_RESP_OFF` (2048), `struct l4h_ctl_sync` at `L4H_CTL_SYNC_OFF` (2040), and `L4H_CTL_TAKEN_OFF` is 4088. The guest increments `seq`, signals the kick notification, and waits for `done == seq`. The host writes `taken` after consuming request/data state. Some requests can remain unresolved while a newer request replaces them. Bulk bytes use the host-owned control data area, never arbitrary dom0 RAM. `L4H_CTL_VERSION` is 3; unknown operations return `-ENOSYS`, and version changes are needed only when existing meanings/layouts change.
@@ -355,6 +365,7 @@ Complete this checklist before any external submission:
 - [ ] coordinator approval of the exact upstream-facing text;
 - [ ] verify current upstream `losfair/l4h` default branch and whether the pinned commit/design assumptions changed;
 - [ ] check upstream contribution guidance, issue templates, and existing design-issue conventions;
+- [ ] revalidate the exact titles, open/closed state, URLs, and continued relevance of upstream issues #200, #201, and #134 immediately before submission;
 - [ ] choose one channel: GitHub design issue preferred, upstream discussion if enabled, or docs-only draft PR only if maintainers prefer that form;
 - [ ] replace or annotate the pinned commit if upstream asks for a newer baseline;
 - [ ] remove liXNU-internal shorthand that is not needed by upstream reviewers;

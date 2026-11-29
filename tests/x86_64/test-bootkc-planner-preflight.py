@@ -14,7 +14,9 @@ SLIDE = 0x02000000
 RESERVE = 0x05000000
 IMAGE_BASE = 0x100000
 OUTER_OFF = 0x200000
+KERNEL_UNSLID = 0x2E8000
 KERNEL_FILEOFF = 0xE8000
+LINKEDIT_UNSLID = 0x3404000
 LINKEDIT_FILEOFF = 0x3304000
 FIXUPS_FILEOFF = 0x406B928
 FIXUPS_BYTES = 0x8CAA
@@ -68,6 +70,10 @@ class PlannerPreflightConsistencyTest(unittest.TestCase):
         fixups_pa = linkedit["destination_pa"] + FIXUPS_FILEOFF - LINKEDIT_FILEOFF
         self.assertEqual(outer_header_pa, boot["KC_hdrs_vaddr"])
         self.assertEqual(data["source_file_offset"], KERNEL_FILEOFF)
+        # These are the positions independently computed by the preflight
+        # contract from VM addresses plus slide, not from planner placements.
+        self.assertEqual(kernel_header_pa, KERNEL_UNSLID + SLIDE)
+        self.assertEqual(fixups_pa, LINKEDIT_UNSLID + FIXUPS_FILEOFF - LINKEDIT_FILEOFF + SLIDE)
         self.assertLessEqual(fixups_pa + FIXUPS_BYTES,
                              linkedit["destination_pa"] + linkedit["copy_bytes"])
 
@@ -112,6 +118,25 @@ class PlannerPreflightConsistencyTest(unittest.TestCase):
             with self.subTest(description=description):
                 with self.assertRaisesRegex(ValueError, expected):
                     PLAN(bad_inventory, SLIDE, SLIDE, RESERVE)
+
+
+    def test_moved_kernel_or_linkedit_breaks_preflight_positions(self):
+        for name, unslid in ((b"__DATA", KERNEL_UNSLID), (b"__LINKEDIT", LINKEDIT_UNSLID)):
+            with self.subTest(name=name):
+                moved = inventory()
+                segments = moved["ota_boot_collection"]["fileset"]["outer"]["segments"]
+                target = next(item for item in segments
+                              if bytes.fromhex(item["name_bytes_hex"]).split(b"\0", 1)[0] == name)
+                target["vmaddr"] = hex(int(target["vmaddr"], 16) + 0x1000)
+                result = PLAN(moved, SLIDE, SLIDE, RESERVE)
+                placement = placement_by_name(result, name)
+                expected = unslid + SLIDE
+                if name == b"__LINKEDIT":
+                    actual = placement["destination_pa"] + FIXUPS_FILEOFF - LINKEDIT_FILEOFF
+                    expected += FIXUPS_FILEOFF - LINKEDIT_FILEOFF
+                else:
+                    actual = placement["destination_pa"]
+                self.assertNotEqual(actual, expected)
 
     def test_wrong_slide_breaks_preflight_consistency(self):
         result = PLAN(inventory(), SLIDE, SLIDE, RESERVE)

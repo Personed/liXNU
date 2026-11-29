@@ -43,6 +43,20 @@ The manifest is test input, not a production ABI. It must have a fixed-size vers
 
 Before any write the owner must reject unknown manifest versions, truncated entries, trailing bytes, unknown operation types, zero-length copy, file-backed, or zero-fill ranges, unaligned or overflowing ranges, placements outside the image or owned extent, file ranges outside the source, and unplanned physical or file overlap. Every entry must describe exactly one copy or zero-fill operation in destination-address order or another deterministic order that lets the owner prove coverage. The owner must track copy and zero-fill coverage with a coverage bitmap or equivalent complete-range accounting and must close input only after every planned range is complete. The owner retains both firmware references, for the source collection and the manifest, during the entire parse/copy/validation lifetime. This profile does not become a client-controlled placement protocol because there is no live userspace mutation after module initialization starts.
 
+The version 2 test profile takes the verified Intel OTA inventory for `25G342`.
+The 620 copy operations and the 12 KiB zero-fill gap cover the entire image
+in destination order. The manifest carries the full lengths of the outer
+header, embedded kernel header, and fixup blob. The owner requires each of
+these ranges to fit inside a copy operation and compares the SHA-256 of the
+entire readback image with the planner rehearsal. The VM harness also compares
+the manifest digest with the hash of the separate whole-image staging input.
+An omitted final copy byte must differ from its poisoned destination even when
+the source byte is zero.
+The version 1 synthetic profile retains its nonzero end-marker fixtures.
+To generate the real manifest locally, regenerate the audit JSON with the
+current fileset inspector using the [OTA audit recipe](x86_64-native-code-path-audit.md#build-and-collection-evidence).
+The archived evidence JSON predates the full outer segment inventory.
+
 ### Client-driven placement staging
 
 When userspace supplies placement tables or byte chunks while the transaction is live, the first harness must use a bounded test-only misc-device interface with copy-in/copy-out operations. This is deliberately narrower than a memory-mapping interface: file descriptor lifetime, module unload, aliases, and unmap ordering do not have to be invented before the copy bridge is validated. A production-like `/dev/mem` path is not acceptable evidence because it bypasses ownership and lifetime enforcement.
@@ -84,7 +98,7 @@ Placement-aware staging adds these obligations:
 - every zero-fill range must be written explicitly, even when freshly allocated memory is expected to be zero;
 - readback must compare copied bytes and zero-fill independently of the write path;
 - outer-header, embedded-kernel-header, and fixup-blob positions must match the planner/preflight interpretation validated in #277/#281;
-- nonzero end markers in `__TEXT`, `__HIB`, `__DATA`, and `__LINKEDIT` must survive readback so omissions in otherwise-zero source regions are detectable;
+- synthetic nonzero end markers in `__TEXT`, `__HIB`, `__DATA`, and `__LINKEDIT` must survive readback; the real profile must prove final-byte omission detection using source-dependent poison and check complete readback;
 - endpoint bytes or stronger first/last-page patterns must prove that the endpoints of the owned allocation remain writable and distinct;
 - dirty zero-fill, truncated input, moved destinations, corrupted outer/kernel/fixup bytes, spans outside the image, malformed manifests, and unexpected mutations after close must each fail at the layer that detects them. For profiles with a live mutation channel, writes after close must also fail without changing memory.
 

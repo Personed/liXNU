@@ -120,7 +120,7 @@ index d66e3f8..44ad514 100644
 +	if ((hdescb & PAGE_MASK) || hdesce < hdescb || hdescszr < hdescsz ||
 +	    hdescszr > (uint64_t)PTE_PER_PAGE * NBPD ||
 +	    !linux_hosted_boot_contains(&linux_hosted_memory,
-+	    ID_MAP_VTOP(hdescb), hdescszr)) {
++	    (uintptr_t)ID_MAP_VTOP(hdescb), hdescszr)) {
 +		panic("hosted XNU __HIB double map outside the reservation");
 +	}
 +#endif

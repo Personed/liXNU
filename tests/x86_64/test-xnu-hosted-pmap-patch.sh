@@ -606,6 +606,58 @@ for profile in hosted native; do
   "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/ro-zone-test.c" -o "$STAGE/ro-zone-test"
   "$STAGE/ro-zone-test"
 done
+python3 - "$PMAP_SOURCE" "$STAGE/debug-text-test.c" <<'PY'
+import re
+import sys
+from pathlib import Path
+src = Path(sys.argv[1]).read_text()
+match = re.search(r'kern_return_t\npmap_test_text_corruption\(pmap_paddr_t pa\)\n\{.*?\n\}', src, re.S)
+assert match
+fixture = r'''
+#include <assert.h>
+#include <stdint.h>
+typedef uint64_t pmap_paddr_t;
+typedef int kern_return_t;
+#define KERN_FAILURE 5
+#define KERN_SUCCESS 0
+static uint8_t bytes[2];
+static int conversions, managed = 1;
+#define atop(pa) ((pa) >> 12)
+#define ppn_to_pai(pn) ((int)(pn))
+#define IS_MANAGED_PAGE(pai) ((void)(pai), managed)
+static void *physmap(uint64_t pa) { (void)pa; conversions++; return bytes; }
+#define PHYSMAP_PTOV(pa) physmap(pa)
+static int linux_hosted_phys_contains(uint64_t p, uint64_t n) { return p >= 0x400000 && p < 0x800000 && n && n <= 0x800000 - p; }
+'''
+fixture += match.group(0)
+fixture += r'''
+int main(void) {
+  assert(pmap_test_text_corruption(0x7ffffe) == KERN_SUCCESS);
+  assert(conversions == 1 && bytes[0] == 0x0f && bytes[1] == 0x0b);
+  managed = 0;
+  assert(pmap_test_text_corruption(0x400000) == KERN_FAILURE);
+  assert(conversions == 1);
+  managed = 1;
+#ifdef XNU_LINUX_HOSTED_PMAP
+  assert(pmap_test_text_corruption(0x7fffff) == KERN_FAILURE);
+  assert(pmap_test_text_corruption(UINT64_MAX) == KERN_FAILURE);
+  assert(conversions == 1);
+#else
+  (void)linux_hosted_phys_contains;
+  assert(pmap_test_text_corruption(0x7fffff) == KERN_SUCCESS);
+  assert(conversions == 2);
+#endif
+  return 0;
+}
+'''
+Path(sys.argv[2]).write_text(fixture)
+PY
+for profile in hosted native; do
+  flags=()
+  if [ "$profile" = hosted ]; then flags=(-DXNU_LINUX_HOSTED_PMAP=1); fi
+  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/debug-text-test.c" -o "$STAGE/debug-text-test"
+  "$STAGE/debug-text-test"
+done
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"
 check_source
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -

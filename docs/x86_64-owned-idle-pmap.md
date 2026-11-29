@@ -49,7 +49,8 @@ physical span before calling its copyout shim or mapping it; `copypv`
 validates the complete request before copying any page. Physical cache flushes validate the full range or page and the cache-line
 size before flushing. Read-only zone writes validate the full physical span;
 the upstream assumption that the zone element has a contiguous physical backing
-remains a separate requirement. Other multi-byte callers still need a complete-range
+remains a separate requirement. The development text-corruption helper also
+checks both bytes before writing. Other multi-byte callers still need a complete-range
 audit.
 
 The remaining integration gate is to build this variant and inspect the

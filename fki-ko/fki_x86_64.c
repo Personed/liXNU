@@ -23,7 +23,7 @@
 #include <asm/fpu/api.h>
 #include <asm/io.h>
 #ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
-#include "../xnu-ko/x86_64_bootkc_layout.h"
+#include "x86_64_bootkc_layout.h"
 #include <linux/io.h>
 #include <linux/lixnu_boot_reserve.h>
 #endif
@@ -168,9 +168,13 @@ int fki_contig_alloc(unsigned long size, struct fki_region *region)
 	if (physical >= SZ_4G || rounded > SZ_4G - physical) {
 #ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
 		if (allocation->lease_backed) {
+			int release_err;
+
 			memunmap(address);
-			lixnu_boot_reserve_release(&allocation->lease);
+			release_err = lixnu_boot_reserve_release(&allocation->lease);
 			kfree(allocation);
+			if (!release_err)
+				module_put(THIS_MODULE);
 			return -ERANGE;
 		}
 #endif

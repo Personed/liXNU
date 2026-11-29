@@ -147,3 +147,19 @@ using the proposed 80 MiB profile and uploads only the JSON report. The
 reported physical addresses describe the proposed layout. Actual Linux
 memory ownership, page-table mappings, fixup application, and boot require
 separate validation.
+
+## Checking planner/preflight consistency
+
+`tests/x86_64/test-bootkc-planner-preflight.py` is a synthetic userspace
+consistency harness between the read-only physical staging planner and the
+revision-1 bootstrap preflight fixture. It checks that the planner's boot-args
+fields and physical placements agree for the outer header, embedded kernel
+header, and outer fixup blob, and it exercises independent malformed planner
+spans. The preflight half remains the existing synthetic C fixture, including
+wrong slide, incomplete/mismatched metadata, missing fixup mapping, and
+permission failures.
+
+This is not staging validation: it does not reserve physical memory, copy the
+collection, apply fixups, establish page-table ownership, execute XNU, or
+validate hardware. It only reduces the risk that the planner and preflight
+interpret the same addresses differently.

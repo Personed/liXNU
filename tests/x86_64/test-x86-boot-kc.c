@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define HIGH_ALIAS 0xffffff8000000000ULL
@@ -19,7 +20,13 @@
 
 /* Synthetic outer header placement. Inner and fixup offsets come from #222. */
 #define OUTER_TEXT_VA (HIGH_ALIAS + 0x00200000ULL)
+#define OUTER_TEXT_BYTES 4096ULL
 #define OUTER_PA (OWNED_PA + 0x00200000ULL)
+#define HIB_VA (HIGH_ALIAS + 0x00100000ULL)
+#define HIB_FILEOFF 0x1000ULL
+#define HIB_BYTES 4096ULL
+#define DATA_VMSIZE 0xa00000ULL
+#define DATA_FILESIZE 0x9ff128ULL
 #define FIXUPS_PA (OWNED_PA + 0x0416b928ULL)
 #define FLAT_COPY_PA (OUTER_PA + 0x0406b928ULL)
 
@@ -100,18 +107,22 @@ static void make_outer_commands(void)
 {
 	unsigned char *entry = collection + MACH_HEADER_BYTES;
 	unsigned char *text = entry + FILESET_ENTRY_BYTES;
-	unsigned char *linkedit = text + SEGMENT_COMMAND_BYTES;
+	unsigned char *hib = text + SEGMENT_COMMAND_BYTES;
+	unsigned char *data = hib + SEGMENT_COMMAND_BYTES;
+	unsigned char *linkedit = data + SEGMENT_COMMAND_BYTES;
 	unsigned char *fixups = linkedit + SEGMENT_COMMAND_BYTES;
 
-	put_header(collection, 12, 4, FILESET_ENTRY_BYTES +
-		   2 * SEGMENT_COMMAND_BYTES + FIXUPS_COMMAND_BYTES);
+	put_header(collection, 12, 6, FILESET_ENTRY_BYTES +
+		   4 * SEGMENT_COMMAND_BYTES + FIXUPS_COMMAND_BYTES);
 	put_u32(entry, 0x80000035); /* LC_FILESET_ENTRY */
 	put_u32(entry + 4, FILESET_ENTRY_BYTES);
 	put_u64(entry + 8, KERNEL_VA);
 	put_u64(entry + 16, KERNEL_FILEOFF);
 	put_u32(entry + 24, 32);
 	memcpy(entry + 32, "com.apple.kernel", sizeof("com.apple.kernel"));
-	put_segment(text, "__TEXT", OUTER_TEXT_VA, 4096, 0, 4096);
+	put_segment(text, "__TEXT", OUTER_TEXT_VA, OUTER_TEXT_BYTES, 0, OUTER_TEXT_BYTES);
+	put_segment(hib, "__HIB", HIB_VA, HIB_BYTES, HIB_FILEOFF, HIB_BYTES);
+	put_segment(data, "__DATA", KERNEL_VA, DATA_VMSIZE, KERNEL_FILEOFF, DATA_FILESIZE);
 	put_segment(linkedit, "__LINKEDIT", LINKEDIT_VA, LINKEDIT_BYTES,
 		    LINKEDIT_FILEOFF, LINKEDIT_BYTES);
 	put_u32(fixups, 0x80000034); /* LC_DYLD_CHAINED_FIXUPS */
@@ -138,7 +149,20 @@ static void make_kernel_commands(int segment_first)
 	put_segment(segment, "__TEXT", KERNEL_VA, 0xa00000, KERNEL_FILEOFF, 0x9ff128);
 }
 
-int main(void)
+static const struct xnu_macho_x86_64_segment *find_segment(
+	const struct xnu_macho_x86_64_segment *segments, unsigned int count,
+	const char *name)
+{
+	unsigned int i;
+
+	for (i = 0; i < count; i++) {
+		if (!strncmp((const char *)segments[i].name, name, sizeof(segments[i].name)))
+			return &segments[i];
+	}
+	return NULL;
+}
+
+int main(int argc, char **argv)
 {
 	const struct xnu_x86_boot_args_core core = {
 		.command_line = "",
@@ -172,11 +196,79 @@ int main(void)
 	make_kernel_commands(1);
 	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &observed_layout) == 0);
 
+	if (argc == 2 && !strcmp(argv[1], "--metadata")) {
+		struct xnu_macho_x86_64_segment outer[XNU_MACHO_X86_64_MAX_SEGMENTS];
+		const struct xnu_macho_x86_64_segment *text, *hib, *data, *linkedit;
+		unsigned int count = 0;
+
+		assert(xnu_macho_x86_64_inspect_outer_segments(collection, sizeof(collection),
+							       outer, XNU_MACHO_X86_64_MAX_SEGMENTS,
+							       &count) == 0);
+		text = find_segment(outer, count, "__TEXT");
+		hib = find_segment(outer, count, "__HIB");
+		data = find_segment(outer, count, "__DATA");
+		linkedit = find_segment(outer, count, "__LINKEDIT");
+		assert(text && hib && data && linkedit);
+		printf("fileset_bytes=%llx\n", (unsigned long long)sizeof(collection));
+		printf("load_command_bytes=%x\n", observed_layout.load_command_bytes);
+		printf("text_unslid=%llx\n", (unsigned long long)(text->vmaddr - HIGH_ALIAS));
+		printf("text_fileoff=%llx\n", (unsigned long long)text->fileoff);
+		printf("text_bytes=%llx\n", (unsigned long long)text->filesize);
+		printf("text_vmsize=%llx\n", (unsigned long long)text->vmsize);
+		printf("hib_unslid=%llx\n", (unsigned long long)(hib->vmaddr - HIGH_ALIAS));
+		printf("hib_fileoff=%llx\n", (unsigned long long)hib->fileoff);
+		printf("hib_bytes=%llx\n", (unsigned long long)hib->filesize);
+		printf("hib_vmsize=%llx\n", (unsigned long long)hib->vmsize);
+		printf("data_unslid=%llx\n", (unsigned long long)(data->vmaddr - HIGH_ALIAS));
+		printf("data_fileoff=%llx\n", (unsigned long long)data->fileoff);
+		printf("data_vmsize=%llx\n", (unsigned long long)data->vmsize);
+		printf("data_filesize=%llx\n", (unsigned long long)data->filesize);
+		printf("linkedit_unslid=%llx\n", (unsigned long long)(linkedit->vmaddr - HIGH_ALIAS));
+		printf("linkedit_fileoff=%llx\n", (unsigned long long)linkedit->fileoff);
+		printf("linkedit_bytes=%llx\n", (unsigned long long)linkedit->filesize);
+		printf("linkedit_vmsize=%llx\n", (unsigned long long)linkedit->vmsize);
+		printf("fixups_fileoff=%x\n", observed_layout.fileset_fixups.dataoff);
+		printf("fixups_bytes=%x\n", observed_layout.fileset_fixups.datasize);
+		return 0;
+	}
+
 	args.kslide = OWNED_PA;
 	args.KC_hdrs_vaddr = OUTER_PA;
+	if (argc == 5 || argc == 8) {
+		args.kslide = strtoull(argv[1], NULL, 0);
+		args.KC_hdrs_vaddr = strtoull(argv[2], NULL, 0);
+		args.kaddr = strtoull(argv[3], NULL, 0);
+		args.ksize = strtoull(argv[4], NULL, 0);
+	} else if (argc != 1) {
+		return 2;
+	}
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&observed_layout, OUTER_TEXT_VA) == -EOPNOTSUPP);
 	args.Revision = 1;
+	if (argc == 5 || argc == 8) {
+		int err = xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+						       &observed_layout, OUTER_TEXT_VA);
+
+		if (!err && argc == 8) {
+			const struct xnu_macho_x86_64_segment *first = &observed_layout.segments[0];
+			xnu_boot_u64 delta = observed_layout.fileset_fixups.dataoff -
+				observed_layout.fileset_fixups.linkedit_fileoff;
+			xnu_boot_u64 outer_pa = OUTER_TEXT_VA - HIGH_ALIAS + args.kslide;
+			xnu_boot_u64 kernel_pa = first->vmaddr - HIGH_ALIAS + args.kslide;
+			xnu_boot_u64 fixups_pa = observed_layout.fileset_fixups.linkedit_vmaddr +
+				delta - HIGH_ALIAS + args.kslide;
+
+			if (outer_pa != strtoull(argv[5], NULL, 0) ||
+			    kernel_pa != strtoull(argv[6], NULL, 0) ||
+			    fixups_pa != strtoull(argv[7], NULL, 0))
+				err = -ERANGE;
+		}
+		printf("preflight_result=%d\n", err);
+		if (err)
+			return err == -ERANGE ? 34 : 1;
+		puts("xnu x86 fileset bootstrap placement fixture passed");
+		return 0;
+	}
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&observed_layout, OUTER_TEXT_VA) == 0);
 	args.KC_hdrs_vaddr = 0;

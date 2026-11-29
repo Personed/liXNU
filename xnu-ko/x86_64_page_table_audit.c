@@ -38,6 +38,7 @@ struct audit {
 	bool mapped;
 	struct leaf_span *leaves;
 	size_t leaf_count;
+	size_t leaf_capacity;
 };
 
 static void *audit_calloc(size_t count, size_t size)
@@ -78,6 +79,8 @@ static int record_leaf(struct audit *audit, xnu_boot_u64 pa, xnu_boot_u64 size)
 		if (pa < leaf->pa + leaf->size && leaf->pa < pa + size)
 			return -EADDRINUSE;
 	}
+	if (audit->leaf_count >= audit->leaf_capacity)
+		return -E2BIG;
 	audit->leaves[audit->leaf_count].pa = pa;
 	audit->leaves[audit->leaf_count].size = size;
 	audit->leaf_count++;
@@ -202,6 +205,7 @@ static int init_audit(struct audit *audit,
 	audit->leaves = audit_calloc(entry_count, sizeof(*audit->leaves));
 	if (!audit->leaves)
 		return -ENOMEM;
+	audit->leaf_capacity = entry_count;
 	return 0;
 }
 

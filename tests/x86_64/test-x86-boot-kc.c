@@ -351,6 +351,9 @@ int main(int argc, char **argv)
 
 	assert(memcmp(collection + FIXUPS_FILEOFF, expected_fixup_bytes,
 		      sizeof(expected_fixup_bytes)) == 0);
+	/* Byte corruption fails the separate byte identity check, while PTE
+	 * permission evidence correctly remains unchanged and reports no PTE error.
+	 */
 	collection[FIXUPS_FILEOFF] ^= 0xff;
 	assert(memcmp(collection + FIXUPS_FILEOFF, expected_fixup_bytes,
 		      sizeof(expected_fixup_bytes)) != 0);

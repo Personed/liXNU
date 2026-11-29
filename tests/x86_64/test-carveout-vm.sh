@@ -171,6 +171,13 @@ if [ -f /collection.sha256 ]; then
     test ! -e /sys/module/carveout_probe
   done
   /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
+  for digest in '' abc; do
+    if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=$digest" 2>&1); then
+      echo 'unexpected successful manifest staging with a short digest'
+      exit 1
+    fi
+    test ! -e /sys/module/carveout_probe
+  done
 fi
 if [ -f /staged.sha256 ]; then
   /bin/busybox mv /lib/firmware/lixnu/staged-bootkc.bin /lib/firmware/lixnu/staged-bootkc.saved

@@ -95,7 +95,7 @@ static bool sha256_hex_matches(const u8 digest[32], const char *text)
 {
 	int i, high, low;
 
-	if (!text)
+	if (!text || strlen(text) != 64)
 		return false;
 	for (i = 0; i < 32; i++) {
 		high = hex_value(text[i * 2]);

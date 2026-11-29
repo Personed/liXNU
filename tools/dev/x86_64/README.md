@@ -114,7 +114,7 @@ No Apple image or firmware is included in this repository.
 ## Inspecting a primary Intel kernel collection
 
 The Tahoe OTA and Recovery audits use the read-only
-xnu-fileset-metadata helper. The outer report contains up to 24 outer
+xnu-fileset-metadata helper. The outer report contains up to 1,024 outer
 segment descriptors in load-command order, including file/VM extents
 and the declared protections. The report keeps the outer segment result
 independent of the embedded kernel metadata. A nonzero outer result

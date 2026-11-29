@@ -18,6 +18,8 @@
 #include "../../../xnu-ko/macho_parse_x86_64.h"
 
 #define MAX_COLLECTION_SIZE (1ULL << 30)
+/* Userspace report, independent of the standalone parser's stack limit. */
+#define MAX_OUTER_SEGMENTS 1024U
 
 static void print_segment(const struct xnu_macho_x86_64_segment *segment,
 			  int include_protections)
@@ -57,12 +59,12 @@ static void print_fixups(const struct xnu_macho_x86_64_fixup_extent *fixups)
 
 static void print_outer_segments(const unsigned char *file, unsigned long size)
 {
-	struct xnu_macho_x86_64_segment segments[XNU_MACHO_X86_64_MAX_SEGMENTS];
+	static struct xnu_macho_x86_64_segment segments[MAX_OUTER_SEGMENTS];
 	unsigned int i, count;
 	int err;
 
 	err = xnu_macho_x86_64_inspect_outer_segments(file, size, segments,
-						    XNU_MACHO_X86_64_MAX_SEGMENTS, &count);
+						    MAX_OUTER_SEGMENTS, &count);
 	printf(",\"outer\":{\"segment_result\":%d,\"segments\":[", err);
 	for (i = 0; i < count; i++) {
 		if (i)

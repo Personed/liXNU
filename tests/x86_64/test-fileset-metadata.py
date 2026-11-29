@@ -289,38 +289,42 @@ def verify_fixup_extents(binary):
 
 def verify_outer_segment_limit(binary):
     minimal = make_fileset()
-    image = bytearray(4096)
-    member = 2048
-    outer_segment_count = 25
-    image[:88] = minimal[:88]
-    image[member : member + len(minimal) - 128] = minimal[128:]
-    struct.pack_into("<II", image, 16, 1 + outer_segment_count, 56 + 72 * outer_segment_count)
-    struct.pack_into("<Q", image, 48, member)
-    for i in range(outer_segment_count):
-        struct.pack_into("<II16sQQQQIIII", image, 88 + 72 * i,
-                         LC_SEGMENT_64, 72, b"__TEXT", 0xFFFFFF8000200000,
-                         4096, 0, 4096, 5, 5, 0, 0)
-    verify(binary, image, {
+    va = 0xFFFFFF8000200000
+    member = 0x13000
+    template_segment = struct.pack("<II16sQQQQIIII", LC_SEGMENT_64, 72, b"__TEXT",
+                                   va, 4096, 0, 4096, 5, 5, 0, 0)
+    expected = {
         "status": "accepted",
         "parser_result": 0,
         "file_type": 12,
         "cpu_subtype": 3,
-        "load_command_count": 26,
-        "load_command_bytes": 1856,
         "fileset_entry_count": 1,
         "chained_fixups": None,
-        "outer": {"segment_result": -95, "segments": []},
         "kernel": {
             "file_type": 2,
             "cpu_subtype": 3,
             "load_command_count": 1,
             "load_command_bytes": 24,
-            "fileoff": "0x0000000000000800",
+            "fileoff": f"0x{member:016x}",
             "vmaddr": "0xffffff8000200000",
             "chained_fixups": None,
             "segments": [],
         },
-    })
+    }
+    # Accept a userspace fileset beyond the kernel parser's limit of 24.
+    segment = segment_report(b"__TEXT", va, 4096, 0, 4096, 5, 5, 0)
+    for count, result, reports in ((25, 0, [segment] * 25), (1025, -95, [])):
+        image = bytearray(member + len(minimal) - 128)
+        image[:88] = minimal[:88]
+        image[member:] = minimal[128:]
+        image[88 : 88 + len(template_segment) * count] = template_segment * count
+        command_bytes = 56 + len(template_segment) * count
+        struct.pack_into("<II", image, 16, 1 + count, command_bytes)
+        struct.pack_into("<Q", image, 48, member)
+        verify(binary, image, {
+            **expected, "load_command_count": 1 + count, "load_command_bytes": command_bytes,
+            "outer": {"segment_result": result, "segments": reports},
+        })
 
 
 def verify_system_volume_audit():

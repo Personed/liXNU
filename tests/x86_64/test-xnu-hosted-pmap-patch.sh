@@ -587,6 +587,8 @@ int main(void) {
   assert(writes == 3);
   pmap_ro_zone_memcpy(1, 0, 0, 1, 0);
   assert(writes == 3);
+  pmap_ro_zone_bzero(1, 0x400000, 0, 0);
+  assert(writes == 4);
 #else
   (void)failure;
   (void)linux_hosted_phys_contains;

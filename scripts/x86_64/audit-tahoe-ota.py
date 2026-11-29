@@ -82,7 +82,7 @@ def inventory(archive):
     return {"zip_entries": len(entries), "matches": groups}
 
 
-def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES):
+def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES, audit_fixups=False):
     """Copy and inspect the exact OTA boot member, never a patch for the installed System."""
     matches = [entry for entry in archive.infolist() if entry.filename == BOOT_MEMBER]
     if len(matches) != 1:
@@ -118,6 +118,19 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
         if (fileset.get("status") != "accepted" or fileset.get("parser_result") != 0
             or not fileset.get("kernel", {}).get("segments")):
             raise AuditError("fileset inspector did not accept an Intel kernel with segments")
+        if audit_fixups:
+            from inspect_bootkc_fixups import FixupError, inspect_outer_fixups
+
+            extent = fileset.get("chained_fixups")
+            if not extent:
+                raise AuditError("fileset inspector found no outer chained fixup extent")
+            try:
+                with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    report["outer_chained_fixups"] = inspect_outer_fixups(
+                        data, int(extent["dataoff"], 16), int(extent["datasize"], 16),
+                    )
+            except FixupError as error:
+                raise AuditError(str(error)) from error
 
 
 def probe_delta_base(archive, root):
@@ -195,7 +208,8 @@ def compare_declared_delta_result(boot, delta):
     return "mismatch"
 
 
-def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None, base_root=None):
+def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None,
+            base_root=None, audit_fixups=False):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         # Verify the pinned object before asking zipfile to read its directory.
@@ -224,7 +238,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
             if inspector is not None:
                 result["ota_boot_collection"] = {}
                 try:
-                    inspect_boot_collection(archive, inspector, result["ota_boot_collection"])
+                    inspect_boot_collection(archive, inspector, result["ota_boot_collection"],
+                                            audit_fixups=audit_fixups)
                 except (AuditError, OSError, subprocess.SubprocessError, ValueError, zipfile.BadZipFile) as error:
                     message = str(error) if isinstance(error, AuditError) else "unable to inspect the OTA boot member"
                     result["ota_boot_collection"]["error"] = message
@@ -267,10 +282,14 @@ def main():
     source.add_argument("--download", action="store_true", help="download the pinned ZIP to a temporary directory")
     parser.add_argument("--fileset-inspector", type=Path,
                         help="also inspect the OTA boot member with the compiled xnu-fileset-metadata helper")
+    parser.add_argument("--audit-fixups", action="store_true",
+                        help="also validate the outer fileset's chained rebases")
     parser.add_argument("--base-system-root", type=Path,
                         help="compare the local System volume with the installed BootKC delta's base digest")
     args = parser.parse_args()
     inspector = args.fileset_inspector.resolve() if args.fileset_inspector is not None else None
+    if args.audit_fixups and inspector is None:
+        parser.error("--audit-fixups requires --fileset-inspector")
 
     report = {
         "schema_version": 1,
@@ -282,12 +301,14 @@ def main():
     }
     try:
         if args.archive is not None:
-            inspect(args.archive, report, inspector=inspector, base_root=args.base_system_root)
+            inspect(args.archive, report, inspector=inspector, base_root=args.base_system_root,
+                    audit_fixups=args.audit_fixups)
         else:
             with tempfile.TemporaryDirectory(prefix="lixnu-tahoe-ota-") as directory:
                 archive = Path(directory) / "intel-ota.zip"
                 download(archive)
-                inspect(archive, report, inspector=inspector, base_root=args.base_system_root)
+                inspect(archive, report, inspector=inspector, base_root=args.base_system_root,
+                        audit_fixups=args.audit_fixups)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

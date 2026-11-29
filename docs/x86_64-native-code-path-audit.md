@@ -69,6 +69,14 @@ Reproduce both steps from the checkout with a local copy of the OTA:
 )
 ```
 
+Add `--audit-fixups` to inspect the version-zero outer chained-fixup payload.
+The audit checks the starts table against the outer segment command order and
+validates each format-11 chain's eight-byte words within its file-backed page.
+The one-byte stride follows the public XNU x86_64 kernel-cache walker. The
+summary counts words by cache level and records the authentication bits.
+Evaluating rebase targets requires the future placement of the relevant caches.
+[Pinned fixup structures](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/EXTERNAL_HEADERS/mach-o/fixup-chains.h) · [Pinned kernel fixup walker](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h)
+
 With a local System volume from `25G76`, add `--base-system-root /path/to/volume`
 to compare its BootKC with the exact base digest declared by the installed
 System delta. CI tries this read-only comparison against its System volume.

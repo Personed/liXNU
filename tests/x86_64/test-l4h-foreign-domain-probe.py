@@ -397,7 +397,10 @@ def main() -> None:
         abi_applied = pathlib.Path(td, "include/l4h/abi.h").read_text()
         need(abi_applied, "#define L4H_EVENT_FOREIGN_PENDING 0", "applied real foreign pending index missing")
         need(abi_applied, "#define L4H_EVENT_FOREIGN_OWNERS 1", "applied real foreign owners index missing")
-        host_rust = (src / "host/l4h-abi/src/lib.rs").read_text()
+        host_rust = subprocess.run(
+            ["git", "-C", str(src), "show", f"{PIN}:host/l4h-abi/src/lib.rs"],
+            check=True, capture_output=True, text=True,
+        ).stdout
         need(host_rust, "pub reserved: [u64; 2],", "Rust EventPage reserved layout evidence missing")
         guest_events_base = subprocess.run(
             ["git", "-C", str(src), "show", f"{PIN}:guest/provider/events.c"],
@@ -405,7 +408,10 @@ def main() -> None:
         ).stdout
         if "reserved[" in guest_events_base:
             fail("pinned provider already writes event-page reserved words")
-        host_guest = (src / "host/l4h-vmmgr/src/guest.rs").read_text()
+        host_guest = subprocess.run(
+            ["git", "-C", str(src), "show", f"{PIN}:host/l4h-vmmgr/src/guest.rs"],
+            check=True, capture_output=True, text=True,
+        ).stdout
         if "reserved[" in host_guest:
             fail("pinned host guest manager writes event-page reserved words")
         names = subprocess.run(

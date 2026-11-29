@@ -87,6 +87,9 @@ static void test_positive_identity_and_mutation(void)
 	input.root_pa = BOOTSTRAP_PA;
 	input.identity = input.table_image;
 	identity_objects[0].span = input.table_image;
+	input.object_count = 1;
+	assert(xnu_x86_pte_validate_table_placement(&input) == -EINVAL);
+	input.object_count = 2;
 	assert(xnu_x86_pte_validate_table_placement(&input) == 0);
 
 	identity_objects[0].span.pa += 0x1000;

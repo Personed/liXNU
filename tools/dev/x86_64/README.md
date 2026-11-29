@@ -142,12 +142,20 @@ python3 scripts/x86_64/audit-tahoe-ota.py --download \
   > tahoe-intel-ota.json
 ```
 
-With the generated inventory and its matching BootKC file, run the planner
-directly to choose a different reservation or slide.
+To choose a different reservation or slide, save a local copy of the pinned
+Apple OTA ZIP as `tahoe-intel-ota.zip`. The audit verifies the archive before
+the following command extracts the same member used by the inspector.
+[Pinned Apple OTA](https://updates.cdn-apple.com/2026FallFCS/f3454894-99b2-4749-b569-b52fcfc410ea/com_apple_MobileAsset_MacSoftwareUpdate/f8edc36b86d55418b3534012d22e69c96720f6c3.zip)
 
 ```sh
+python3 scripts/x86_64/audit-tahoe-ota.py --archive tahoe-intel-ota.zip \
+  --fileset-inspector /tmp/xnu-fileset-metadata > tahoe-intel-ota.json &&
+  unzip -p tahoe-intel-ota.zip \
+    AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc \
+    > BootKernelExtensions.kc
+
 python3 tools/dev/x86_64/plan-bootkc-stage.py tahoe-intel-ota.json \
-  --bootkc /path/to/BootKernelExtensions.kc \
+  --bootkc BootKernelExtensions.kc \
   --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000
 ```
 

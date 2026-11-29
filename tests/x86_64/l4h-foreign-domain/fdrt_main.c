@@ -396,37 +396,44 @@ static int fdrt_foreign_negative_tests(struct fdrt_state *s)
 			goto out; \
 		} \
 	} while (0)
-#define FDRT_NEG_STATE(cpu) \
-	(fdrt_foreign_owner_word_read(cpu) | fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK))
 #define FDRT_NEG_INVALID_OP(op, desc) \
 	do { \
-		unsigned long before = FDRT_NEG_STATE(cpu); \
+		unsigned long owners_before = fdrt_foreign_owner_word_read(cpu); \
+		unsigned long bits_before = fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK); \
 		ret = (op); \
 		FDRT_NEG_CHECK(!ret, "foreign invalid %s accepted cpu=%d", desc, cpu); \
-		FDRT_NEG_CHECK(FDRT_NEG_STATE(cpu) != before, \
-			       "foreign invalid %s mutated state cpu=%d before=%lx after=%lx", \
-			       desc, cpu, before, FDRT_NEG_STATE(cpu)); \
+		FDRT_NEG_CHECK(fdrt_foreign_owner_word_read(cpu) != owners_before || \
+			       fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK) != bits_before, \
+			       "foreign invalid %s mutated state cpu=%d owners=%lx/%lx bits=%lx/%lx", \
+			       desc, cpu, owners_before, fdrt_foreign_owner_word_read(cpu), \
+			       bits_before, fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK)); \
 	} while (0)
 #define FDRT_NEG_INVALID_COLLECT(mask, owner, desc) \
 	do { \
-		unsigned long before = FDRT_NEG_STATE(cpu); \
+		unsigned long owners_before = fdrt_foreign_owner_word_read(cpu); \
+		unsigned long bits_before = fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK); \
 		out = 1; \
 		ret = l4h_foreign_events_collect_owned(mask, owner, &out); \
 		FDRT_NEG_CHECK(!ret, "foreign invalid %s accepted cpu=%d", desc, cpu); \
 		FDRT_NEG_CHECK(out, "foreign invalid %s left output cpu=%d out=%lx", desc, cpu, out); \
-		FDRT_NEG_CHECK(FDRT_NEG_STATE(cpu) != before, \
-			       "foreign invalid %s consumed or mutated cpu=%d before=%lx after=%lx", \
-			       desc, cpu, before, FDRT_NEG_STATE(cpu)); \
+		FDRT_NEG_CHECK(fdrt_foreign_owner_word_read(cpu) != owners_before || \
+			       fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK) != bits_before, \
+			       "foreign invalid %s consumed or mutated cpu=%d owners=%lx/%lx bits=%lx/%lx", \
+			       desc, cpu, owners_before, fdrt_foreign_owner_word_read(cpu), \
+			       bits_before, fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK)); \
 	} while (0)
 #define FDRT_NEG_LEGACY_INVALID(mask, desc) \
 	do { \
-		unsigned long before = FDRT_NEG_STATE(cpu); \
+		unsigned long owners_before = fdrt_foreign_owner_word_read(cpu); \
+		unsigned long bits_before = fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK); \
 		legacy = l4h_foreign_events_collect(mask); \
 		FDRT_NEG_CHECK(legacy, "foreign invalid legacy %s observed cpu=%d legacy=%lx", \
 			       desc, cpu, legacy); \
-		FDRT_NEG_CHECK(FDRT_NEG_STATE(cpu) != before, \
-			       "foreign invalid legacy %s consumed or mutated cpu=%d before=%lx after=%lx", \
-			       desc, cpu, before, FDRT_NEG_STATE(cpu)); \
+		FDRT_NEG_CHECK(fdrt_foreign_owner_word_read(cpu) != owners_before || \
+			       fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK) != bits_before, \
+			       "foreign invalid legacy %s consumed or mutated cpu=%d owners=%lx/%lx bits=%lx/%lx", \
+			       desc, cpu, owners_before, fdrt_foreign_owner_word_read(cpu), \
+			       bits_before, fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK)); \
 	} while (0)
 
 	/* These bits are unused by the probes.  The test owner values are
@@ -461,6 +468,13 @@ static int fdrt_foreign_negative_tests(struct fdrt_state *s)
 			    "mixed-low claim");
 	FDRT_NEG_INVALID_OP(l4h_foreign_events_claim(FDRT_NEG_BIT0 | (1ull << 40), FDRT_NEG_OWNER),
 			    "mixed-high claim");
+	__atomic_or_fetch(&l4h_vcpus[cpu].ntfn_pending, FDRT_NEG_BIT0, __ATOMIC_RELEASE);
+	FDRT_NEG_LEGACY_INVALID(FDRT_NEG_BIT0 | (1ull << 31), "mixed-low collect");
+	FDRT_NEG_LEGACY_INVALID(FDRT_NEG_BIT0 | (1ull << 40), "mixed-high collect");
+	legacy = l4h_foreign_events_collect(FDRT_NEG_BIT0);
+	FDRT_NEG_CHECK(legacy != FDRT_NEG_BIT0 || fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT0),
+		       "foreign mixed legacy setup collect failed cpu=%d legacy=%lx bits=%lx",
+		       cpu, legacy, fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT0));
 	FDRT_NEG_CHECK(l4h_foreign_events_claim(FDRT_NEG_BIT0, FDRT_NEG_OWNER),
 		       "foreign mixed-release setup claim failed cpu=%d", cpu);
 	FDRT_NEG_INVALID_OP(l4h_foreign_events_release(FDRT_NEG_BIT0 | (1ull << 31), FDRT_NEG_OWNER),
@@ -596,7 +610,6 @@ out:
 #undef FDRT_NEG_LEGACY_INVALID
 #undef FDRT_NEG_INVALID_COLLECT
 #undef FDRT_NEG_INVALID_OP
-#undef FDRT_NEG_STATE
 #undef FDRT_NEG_CHECK
 	return err;
 }

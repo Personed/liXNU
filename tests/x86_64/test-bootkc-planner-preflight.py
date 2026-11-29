@@ -146,6 +146,7 @@ class PlannerPreflightConsistencyTest(unittest.TestCase):
         completed = subprocess.run([str(self.binary), *preflight_values(boot, result, metadata)],
                                    text=True, capture_output=True)
         self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+        self.assertIn("revision1_prepare_result=0", completed.stdout)
         self.assertIn("entry_preflight_result=0", completed.stdout)
 
     def test_independent_planner_negative_cases(self):

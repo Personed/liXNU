@@ -25,11 +25,21 @@ The transaction lifetime is:
 
 If cleanup or release cannot be proven, the owner must retain the allocation, keep the generation closed, mark the transaction failed, and prevent unloading or reuse rather than leaking references or exposing a partial image as valid. When release is possible there is no prior-content rollback obligation because the pages are exclusively owned test memory.
 
-## Input channel and identity
+## Input channel profiles and identity
 
-The first harness must use a bounded test-only misc-device interface with copy-in/copy-out operations. This is deliberately narrower than a memory-mapping interface: file descriptor lifetime, module unload, aliases, and unmap ordering do not have to be invented before the copy bridge is validated. A production-like `/dev/mem` path is not acceptable evidence because it bypasses ownership and lifetime enforcement.
+Two input profiles must remain distinct.
 
-The interface contract has five operation classes:
+### Isolated firmware-direct copy proof
+
+The initial proof may use `request_firmware_direct` inside a disposable VM. In that profile the image is generated and verified outside the guest, supplied as one firmware blob, and copied inside the kernel owner without an open device, mmap, or concurrent userspace writer. A misc-device interface is not required for this isolated proof because userspace has no live access to the transaction after module load.
+
+The firmware-direct proof is narrower than the full staging contract: the owner must hold the firmware reference for the copy lifetime, validate the allocation/reservation before copying, poison the image range, copy the exact firmware bytes, compare readback before release, and fail closed on refusal or copy mismatch. It proves Linux-owned memory copy/readback for one immutable input blob. It does not yet prove a client-controlled placement protocol or concurrent-access lifetime rules.
+
+### Client-driven placement staging
+
+When userspace supplies placement tables or byte chunks while the transaction is live, the first harness must use a bounded test-only misc-device interface with copy-in/copy-out operations. This is deliberately narrower than a memory-mapping interface: file descriptor lifetime, module unload, aliases, and unmap ordering do not have to be invented before the copy bridge is validated. A production-like `/dev/mem` path is not acceptable evidence because it bypasses ownership and lifetime enforcement.
+
+The client-driven interface contract has five operation classes:
 
 - **Open** starts a generation and binds source length, source SHA-256, plan version, reservation base/size, slide, and a bounded placement table supplied by the client.
 - **Write** copies one bounded chunk from userspace into the allocation. Each chunk must belong to a file-backed range in the bound placement table; the owner rejects out-of-range spans, unknown generations, overlapping write commands, and writes after close.
@@ -37,9 +47,9 @@ The interface contract has five operation classes:
 - **Close writes** seals the generation without releasing the allocation. It is the explicit transition that makes later writes fail while preserving the memory needed for readback.
 - **Readback** copies bytes out for userspace inspection after writes close. Readback does not mutate the transaction and is the evidence input for independent comparison.
 
-Variable-length chunks are an implementation detail, but every chunk must have a generation, destination offset or span identifier, and length. A partial copy is not a valid staged image, and an error anywhere invalidates the whole transaction.
+In the client-driven profile, variable-length chunks are an implementation detail, but every chunk must have a generation, destination offset or span identifier, and length. A partial copy is not a valid staged image, and an error anywhere invalidates the whole transaction.
 
-Before copying, the client and owner must agree on source identity: byte length, SHA-256, placement-plan version, reservation base/size, slide, and the exact synthetic collection or BootKC member being staged. The hash is an integrity/identity check for the test input, not a security or authenticity claim. For a real inventoried BootKC, the source must be a regular file whose size and hash match the planner inventory and must not change during staging. For the synthetic fixture, the harness must generate or transport the same single-source bytes parsed by the fixture rather than reconstructing independent constants. Hashing the source before and after staging can detect inconsistent input, but it is not a completeness proof for copied spans by itself; the final readback comparison remains mandatory. A mismatch invalidates the transaction even if every copied byte happened to match.
+Before copying, each profile must bind the owner to source identity: byte length, SHA-256, placement-plan version, reservation base/size, slide, and the exact synthetic collection or BootKC member being staged. The hash is an integrity/identity check for the test input, not a security or authenticity claim. For a real inventoried BootKC, the source must be a regular file whose size and hash match the planner inventory and must not change during staging. For the synthetic fixture, the harness must generate or transport the same single-source bytes parsed by the fixture rather than reconstructing independent constants. Hashing the source before and after staging can detect inconsistent input, but it is not a completeness proof for copied spans by itself; the final readback comparison remains mandatory. A mismatch invalidates the transaction even if every copied byte happened to match.
 
 ## Validation obligations
 

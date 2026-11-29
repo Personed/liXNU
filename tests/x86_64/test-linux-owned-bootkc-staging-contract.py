@@ -29,6 +29,8 @@ def main():
         "validate alignment, physical bounds, DMA32 containment",
         "every chunk must have a generation",
         "misc-device interface with copy-in/copy-out operations",
+        "A misc-device interface is not required for this isolated proof",
+        "does not yet prove a client-controlled placement protocol",
         "writes after close",
         "Close writes** seals the generation without releasing the allocation",
         "byte length, SHA-256, placement-plan version",

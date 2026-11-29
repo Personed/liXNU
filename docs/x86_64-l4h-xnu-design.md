@@ -111,6 +111,8 @@ Pinned XNU evidence for the x86_64 userspace syscall contract is tag `xnu-12377.
 
 For the MVP register contract, `rax` low 32 bits carry the encoded syscall number, arguments follow the wrapper-visible order `rdi,rsi,rdx,r10,r8,r9`, and `rcx/r11` are architecturally clobbered by `syscall`. BSD success/error uses the pinned carry-flag rule above. The mediator must write the syscall's output register values rather than restore input argument registers: `rax` receives the return or error value, and `rdx` receives the pinned second return output for the syscall/return type. In particular, successful single 64-bit-style returns such as read/write-size results clear `rdx` rather than preserving the original third argument.
 
+The [register fixtures](../tests/x86_64/test-fki-x86-darwin-syscall.sh) exercise a private decoder and BSD completion helper. The decoder accepts zero-extended encodings for Mach, BSD, machine-dependent, and diagnostic calls and returns the six raw register slots. The pinned [x86_64 entry](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/x86_64/idt64.s) rejects the reserved Mach IPC class. BSD errors set carry and preserve the saved `rdx`. BSD success clears carry and applies the signed pair, unsigned pair, single 64-bit, or no-value return format. A future caller must establish stop ownership and handle syscall-table lookup, indirect calls, stack arguments, and restart or alternate continuation before using these helpers.
+
 The stop record must carry scope, kind, register generation, fault vector/code, fault address, fault IP, and a timestamp/sequence number. It must never collapse Darwin and Linux namespaces.
 
 Minimum user-task stop kinds:

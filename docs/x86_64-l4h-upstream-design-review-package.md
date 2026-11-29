@@ -2,15 +2,15 @@
 
 ## Status and scope
 
-This is a docs-only upstream-facing package prepared for future design review in `losfair/l4h`. Package status: draft for design review, revision 1, dated 2026-11-29. It is derived from liXNU `main` after the validation-only execution-ownership hardening lane and pinned upstream evidence at `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`.
+This is a docs-only upstream-facing package for design review in `losfair/l4h`. Package status: draft for design review, revision 1, dated 2026-11-29. It is derived from liXNU `main` after the validation-only execution-ownership hardening lane and pinned upstream evidence at `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`.
 
-This package authorizes no external submission, no implementation upstream, no provider/host/kernel change, no stable ABI, no XNU execution, no production use, and no physical Intel/AMD support claim. It is a request-for-design-review draft, not a patch series and not a request to merge implementation. Publication outside liXNU requires separate explicit coordination after the checklist below is complete.
+This package authorizes no implementation upstream, no provider/host/kernel change, no stable ABI, no XNU execution, no production use, and no physical Intel/AMD support claim. It is a request-for-design-review draft, not a patch series and not a request to merge implementation. The design text was externally submitted only after separate explicit owner approval; that submission is recorded below. This document does not authorize public replies, additional submissions, or implementation.
 
 Recommended destination, based on the 2026-11-29 readiness snapshot below: a **new GitHub design issue** in `losfair/l4h`, modeled after existing upstream design issues such as the pluggable-network design issue. GitHub Discussions was observed disabled on that date. A draft pull request containing only a design document is a secondary option only if upstream maintainers prefer document review in PR form. The package should not be posted as an implementation PR.
 
 ## How to use this package
 
-The section titled **Upstream-facing draft (copyable text)** is intended to be copied into the future upstream design issue or maintainer-preferred design document with only formatting adjustments. It is self-contained: upstream reviewers should not need to read liXNU pull-request history to understand the request. Everything from **LiXNU-local submission readiness snapshot** onward is local coordination material and is not part of the upstream submission.
+The section titled **Upstream-facing draft (copyable text)** is the source text that was copied into the upstream design issue with only the formatting adjustments recorded below. It is self-contained: upstream reviewers should not need to read liXNU pull-request history to understand the request. Everything from **LiXNU-local submission readiness snapshot** onward is local coordination material and is not part of the upstream submission.
 
 ## Upstream-facing draft (copyable text)
 
@@ -375,7 +375,22 @@ This dated snapshot is local coordination material, not part of the copyable ups
 
 These facts are time-sensitive. They must be revalidated immediately before any public submission, and the channel decision must be updated if upstream enables Discussions, adds templates/guidance, changes default branch, or moves beyond the pinned commit.
 
+## LiXNU-local submission record (2026-11-29)
+
+The copyable draft was submitted publicly on 2026-11-29 as upstream GitHub design issue [`losfair/l4h#272`](https://github.com/losfair/l4h/issues/272), titled “Design: dynamic foreign-domain VSpace/ASID leases and ownership boundaries”. The channel used was a new GitHub design issue, matching the recommendation above. A read-only check after submission found the issue open with zero comments, upstream Issues enabled, Discussions disabled, `.github` containing only `workflows`, and upstream default `main` still at pinned commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`.
+
+Submission-time editorial transformations were formatting and reference additions only:
+
+- the GitHub issue title carried the draft title, so the duplicate `### Title` and `### Status` labels were removed and the status sentence became the opening paragraph;
+- Markdown headings were promoted one level for issue formatting (`###` to `##`, and operation subheadings from `####` to `###`) after the local wrapper heading was removed;
+- downstream validation-only references were added to the dynamic VSpace/ASID interface proposal, execution ownership contract, execution ownership hardening evidence, and bounded validation PRs #302, #305, and #308;
+- no operation semantics, payload layout, ownership rule, acceptance criterion, evidence limitation, or technical design content was changed.
+
+Monitoring rule: check upstream issue #272 for maintainer comments, state changes, labels, or linked upstream work before any further implementation or public response. Any upstream feedback must first become read-only analysis inside liXNU. Do not reply publicly or implement based on upstream comments without explicit coordination and authorization.
+
 ## LiXNU-local submission checklist (not part of the upstream submission)
+
+This checklist is retained as the pre-submission audit checklist. The submission record above is authoritative for the completed initial submission; future follow-up submissions or public comments require a fresh checklist.
 
 Complete this checklist before any external submission:
 
@@ -393,4 +408,4 @@ Complete this checklist before any external submission:
 
 ## LiXNU-local boundary
 
-This document is coordination material only. It does not itself implement or approve upstream/provider/host changes. It does not authorize external submission. If upstream rejects or substantially modifies the design, liXNU downstream work must continue to fail closed rather than treating the finite borrowed-pool harness as production evidence.
+This document is coordination material only. It does not itself implement or approve upstream/provider/host changes. Before the recorded submission it did not itself authorize external submission; the actual submission was separately approved by the owner. It does not authorize public replies, additional external submissions, or implementation. If upstream rejects or substantially modifies the design, liXNU downstream work must continue to fail closed rather than treating the finite borrowed-pool harness as production evidence.

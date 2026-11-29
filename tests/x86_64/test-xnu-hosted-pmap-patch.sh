@@ -20,10 +20,10 @@ if [ "$#" -eq 0 ]; then
   curl --fail --silent --show-error --location --max-time 60 \
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/i386_init.c" \
     -o "$SOURCE"
-elif [ "$#" -ge 1 ] && [ "$#" -le 6 ]; then
+elif [ "$#" -ge 1 ] && [ "$#" -le 7 ]; then
   cp -- "$1" "$SOURCE"
 else
-  echo "usage: $0 [INIT [PAL [KDP [PMAP [PHYS [LOOSE_ENDS]]]]]]" >&2
+  echo "usage: $0 [INIT [PAL [KDP [PMAP [PHYS [LOOSE_ENDS [COPYIO]]]]]]]" >&2
   exit 2
 fi
 if [ "$#" -ge 2 ]; then
@@ -71,8 +71,12 @@ printf '%s  %s\n' 'a26bc6a8911fb64c4e0cec429fcf75b74a2918c5bc1de20fad627565a4152
 printf '%s  %s\n' 'b20d8f8e277a40962d88b36e08046a3b3ba8fe04c0099fb4d3b79a63cb8e5b26' "$PMAP" | sha256sum -c -
 printf '%s  %s\n' 'de09bc0bacc45811786de43d2f54fc9a9cd5c95c667184ffa82eb65b06abc124' "$PHYS" | sha256sum -c -
 printf '%s  %s\n' '2ea7faa4962d5691b2b31e18bc7ed6e4543fc48a01c17625b12e9ad51a2c76fb' "$LOOSE" | sha256sum -c -
-curl --fail --silent --show-error --location --max-time 60 \
-  "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/x86_64/copyio.c" -o "$COPYIO"
+if [ "$#" -ge 7 ]; then
+  cp -- "$7" "$COPYIO"
+else
+  curl --fail --silent --show-error --location --max-time 60 \
+    "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/x86_64/copyio.c" -o "$COPYIO"
+fi
 printf '%s  %s\n' '0dedccfa7994a6903c59817ba32a565cbcf0c97425b7df6ab8100f3d4bd3c821' "$COPYIO" | sha256sum -c -
 git -C "$STAGE" init -q
 git -C "$STAGE" apply --whitespace=error "$PATCH"
@@ -369,29 +373,61 @@ from pathlib import Path
 src = Path(sys.argv[1]).read_text()
 match = re.search(r'static int\ncopyio_phys\(addr64_t source, addr64_t sink, vm_size_t csize, int which\)\n\{.*?\n\}', src, re.S)
 assert match
+helper = re.search(r'static boolean_t\nlinux_hosted_copypv_valid\(addr64_t src, addr64_t dst, unsigned int size, int which\)\n\{.*?\n\}', src, re.S)
+assert helper
+copypv_match = re.search(r'kern_return_t\ncopypv\(addr64_t src64, addr64_t snk64, unsigned int size, int which\)\n\{.*?\n\}', src, re.S)
+assert copypv_match
+copypv = copypv_match.group(0)
+assert copypv.index("linux_hosted_copypv_valid(src64, snk64, size, which)") < copypv.index("while (size)")
 fixture = r'''
 #include <assert.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <errno.h>
+#include <stdlib.h>
 typedef uint64_t addr64_t;
 typedef uint64_t user_addr_t;
 typedef uint64_t vm_size_t;
+typedef int boolean_t;
+typedef int kern_return_t;
+#define KERN_FAILURE 5
+#define KERN_SUCCESS 0
+#define PAGE_SIZE 4096
+#define DBG_FUNC_START 1
+#define DBG_FUNC_END 2
+#define KERNEL_DEBUG(...) ((void)0)
+#define panic(...) abort()
+#define cppvPsrc 4
 #define cppvPsnk 1
 #define cppvKmap 2
 #define COPYINPHYS 3
 #define COPYOUTPHYS 4
 static int conversions, shims, copies;
+static void bcopy_phys(addr64_t src, addr64_t dst, unsigned int n) { (void)src; (void)dst; (void)n; copies++; }
 static int linux_hosted_phys_contains(uint64_t p, uint64_t n) { return p >= 0x400000 && p < 0x800000 && n <= 0x800000 - p; }
 static void *convert(uint64_t p) { conversions++; return (void *)(uintptr_t)p; }
 #define PHYSMAP_PTOV(x) convert(x)
 #define CALL_COPYOUT_SHIM_PHYS(p, s, n) do { (void)(p); shims++; } while (0);
 static int copyio(int type, user_addr_t u, char *p, vm_size_t n, void *l, int flags) { (void)type; (void)u; (void)p; (void)n; (void)l; (void)flags; copies++; return 42; }
 '''
+fixture += "\n#ifdef XNU_LINUX_HOSTED_PMAP\n" + helper.group(0) + "\n#endif\n"
 fixture += match.group(0)
+fixture += "\n" + copypv
 fixture += r'''
 int main(void) {
 #ifdef XNU_LINUX_HOSTED_PMAP
+  assert(linux_hosted_copypv_valid(0x7ffff8, 0x900000, 8, cppvPsrc));
+  assert(!linux_hosted_copypv_valid(0x7ffff8, 0x900000, 9, cppvPsrc));
+  assert(!linux_hosted_copypv_valid(0x900000, 0x7ffff8, 9, cppvPsnk));
+  assert(!linux_hosted_copypv_valid(0x400000, 0x7ffff8, 9, cppvPsrc | cppvPsnk));
+  assert(linux_hosted_copypv_valid(0, 0, 0, cppvPsrc | cppvPsnk));
+  assert(copypv(0x7ffff8, 0x900000, 9, cppvPsrc) == KERN_FAILURE);
+  assert(copypv(0x900000, 0x7ffff8, 9, cppvPsnk) == KERN_FAILURE);
+  assert(copypv(0x400000, 0x7ffff8, 9, cppvPsrc | cppvPsnk) == KERN_FAILURE);
+  assert(conversions == 0 && shims == 0 && copies == 0);
+  assert(copypv(0x400ff8, 0x500ff8, 9, cppvPsrc | cppvPsnk) == KERN_SUCCESS);
+  assert(copies == 2);
+  copies = 0;
   assert(copyio_phys(0x900000, 0x7ffff8, 8, cppvPsnk) == 42);
   assert(copyio_phys(0x7ffff8, 0x900000, 8, 0) == 42);
   assert(conversions == 1 && shims == 1 && copies == 2);

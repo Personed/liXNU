@@ -399,3 +399,33 @@ diff --git a/osfmk/x86_64/copyio.c b/osfmk/x86_64/copyio.c
  	if (which & cppvPsnk) {
  		paddr  = (char *)sink;
  		vaddr  = (user_addr_t)source;
+@@ -516,6 +522,16 @@
+ }
+ #endif
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++static boolean_t
++linux_hosted_copypv_valid(addr64_t src, addr64_t dst, unsigned int size, int which)
++{
++	return size == 0 ||
++	       ((!(which & cppvPsrc) || linux_hosted_phys_contains(src, size)) &&
++	        (!(which & cppvPsnk) || linux_hosted_phys_contains(dst, size)));
++}
++#endif
++
+ kern_return_t
+ copypv(addr64_t src64, addr64_t snk64, unsigned int size, int which)
+ {
+@@ -531,6 +547,12 @@
+ 	if ((which & (cppvPsrc | cppvPsnk)) == (cppvPsrc | cppvPsnk)) {
+ 		bothphys = 1;                                                   /* both are physical */
+ 	}
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* Reject the complete request before any page of it is copied. */
++	if (!linux_hosted_copypv_valid(src64, snk64, size, which)) {
++		return KERN_FAILURE;
++	}
++#endif
+ 	while (size) {
+ 		if (bothphys) {
+ 			lop = (unsigned int)(PAGE_SIZE - (snk64 & (PAGE_SIZE - 1)));            /* Assume sink smallest */

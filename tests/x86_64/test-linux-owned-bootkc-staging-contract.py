@@ -30,7 +30,7 @@ def main():
         "every chunk must have a generation",
         "misc-device interface with copy-in/copy-out operations",
         "A misc-device interface is not required for this isolated proof",
-        "client-controlled placement protocol",
+        "does not yet prove placement application, owner-generated zero-fill, a client-controlled placement protocol",
         "zero bytes in the firmware image are copied input data",
         "writes after close",
         "Close writes** seals the generation without releasing the allocation",

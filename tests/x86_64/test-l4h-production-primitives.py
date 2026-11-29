@@ -118,11 +118,10 @@ def main() -> None:
     runtime = (ROOT / "tests/x86_64/l4h-foreign-domain/fdrt_main.c").read_text()
     init_tail = runtime.split("err = fdrt_run_loop", 1)[1]
     ordered = [
-        ("l4h_tcb_suspend(s->u.tcb)", "suspend before rollback"),
-        ("l4h_user_deschedule(&s->u)", "deschedule before rollback"),
-        ("fdrt_frame_put(&shared)", "frame rollback after deschedule"),
-        ("fdrt_frame_put(&zero)", "zero-frame rollback after deschedule"),
-        ("fdrt_frame_put(&prog)", "program-frame rollback after deschedule"),
+        ("fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token)", "lease destroy before rollback"),
+        ("fdrt_frame_put(&shared)", "frame rollback after lease destroy"),
+        ("fdrt_frame_put(&zero)", "zero-frame rollback after lease destroy"),
+        ("fdrt_frame_put(&prog)", "program-frame rollback after lease destroy"),
         ("fdrt_cleanup(s)", "object cleanup after frame rollback"),
     ]
     pos = -1
@@ -131,13 +130,33 @@ def main() -> None:
         if new_pos < 0:
             fail(f"runtime probe rollback order missing {label}")
         pos = new_pos
+
+    destroy = runtime.split("static int fdrt_lease_destroy", 1)[1].split("\n}\n", 1)[0]
+    destroy_ordered = [
+        ("l4h_tcb_suspend(u->tcb)", "suspend before frame rollback"),
+        ("l4h_user_deschedule(u)", "deschedule before frame rollback"),
+        ("l4h_page_unmap(f->obj.cptr)", "frame unmap after deschedule"),
+        ("l4h_vspace_flush(s->lease.root)", "root flush after frame unmap"),
+        ("fdrt_lease_cleanup_objects(s)", "object cleanup after root flush"),
+        ("l4h_vspace_put(s->lease.root)", "borrowed-root return after object cleanup"),
+    ]
+    pos = -1
+    for needle, label in destroy_ordered:
+        new_pos = destroy.find(needle, pos + 1)
+        if new_pos < 0:
+            fail(f"runtime probe destroy order missing {label}")
+        pos = new_pos
     cleanup = runtime.split("static void fdrt_cleanup", 1)[1].split("static int fdrt_signal_thread", 1)[0]
-    obj_free_pos = cleanup.find("l4h_obj_free")
-    vspace_put_pos = cleanup.find("l4h_vspace_put")
-    if obj_free_pos < 0 or vspace_put_pos < 0:
-        fail("runtime probe cleanup lacks object free or borrowed-VSpace return")
-    if obj_free_pos > vspace_put_pos:
-        fail("runtime probe returns the borrowed VSpace before object cleanup")
+    cleanup_ordered = [
+        "fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token)",
+        "fdrt_lease_cleanup_objects(s)",
+        "l4h_vspace_put(s->vspace)",
+    ]
+    pos = -1
+    for needle in cleanup_ordered:
+        pos = cleanup.find(needle, pos + 1)
+        if pos < 0:
+            fail("runtime probe cleanup lacks ordered lease/object/borrowed-VSpace teardown")
 
     for phrase in [
         "independent dynamic VSpace ownership",

@@ -11,5 +11,6 @@ trap 'rm -rf "$TMP"' EXIT
   "$REPO/xnu-ko/macho_parse_x86_64.c" \
   "$REPO/xnu-ko/x86_64_boot_args.c" "$REPO/xnu-ko/x86_64_boot_layout.c" \
   "$REPO/xnu-ko/x86_64_boot_kc.c" "$REPO/xnu-ko/x86_64_boot_ptd.c" \
-  "$REPO/xnu-ko/x86_64_page_table_audit.c" -o "$TMP/test-x86-boot-kc"
+  "$REPO/xnu-ko/x86_64_page_table_audit.c" "$REPO/xnu-ko/x86_64_pte_placement.c" \
+  -o "$TMP/test-x86-boot-kc"
 "$TMP/test-x86-boot-kc"

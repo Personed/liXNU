@@ -35,6 +35,7 @@ jobs:
         run: |
           bash tests/x86_64/test-x86-boot-ptd.sh
           bash tests/x86_64/test-x86-page-table-audit.sh
+          bash tests/x86_64/test-x86-pte-placement.sh
           bash tests/x86_64/test-x86-boot-preflight.sh
           bash tests/x86_64/test-x86-boot-kc.sh
       - name: Run source-pinned x86 CPU eligibility fixtures

@@ -23,6 +23,15 @@ struct xnu_x86_page_table_snapshot {
  * profile uses plain physical addresses, NX, and zero absent entries.
  * The walk returns -E2BIG after 8192 table visits. Each path to a shared
  * page counts as a visit, including the low and high bootstrap aliases.
+ * Reusing a table page already present on the same top-down path is a
+ * structural cycle and returns -ELOOP; sharing a table across independent
+ * paths remains valid. Partial overlap between physical leaf extents returns
+ * -EADDRINUSE. Repeating the exact same leaf address and size is accepted as
+ * a structural alias only; expected-mapping checks must validate each alias.
+ * Malformed or nonzero-absent entries return -ENOEXEC, addresses outside the
+ * configured physical width return -EOVERFLOW, unaligned large leaves return
+ * -EINVAL, and tables or leaves outside the snapshot/owned extent return
+ * -ERANGE. Unsupported leaf levels return -EOPNOTSUPP.
  *
  * This checks physical coverage. The caller still owns pinning, mapping
  * permissions and virtual layout, and must keep the verified tables stable

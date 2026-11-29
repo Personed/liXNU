@@ -1,0 +1,93 @@
+# Early reservation to FKI allocation contract
+
+This document defines the validation-only contract for using the experimental bounded boot reservation from `patches/linux/x86_64/0001-bounded-boot-reservation.patch` as an FKI contiguous-memory fallback. It connects the upstream-Linux reservation probe merged in #288 with the Linux-owned BootKC staging evidence merged through #289. It does not implement the integration.
+
+The reservation provider is experimental, x86_64-only, and currently tied to an audited upstream Linux 6.12 source tree. It is not a Debian kernel patch, a stable upstream interface, a production allocator, or evidence that XNU can execute.
+
+## Roles and ownership
+
+The boot-time provider owns the memblock reservation for the lifetime of the boot. The pages never become free Linux buddy memory and cannot be returned to Linux before reboot.
+
+`lixnu_boot_reserve_acquire()` grants a temporary exclusive lease, not page ownership. The lease holder may use the full physical extent only while that exact lease is active. The holder must keep the original start, size, and generation private and must release the same triple exactly once. Generation mismatch, altered extent fields, duplicate release, and stale release are errors and must not affect the active lease.
+
+For the FKI integration, the owner of one staging transaction is the kernel component that acquired the lease. Userspace planners and shell harnesses are clients, not owners. The owner alone may create kernel mappings, write staged bytes, scrub, and release the lease. Userspace must not access the extent through `/dev/mem` or persistent aliases.
+
+At most one lease is active at a time. A held lease makes later acquisition fail with `-EBUSY`; this is expected exclusion, not a transient allocation retry condition. A leaked lease makes the reservation unavailable until reboot. Module unload is forbidden while a lease is held or while release failure leaves ownership ambiguous.
+
+## Fallback eligibility
+
+The early-reservation path is a fallback only when all of these conditions hold:
+
+1. the host is x86_64 and runs a kernel built from the audited patched source profile;
+2. the kernel command line contains one valid opt-in `lixnu_reserve=SIZE:ALIGN:LIMIT` argument;
+3. the provider acquired a memblock reservation before the buddy allocator started and exported the lease API;
+4. Kbuild evidence for that exact kernel shows that the runtime page-search wrapper needed by the normal FKI path is unavailable, or another explicitly documented compile-time allocator condition selects this fallback;
+5. the selected artifact profile requires a physically contiguous extent compatible with the reservation.
+
+A runtime allocation failure, fragmentation, or an unsuccessful `alloc_contig_pages` attempt is not fallback eligibility when the wrapper is exported. The fallback must not silently replace the normal path on kernels where the runtime allocator is available. Selection is a compile-time/host-profile decision with explicit evidence, not opportunistic probing after a runtime failure.
+
+The initial integration profile should require the lease extent to match the tested BootKC staging profile exactly: 128 MiB, nonzero base, at least the required 2 MiB reservation alignment, below the effective `NKPT` aperture, and inside the validated physical bound. Undersized, oversized, misaligned, zero-based, out-of-aperture, or overflowing leases fail closed. A future profile may accept a different size only after its layout validator and tests define that profile.
+
+## Validation before use
+
+After acquiring a lease and before any write, the owner must independently validate:
+
+- start and size match the active lease exactly;
+- the base is nonzero and satisfies both the command-line alignment and the BootKC reservation alignment requirement;
+- the full extent is below the effective aperture and does not overflow the configured physical limit;
+- the pinned boot-layout validator accepts the actual base and size for the selected artifact metadata;
+- every page belongs to the originally reserved extent as evidenced by the lease, while understanding that `PageReserved` checks are test evidence, not a proof against all kernel misuse;
+- the generation is nonzero and remains unchanged until release.
+
+The memory must not be assumed zero. Early reservations can contain firmware, loader, or prior test data. Every planned zero-fill range must be written explicitly, and whole-image input zero bytes must remain classified as copied input data rather than owner-generated zero-fill evidence.
+
+## Staging compatibility
+
+The lease-backed extent may be used for the same two validation profiles defined for Linux-owned staging, without weakening their contracts.
+
+Whole-image firmware-direct staging keeps its narrower meaning: one immutable firmware image is copied, read back, corrupted-input negatives fail, and zero bytes are input bytes. The allocation mechanism changes, not the semantics of the image proof.
+
+Firmware+manifest placement-aware staging keeps the allocation-independent manifest format. The owner derives the actual image base exactly once from the leased base plus the manifest image offset, rebases relative destinations exactly once, validates digest, layout, bounds, overlaps, coverage, and positions before writes, applies explicit copy and zero-fill operations, validates readback and nonzero end markers, scrubs the staged extent, and releases the lease. Malformed manifests and digest mismatches must fail before writes and still release the lease when release is possible.
+
+The host-side parser must tie successful staging markers to the exact leased physical address and generation reported for that transaction. Reused physical addresses across generations are acceptable only when the earlier generation was released cleanly and the later generation differs. Rejected attempts may appear as noise only when every allocation/write/lease operation is accounted for and the final successful transaction is the canonical suffix.
+
+## Cleanup, scrub, and unload ordering
+
+Before release, the owner must remove its mappings in module-owned order and scrub every byte it may have written. The conservative initial harness scrubs the complete leased extent before release; narrower scrubbing is acceptable only if complete write coverage is tracked and validated.
+
+Release ordering is mandatory:
+
+1. stop all mutation and close input;
+2. complete readback evidence capture;
+3. remove mappings and aliases owned by the transaction;
+4. scrub the required extent;
+5. verify no module worker or firmware reference still uses the memory;
+6. release the exact active lease once;
+7. only then allow module unload.
+
+If any step fails, the owner must fail closed: keep the lease closed, reject further staging, prevent unload when necessary, and do not expose a partial image as valid. A successful acquire/write/validate/scrub/release cycle after each negative case is required cleanup evidence.
+
+## Quiescence limitation
+
+The provider cannot prove that a consumer removed every mapping, stopped every CPU access, invalidated TLB state, or quiesced a foreign kernel. Generation checking prevents stale release of the provider lease; it does not prove memory-use quiescence. For the current staging harness this is acceptable only because no XNU execution occurs and the test module controls every mapping it creates.
+
+After any future foreign-kernel execution, release requires separate proof of execution shutdown, callback completion, mapping removal, and translation invalidation. Without that proof the memory must remain leased or otherwise quarantined until reboot. This contract does not solve that problem.
+
+## Required VM evidence
+
+An implementation PR must add disposable-VM evidence on a patched upstream kernel for at least:
+
+- valid Intel and AMD virtual CPU profiles acquiring the lease and validating bounds/alignment;
+- absent, duplicate, malformed, undersized, misaligned, and unavailable reservations failing closed;
+- exclusive acquisition, concurrent `-EBUSY`, stale/altered release refusal, reacquisition with a new generation, and release-after-retry behavior;
+- whole-image staging into the lease with correct readback, corruption/omission detection, scrub, release, and unload;
+- firmware+manifest staging into the lease with valid positive staging and malformed/overlap/digest negatives releasing cleanly before later successful retries;
+- coupling of host parser evidence to the same physical address and generation for the final successful transaction;
+- refusal while the lease is held and correct module-unload ordering;
+- no reuse after a leaked or ambiguous release.
+
+The normal `alloc_contig_pages` FKI tests must remain green so the fallback does not regress the primary runtime-allocation path.
+
+## Explicit non-goals
+
+This contract does not port the patch to a Debian distribution source tree, define a stable kernel ABI, execute XNU, apply chained fixups, create or install real boot page tables, validate permissions in real PTEs, establish safe release after foreign execution, validate memory encryption or physical Intel/AMD hosts, or authorize production use. Synthetic PTE validation remains a separate later lane after this contract and its implementation evidence are reviewed.

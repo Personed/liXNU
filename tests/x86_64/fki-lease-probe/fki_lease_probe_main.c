@@ -38,6 +38,30 @@ out:
 	return err;
 }
 
+
+static int negative_cleanup_result(int alloc_err)
+{
+	struct lixnu_boot_lease lease;
+	int err;
+
+	err = lixnu_boot_reserve_acquire(&lease);
+	if (alloc_err == -ENODEV) {
+		if (err != -ENODEV)
+			goto invalid;
+	} else {
+		if (err)
+			return -EINVAL;
+		if (lixnu_boot_reserve_release(&lease))
+			return -EINVAL;
+	}
+	pr_info("LIXNU_FKI_LEASE_PROBE negative_cleanup result=pass\n");
+	return alloc_err;
+invalid:
+	if (!err)
+		lixnu_boot_reserve_release(&lease);
+	return -EINVAL;
+}
+
 static int exercise_lease(void)
 {
 	struct lixnu_boot_lease lease;
@@ -61,7 +85,7 @@ static int exercise_lease(void)
 
 	err = fki_contig_alloc(SZ_128M, &region);
 	if (err)
-		return err;
+		return negative_cleanup_result(err);
 	if (!region.va || region.pa == 0 || region.size != SZ_128M ||
 	    !IS_ALIGNED(region.pa, SZ_2M) || memchr_inv(region.va, 0, SZ_128M)) {
 		err = -EINVAL;

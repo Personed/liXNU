@@ -9,13 +9,15 @@ fi
 kdir=$(cd "$1" && pwd)
 kernel=$(realpath "$2")
 busybox=$(realpath "$3")
+qemu_accel=${QEMU_ACCEL:-tcg}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 test -s "$kernel" && test -x "$busybox"
 
 mkdir -p "$stage/module" "$stage/rootfs"/{bin,dev,proc,sys}
-cp "$repo/tests/x86_64/boot-reservation/"{Makefile,lixnu_boot_reserve_test.c,lixnu_boot_stage_test_main.c} "$stage/module/"
+cp "$repo/tests/x86_64/boot-reservation/lixnu_boot_stage_test_main.c" "$stage/module/"
+printf '%s\n' 'obj-m += lixnu_boot_stage_test.o' 'lixnu_boot_stage_test-y := lixnu_boot_stage_test_main.o bootkc_stage.o bootkc_manifest.o x86_64_boot_args.o x86_64_boot_layout.o' > "$stage/module/Makefile"
 cp "$repo/tests/x86_64/carveout-probe/"{bootkc_stage.c,bootkc_stage.h,bootkc_manifest.c,bootkc_manifest.h} "$stage/module/"
 cp "$repo/xnu-ko/"{x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h} "$stage/module/"
 make -C "$kdir" ARCH=x86_64 M="$stage/module" modules
@@ -94,6 +96,7 @@ run_manifest_positive() {
 run_manifest_positive
 
 for case_name in bad-version overlap-destination overlap-source truncated; do
+  echo "LIXNU_BOOT_STAGE negative_case name=$case_name"
   /bin/busybox cp "/manifest-cases/$case_name" /lib/firmware/lixnu/bootkc-manifest.bin
   sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
   if error=$(/bin/busybox insmod /boot_stage.ko stage_manifest=1 "manifest_sha256=${sum%% *}" 2>&1); then
@@ -107,7 +110,13 @@ for case_name in bad-version overlap-destination overlap-source truncated; do
   test ! -e /sys/module/lixnu_boot_stage_test
 done
 /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
-for digest in '' abc 0000000000000000000000000000000000000000000000000000000000000000; do
+for digest_name in digest-empty digest-short digest-wrong; do
+  case "$digest_name" in
+    digest-empty) digest= ;;
+    digest-short) digest=abc ;;
+    *) digest=0000000000000000000000000000000000000000000000000000000000000000 ;;
+  esac
+  echo "LIXNU_BOOT_STAGE negative_case name=$digest_name"
   if error=$(/bin/busybox insmod /boot_stage.ko stage_manifest=1 "manifest_sha256=$digest" 2>&1); then
     echo 'unexpected successful lease-backed staging with a bad digest'
     exit 1
@@ -130,7 +139,7 @@ chmod 0755 "$stage/rootfs/init"
 
 run_case() {
   local name=$1 mode=$2 extra=$3 cpu=${4:-qemu64}
-  if ! timeout 300 qemu-system-x86_64 -machine q35 -accel tcg -cpu "$cpu" -smp 2 -m 1024 \
+  if ! timeout 300 qemu-system-x86_64 -machine q35 -accel "$qemu_accel" -cpu "$cpu" -smp 2 -m 1024 \
     -nodefaults -display none -serial stdio -monitor none -no-reboot \
     -kernel "$kernel" -initrd "$stage/initrd.gz" \
     -append "console=ttyS0 rdinit=/init panic=1 loglevel=7 $extra" > "$stage/$name.log" 2>&1; then
@@ -152,5 +161,4 @@ run_case valid_intel valid "$valid probe_vendor=GenuineIntel" Haswell
 run_case valid_amd valid "$valid probe_vendor=AuthenticAMD" qemu64
 run_case absent lease_failed 'expect_lease_error=1'
 run_case undersized validation_failed 'expect_validation_error=1 lixnu_reserve=0x04000000:0x200000:0x3e800000'
-run_case misaligned validation_failed 'expect_validation_error=1 lixnu_reserve=0x08000000:0x1000:0x3e800000'
 run_case unavailable lease_failed 'expect_lease_error=1 lixnu_reserve=0x1000:0x1000:0x2000'

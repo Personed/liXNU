@@ -8,6 +8,7 @@ from pathlib import Path
 
 FIELD_RE = re.compile(r"LIXNU_BOOT_STAGE (lease_acquired|layout_validated|zero_init|staged|stage_failed|scrubbed|lease_released|validation_failed|lease_failed|small_control|alignment_negative|scrub_failed|lease_quarantined)\b(.*)")
 NEGATIVE_RE = re.compile(r"LIXNU_BOOT_STAGE negative_case name=([a-z0-9-]+)")
+PTE_REUSE_RE = re.compile(r"LIXNU_BOOT_STAGE pte_reuse_case name=after-quarantine")
 PTE_RE = re.compile(r"LIXNU_BOOT_PTE (placement_validated|placement_negative|stale_generation|cleanup_fault|audit_pass|mappings_pass|byte_identity|mapping_negative|audit_negative|mutation_checked)\b(.*)")
 EXPECTED_PLACEMENT_NEGATIVES = [
     "boot-args", "memory-map", "copy", "bootkc-image", "bootstrap", "outside-region",
@@ -52,6 +53,7 @@ def main():
     negative_markers = []
     unload_markers = []
     pte_events = []
+    pte_reuse_marker = None
     alignment_negative = False
     for index, line in enumerate(args.log.read_text(errors="replace").splitlines()):
         match = FIELD_RE.search(line)
@@ -68,6 +70,8 @@ def main():
         marker = NEGATIVE_RE.search(line)
         if marker:
             negative_markers.append((index, marker.group(1)))
+        if PTE_REUSE_RE.search(line):
+            pte_reuse_marker = index
         pte = PTE_RE.search(line)
         if pte:
             pte_events.append((index, pte.group(1), fields(pte.group(2))))
@@ -103,7 +107,7 @@ def main():
 
     transactions = []
     current = None
-    busy_lease_failures = 0
+    busy_lease_failure_indices = []
     for index, kind, data in events:
         if kind == "lease_acquired":
             if current is not None:
@@ -112,7 +116,7 @@ def main():
         elif kind == "lease_failed":
             if data.get("error") != "-16":
                 fail("unexpected lease failure inside the valid VM profile")
-            busy_lease_failures += 1
+            busy_lease_failure_indices.append(index)
         elif current is None:
             fail(f"{kind} without an active lease")
         elif kind == "lease_released":
@@ -195,7 +199,7 @@ def main():
         else:
             fail(f"unexpected transaction sequence {kinds}")
     negative = sum(negative_counts.values())
-    if positive_whole != 1 or positive_manifest != 2 or positive_pte != 1 or pte_cleanup_failures not in (1, 2) or pte_quarantines != 1 or busy_lease_failures != 1 or negative < len(EXPECTED_NEGATIVES):
+    if positive_whole != 1 or positive_manifest != 2 or positive_pte != 1 or pte_cleanup_failures not in (1, 2) or pte_quarantines != 1 or negative < len(EXPECTED_NEGATIVES):
         fail(f"unexpected counts whole={positive_whole} manifest={positive_manifest} pte={positive_pte} pte_cleanup={pte_cleanup_failures} quarantined={pte_quarantines} negative={negative}")
     for name, count in negative_counts.items():
         if count not in (1, 2):
@@ -206,6 +210,8 @@ def main():
         fail("transactions do not use the same reserved extent")
     if len(unload_markers) != 5:
         fail("missing unload ordering markers for five successful module loads")
+    if pte_reuse_marker is None or not any(index > pte_reuse_marker for index in busy_lease_failure_indices):
+        fail("missing explicit post-quarantine lease reuse refusal")
     pte_ranges = []
     if pte_transaction is None or not pte_cleanup_transactions:
         fail("missing synthetic-PTE positive or cleanup transaction")

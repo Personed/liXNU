@@ -150,6 +150,16 @@ case "$error" in
   *) echo "$error"; exit 1 ;;
 esac
 test ! -e /sys/module/lixnu_boot_stage_test
+echo 'LIXNU_BOOT_STAGE pte_reuse_case name=after-quarantine'
+if error=$(/bin/busybox insmod /boot_stage.ko stage_pte=1 "whole_sha256=$expected_whole" 2>&1); then
+  echo 'unexpected successful synthetic PTE reuse of a quarantined lease'
+  exit 1
+fi
+case "$error" in
+  *'Device or resource busy'*) ;;
+  *) echo "$error"; exit 1 ;;
+esac
+test ! -e /sys/module/lixnu_boot_stage_test
 
 echo LIXNU_BOOT_STAGE_VM_PASS
 /bin/busybox poweroff -f

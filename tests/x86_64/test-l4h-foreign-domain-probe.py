@@ -278,6 +278,8 @@ def main() -> None:
         fail("single-domain probe does not use the attributed foreign notification cap")
     for phrase in [
         "FDRT_SD_FOREIGN_BADGE (1ull << 34)", "sd foreign probe observed",
+        "foreign bit preserved across generic poll", "foreign_poll_tested",
+        "foreign poll not generic-capable", "irqs_enabled", "in_irq",
         "sd linux IPI deferred", "controlled_window", "atomic_set(&s->signal_arm, 0)",
         "l4h_poll_events();\n\t\t\tatomic_set(&s->signal_arm, 1)",
     ]:
@@ -328,6 +330,32 @@ def main() -> None:
 
     harness = (ROOT / "tests/x86_64/run-l4h-real-probe.sh").read_text()
     need(harness, "L4H_DOM0_VCPUS=3", "real harness does not provision a control vCPU plus two foreign dom0 vCPUs")
+    for phrase in [
+        "l4h-upstream-patches", "git -C \"$src\" reset --hard -q \"$pin\"",
+        "git -C \"$src\" apply --check", "foreign bit preserved across generic poll",
+    ]:
+        need(harness, phrase, f"real harness missing overlay validation {phrase}")
+    patch = (ROOT / "tests/x86_64/l4h-upstream-patches/0001-preserve-foreign-notification-bits.patch").read_text()
+    for phrase in [
+        "guest/provider/events.c", "unsigned long word, foreign",
+        "L4H_BADGE_TIMER | L4H_BADGE_IPI | L4H_BADGE_EVENT",
+        "__atomic_or_fetch(&v->ntfn_pending, foreign",
+    ]:
+        need(patch, phrase, f"foreign-preservation overlay missing {phrase}")
+    with tempfile.TemporaryDirectory() as td:
+        base = subprocess.run(
+            ["git", "-C", str(src), "show", f"{PIN}:guest/provider/events.c"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        target = pathlib.Path(td) / "guest/provider/events.c"
+        target.parent.mkdir(parents=True)
+        target.write_text(base)
+        applied = subprocess.run(
+            ["git", "apply", "--check", str(ROOT / "tests/x86_64/l4h-upstream-patches/0001-preserve-foreign-notification-bits.patch")],
+            cwd=td, capture_output=True, text=True,
+        )
+        if applied.returncode:
+            fail(f"foreign-preservation overlay does not apply to pinned base: {applied.stderr.strip()}")
     need(harness, "grep -aq \"FDRT: FAIL\"", "real harness does not reject probe failure markers")
     need(harness, "WARNING:|use-after-free|refcount_t:", "real harness does not reject kernel warning evidence")
     need(harness, "rm -f build/qemu.log", "real harness does not remove stale QEMU evidence")

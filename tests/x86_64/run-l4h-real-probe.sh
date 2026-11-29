@@ -19,13 +19,29 @@ if [ ! -d "$src/.git" ]; then
 fi
 if [ "$(git -C "$src" rev-parse HEAD)" != "$pin" ]; then
   git -C "$src" fetch -q origin "$pin"
-  git -C "$src" checkout -q "$pin"
 fi
-git -C "$src" submodule update --init --recursive
+# The upstream overlay is deterministic: always reset the pinned tree before
+# applying versioned downstream patches, and fail before patching if unrelated
+# local content would make the base ambiguous.
+git -C "$src" reset --hard -q "$pin"
 if [ -n "$(git -C "$src" status --porcelain)" ]; then
   echo "L4H source tree is not clean at the pinned commit" >&2
   exit 1
 fi
+patch_dir="$repo/tests/x86_64/l4h-upstream-patches"
+if [ -d "$patch_dir" ]; then
+  mapfile -t l4h_patches < <(find "$patch_dir" -maxdepth 1 -type f -name '*.patch' | sort)
+  for patch in "${l4h_patches[@]}"; do
+    git -C "$src" apply --check "$patch" || {
+      echo "L4H overlay patch does not apply: $patch" >&2
+      exit 1
+    }
+  done
+  for patch in "${l4h_patches[@]}"; do
+    git -C "$src" apply "$patch"
+  done
+fi
+git -C "$src" submodule update --init --recursive
 mkdir -p "$home"
 
 docker build -q -t "$image" - >/dev/null <<'DOCKERFILE'
@@ -85,6 +101,7 @@ docker run "${docker_args[@]}" \
     grep -aq "l4h_fdprobe: PASS capability-probe" build/qemu.log
     grep -aq "FDRT: fpu PASS" build/qemu.log
     grep -aq "FDRT: fsgs PASS" build/qemu.log
+    grep -aq "FDRT: foreign bit preserved across generic poll" build/qemu.log
     grep -aq "FDRT: cross-vcpu preempt PASS" build/qemu.log
     grep -aq "FDRT: timer PASS" build/qemu.log
     grep -aq "FDRT: syscall/fault/resume PASS" build/qemu.log

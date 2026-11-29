@@ -45,9 +45,10 @@ fdrt_user_spin:
 2:
 fdrt_user_spin_end:
 	movq	$0x500000, %rbx		/* read-only zero page: write-protection fault */
-	xorl	%ecx, %ecx
+	movq	$1, %rcx
 	movq	%rcx, (%rbx)		/* supervisor restores write permission */
-	movq	(%rbx), %rcx		/* zero only if the faulting write really reran */
+	movq	(%rbx), %rcx		/* one only if the faulting write really reran */
+	decq	%rcx			/* zero only if both faulting write and load reran */
 	movq	%r15, %rdi		/* exit(saved getpid return value) */
 	addq	%rcx, %rdi		/* zero only if the faulting load really reran */
 	movq	$60, %rax

@@ -94,6 +94,12 @@ def compile_check() -> None:
         (inc / "linux/preempt.h").write_text(
             "#pragma once\nstatic inline void preempt_disable(void) {}\nstatic inline void preempt_enable(void) {}\n"
         )
+        (inc / "linux/spinlock.h").write_text(
+            "#pragma once\ntypedef struct { unsigned long lock; } spinlock_t;\n"
+            "static inline void spin_lock_init(spinlock_t *l) { l->lock = 0; }\n"
+            "static inline void spin_lock_irqsave(spinlock_t *l, unsigned long f) { (void)f; l->lock = 1; }\n"
+            "static inline void spin_unlock_irqrestore(spinlock_t *l, unsigned long f) { (void)f; l->lock = 0; }\n"
+        )
         (inc / "linux/sched.h").write_text("#pragma once\n#define TASK_INTERRUPTIBLE 1\n#define TASK_RUNNING 0\nstatic inline void set_current_state(int s) { (void)s; }\nstatic inline void __set_current_state(int s) { (void)s; }\nvoid schedule(void);\n")
         (inc / "linux/slab.h").write_text(
             "#pragma once\n#include <stddef.h>\nvoid *kzalloc(size_t, unsigned int);\nvoid *kcalloc(size_t, size_t, unsigned int);\nvoid kfree(const void *);\n"
@@ -269,7 +275,7 @@ def main() -> None:
     need(runtime, "fdrt_timer_event", "runtime probe lacks coalesced timer consumption")
     need(runtime, "timer_was_armed", "runtime probe does not capture timer arming before IPI handling")
     need(runtime, "fdrt_user_spin - fdrt_user_prog", "runtime probe lacks preempted spin-IP evidence")
-    need(runtime, "l4h_user_run(&s->u, gp, 1)", "runtime probe does not read registers on interrupt")
+    need(runtime, "l4h_user_run(s->lease.uctx, gp, 1)", "runtime probe does not read registers on interrupt")
     need(runtime, "fdrt_clear_badges", "runtime probe does not clear timer and IPI badges separately")
     need(runtime, "iter < 1024", "runtime probe lacks sufficient causal retry budget")
     need(runtime, "WRITE_ONCE(s->shared_words[0], 1UL)", "runtime probe lacks timer release marker")
@@ -286,7 +292,11 @@ def main() -> None:
         "fdrt_lease_run(s, gp)", "fdrt_lease_note_stop(s, gp)", "l4h_user_sync_regs(&s->u, gp)",
         "(s->u.fault_code & 0x13) != 0x3", "FDRT_LEASE_MAX_FRAMES", "fdrt_lease_frame_add",
         "fdrt_lease_frame_remove", "fdrt_lease_cleanup_objects", "l4h_vspace_put(s->lease.root)",
-        "tmp->u.sc_vcpu = -1", "if (quota_class != FDRT_LEASE_QUOTA_SINGLE)",
+        "tmp->u.sc_vcpu = -1", "if (quota_class != FDRT_LEASE_QUOTA_SINGLE)", "fdrt_disarm_signaler(s)", "FDRT: lease write-flush PASS", "shared_flush_seen",
+        "fdrt_lease_map_frame(struct fdrt_state *s, const struct fdrt_lease_handle *h",
+        "fdrt_lease_protect_frame(struct fdrt_state *s, const struct fdrt_lease_handle *h",
+        "fdrt_lease_unmap_frame(struct fdrt_state *s, const struct fdrt_lease_handle *h",
+        "struct l4h_uctx *uctx", "s->lease.uctx = u", "!u->tcb || !u->reply || !u->fault_ep",
     ]:
         need(runtime, phrase, f"lease lifecycle integration missing {phrase}")
     sd_signal = runtime.split("static int fdrt_signal_thread", 1)[1].split("static const int fdrt_pt_level_obj", 1)[0]
@@ -319,7 +329,7 @@ def main() -> None:
         "fdrt_md_rollback_validation", "fdrt_md_concurrency_validation", "FDRT_MD_INJECT_AFTER_VSPACE",
         "FDRT_MD_INJECT_AFTER_MAPPINGS", "FDRT_MD_INJECT_AFTER_OBJECTS", "FDRT_MD_INJECT_AFTER_CONFIGURE",
         "multi-domain rollback PASS", "md rollback injection", "multi-domain concurrency PASS", "multi-domain PASS",
-        "fdrt_md_cleanup_thread", "l4h_tcb_suspend(s->u.tcb)", "l4h_user_deschedule(&s->u)",
+        "fdrt_md_cleanup_thread", "l4h_tcb_suspend(u->tcb)", "l4h_user_deschedule(u)",
         "fdrt_frame_put(&d->shared)", "fdrt_frame_put(&d->prog)", "fdrt_cleanup(s)",
         "kthread_bind(d->runner, d->cpu)", "kthread_bind(d->signaler, origin_cpu)",
         "fdrt_md_concurrency_evidence", "overlapping < 4", "a->preempts != 1 || b->preempts != 1",
@@ -471,6 +481,8 @@ def main() -> None:
     need(user_asm, "fdrt_user_spin_end:", "user probe does not delimit the spin loop")
     need(user_asm, "fdrt_user_spin_only_loop:", "user probe lacks multi-domain spin loop")
     need(user_asm, "fdrt_user_spin_only_end:", "user probe does not delimit the multi-domain spin loop")
+    need(user_asm, "movq\t$1, %rcx", "user fault write lacks nonzero sentinel")
+    need(user_asm, "decq\t%rcx", "user fault proof does not distinguish a skipped write")
     need(user_asm, "movq	80(%r13), %rdi", "user probe lacks per-domain exit magic")
     for phrase in [
         "rdfsbase %r8", "rdgsbase %r9", "wrfsbase %r8", "wrgsbase %r9",

@@ -110,6 +110,7 @@ docker run "${docker_args[@]}" \
     grep -aq "FDRT: foreign bit preserved across generic poll" build/qemu.log
     grep -aq "FDRT: cross-vcpu preempt PASS" build/qemu.log
     grep -aq "FDRT: timer PASS" build/qemu.log
+    grep -aq "FDRT: lease write-flush PASS" build/qemu.log
     grep -aq "FDRT: lease token/state negatives PASS" build/qemu.log
     grep -aq "FDRT: lease memory ops PASS" build/qemu.log
     grep -aq "FDRT: lease inspect PASS" build/qemu.log

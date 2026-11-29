@@ -40,6 +40,8 @@ jobs:
         run: tests/x86_64/test-x86-cpu-compat.sh
       - name: Run read-only Mach-O artifact inspector fixtures
         run: tests/x86_64/test-macho-inspect.sh
+      - name: Check Intel BootKC physical staging plan
+        run: python3 tests/x86_64/test-plan-bootkc-stage.py
       - name: Run source-pinned x86 EFI map ownership fixtures
         run: bash tests/x86_64/test-x86-efi-map.sh
       - name: Verify module license

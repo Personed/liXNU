@@ -11,13 +11,14 @@ REQUIRED = {
     "osfmk/i386/pal_routines.c",
     "osfmk/kdp/kdp_udp.c",
 }
-DEFINE = "-DXNU_LINUX_HOSTED_PMAP=1"
+DEFINE_NAME = "XNU_LINUX_HOSTED_PMAP"
 
 
 def verify(objroot, source_root):
     expected = {str((source_root / name).resolve()) for name in REQUIRED}
     seen = set()
-    for fragment in objroot.rglob("*.o.json"):
+    fragments = set(objroot.rglob("*.o.json")) | set(objroot.rglob("*.cpo.json"))
+    for fragment in fragments:
         text = fragment.read_text(encoding="utf-8").strip()
         try:
             entry = json.loads(text.rstrip(","))
@@ -35,7 +36,15 @@ def verify(objroot, source_root):
             args = item.get("arguments")
             if args is None:
                 args = shlex.split(item["command"])
-            if DEFINE not in args:
+            definitions = []
+            for index, arg in enumerate(args):
+                if arg in ("-D", "-U") and index + 1 < len(args):
+                    definitions.append(arg + args[index + 1])
+                elif arg.startswith(("-D", "-U")):
+                    definitions.append(arg)
+            relevant = [arg for arg in definitions
+                        if arg[2:].split("=", 1)[0] == DEFINE_NAME]
+            if not relevant or relevant[-1] != f"-D{DEFINE_NAME}=1":
                 raise ValueError(f"hosted define missing from {source}")
             seen.add(source)
     missing = expected - seen

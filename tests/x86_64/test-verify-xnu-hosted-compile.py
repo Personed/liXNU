@@ -29,7 +29,15 @@ class HostedCompileTest(unittest.TestCase):
                 fragments.append((fragment, record))
             VERIFIER["verify"](obj, source)
             fragment, record = fragments[0]
-            record["arguments"].remove("-DXNU_LINUX_HOSTED_PMAP=1")
+            record["arguments"] = ["clang", "-D", "XNU_LINUX_HOSTED_PMAP=1", "-c", record["file"]]
+            fragment.write_text(json.dumps(record), encoding="utf-8")
+            VERIFIER["verify"](obj, source)
+            record["arguments"].append("-UXNU_LINUX_HOSTED_PMAP")
+            fragment.write_text(json.dumps(record), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "define missing"):
+                VERIFIER["verify"](obj, source)
+            fragment, record = fragments[0]
+            record["arguments"] = ["clang", "-c", record["file"]]
             fragment.write_text(json.dumps(record), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "define missing"):
                 VERIFIER["verify"](obj, source)

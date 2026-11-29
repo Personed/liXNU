@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Read and validate x86_64 BootKC chains without applying a fixup."""
 
+from bisect import bisect_right
 from collections import Counter
 import struct
 
@@ -15,6 +16,7 @@ U32 = struct.Struct("<I")
 U64 = struct.Struct("<Q")
 MAX_U64 = (1 << 64) - 1
 LC_SEGMENT_64 = 0x19
+TARGET_MASK = (1 << 30) - 1
 DYLD_CHAINED_PTR_X86_64_KERNEL_CACHE = 11
 DYLD_CHAINED_PTR_START_NONE = 0xFFFF
 DYLD_CHAINED_PTR_START_MULTI = 0x8000
@@ -55,6 +57,48 @@ def outer_segments(image):
     return segments
 
 
+def target_layout(segments):
+    """Index half-open VM ranges and distinguish file-backed bytes from zero-fill."""
+    mapped_events = Counter()
+    backed_events = Counter()
+    ends = set()
+    for _, vmaddr, vmsize, _, filesize in segments:
+        if not vmsize:
+            continue
+        end = vmaddr + vmsize
+        ends.add(end)
+        mapped_events[vmaddr] += 1
+        mapped_events[end] -= 1
+        if filesize:
+            backed_events[vmaddr] += 1
+            backed_events[vmaddr + min(filesize, vmsize)] -= 1
+
+    boundaries = sorted(mapped_events.keys() | backed_events.keys())
+    coverage = []
+    mapped = backed = 0
+    for address in boundaries:
+        mapped += mapped_events[address]
+        backed += backed_events[address]
+        if not mapped:
+            coverage.append("unmapped")
+        elif mapped > 1:
+            coverage.append("overlapping_segments")
+        else:
+            coverage.append("file_backed" if backed else "zero_fill")
+    return boundaries, coverage, ends
+
+
+def target_kind(address, layout):
+    if address > MAX_U64:
+        return "overflow"
+    boundaries, coverage, ends = layout
+    index = bisect_right(boundaries, address) - 1
+    kind = coverage[index] if index >= 0 else "unmapped"
+    if kind == "unmapped" and address in ends:
+        return "at_segment_end"
+    return kind
+
+
 def inspect_outer_fixups(image, dataoff, datasize):
     """Use the accepted outer extent from the C fileset inspector."""
     if dataoff < 0 or datasize < FIXUPS_HEADER.size or dataoff + datasize > len(image):
@@ -64,6 +108,10 @@ def inspect_outer_fixups(image, dataoff, datasize):
     if len(text_addresses) != 1:
         raise FixupError("expected one outer __TEXT segment")
     text_address = text_addresses[0]
+    # PE_set_kc_header() uses the lowest segment VM address, even if a segment
+    # is empty. It is independent of the __TEXT-relative starts table.
+    primary_base = min(segment[1] for segment in segments)
+    layout = target_layout(segments)
 
     version, starts, imports, symbols, import_count, import_format, symbol_format = (
         FIXUPS_HEADER.unpack_from(image, dataoff)
@@ -118,6 +166,7 @@ def inspect_outer_fixups(image, dataoff, datasize):
 
     cache_levels = Counter()
     page_sizes = Counter()
+    target_counts = Counter()
     chains = pointer_count = authenticated = 0
     max_chain = page_split_words = 0
     for record_offset, _, page_size, page_count, fileoff, file_backed_size in records:
@@ -146,8 +195,17 @@ def inspect_outer_fixups(image, dataoff, datasize):
                 word, = U64.unpack_from(image, fileoff + word_offset)
                 previous_word_end = word_end
                 chain_length += 1
-                cache_levels[(word >> 30) & 3] += 1
-                authenticated += word >> 63
+                cache_level = (word >> 30) & 3
+                is_authenticated = word >> 63
+                cache_levels[cache_level] += 1
+                authenticated += is_authenticated
+                if is_authenticated:
+                    kind = "authenticated"
+                elif cache_level:
+                    kind = "other_cache"
+                else:
+                    kind = target_kind(primary_base + (word & TARGET_MASK), layout)
+                target_counts[kind] += 1
                 step = (word >> 51) & 0xFFF
                 if not step:
                     # The eight-byte terminal word may straddle the page if both
@@ -170,4 +228,6 @@ def inspect_outer_fixups(image, dataoff, datasize):
         "max_words_per_chain": max_chain,
         "cache_level_words": dict(sorted(cache_levels.items())),
         "authenticated_words": authenticated,
+        "primary_base_unslid": f"0x{primary_base:016x}",
+        "target_words": dict(sorted(target_counts.items())),
     }

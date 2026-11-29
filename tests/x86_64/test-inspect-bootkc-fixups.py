@@ -66,8 +66,60 @@ class OuterFixupTests(unittest.TestCase):
             "max_words_per_chain": 2,
             "cache_level_words": {0: 1, 2: 1},
             "authenticated_words": 0,
+            "primary_base_unslid": "0xffffff8000000000",
+            "target_words": {"file_backed": 1, "other_cache": 1},
         })
         self.assertEqual(image, original)
+
+    def test_target_base_is_the_lowest_segment_and_classifies_gaps(self):
+        image = fixture()
+        primary_base = TEXT_VM - 0x2000
+        data_command = 32 + 72
+        struct.pack_into("<16sQQQQ", image, data_command + 8, b"__HIB", primary_base,
+                         0x1000, DATA_FILE, 0x100)
+        struct.pack_into("<Q", image, RECORD_FILE + 8, (1 << 64) - 0x2000)
+        targets = (0x2, 0x100, 0x1000, 0x1100, 0x2000, (2 << 30) | 0x1100, 1 << 63)
+        for index, target in enumerate(targets):
+            step = 9 if index < len(targets) - 1 else 0
+            struct.pack_into("<Q", image, DATA_FILE + 3 + 9 * index, (step << 51) | target)
+        original = bytes(image)
+        report = INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE)
+        self.assertEqual(report["primary_base_unslid"], f"0x{primary_base:016x}")
+        self.assertEqual(report["target_words"], {
+            "file_backed": 2, "zero_fill": 1, "at_segment_end": 1, "unmapped": 1,
+            "other_cache": 1, "authenticated": 1,
+        })
+        self.assertEqual(sum(report["target_words"].values()), report["chain_words"])
+        self.assertEqual(image, original)
+
+    def test_target_range_boundaries_and_overflow(self):
+        image = fixture()
+        base = (1 << 64) - 0x4000
+        for index, offset in enumerate((0, 0x1000, 0x3000)):
+            struct.pack_into("<Q", image, 32 + index * 72 + 24, base + offset)
+        # End of __TEXT is the start of __DATA, so it is still covered.
+        struct.pack_into("<Q", image, DATA_FILE + 3, (9 << 51) | 0x1000)
+        struct.pack_into("<Q", image, DATA_FILE + 12, 0x4000)
+        report = INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE)
+        self.assertEqual(report["target_words"], {"file_backed": 1, "overflow": 1})
+
+    def test_empty_segment_can_define_base_without_covering_targets(self):
+        image = fixture()
+        base = TEXT_VM - 0x2000
+        # The outer __LINKEDIT record contributes a base but no coverage.
+        struct.pack_into("<QQQQ", image, 32 + 2 * 72 + 24, base, 0, FIXUPS_FILE, 0)
+        struct.pack_into("<Q", image, DATA_FILE + 3, (9 << 51) | 0x2000)
+        struct.pack_into("<Q", image, DATA_FILE + 12, 0)
+        report = INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE)
+        self.assertEqual(report["primary_base_unslid"], f"0x{base:016x}")
+        self.assertEqual(report["target_words"], {"file_backed": 1, "unmapped": 1})
+
+    def test_overlapping_target_ranges_are_reported(self):
+        image = fixture()
+        struct.pack_into("<Q", image, 32 + 32, 0x1008)  # __TEXT overlaps __DATA by 8 bytes.
+        struct.pack_into("<Q", image, DATA_FILE + 3, (9 << 51) | 0x1000)
+        report = INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE)
+        self.assertEqual(report["target_words"], {"other_cache": 1, "overlapping_segments": 1})
 
     def test_accepts_wrapped_segment_offset_and_checks_split_terminal_overlap(self):
         image = fixture()

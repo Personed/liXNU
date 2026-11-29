@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PLAN = runpy.run_path(str(ROOT / "tools/dev/x86_64/plan-bootkc-stage.py"))["plan"]
 ALIAS = 0xFFFFFF8000000000
 CANONICAL_SLIDE = 0x02000000
-CANONICAL_RESERVE = 0x05000000
+PLANNER_RESERVE = 0x05000000
+ALLOCATION_BYTES = 0x08000000
 MAGIC = b"LIXNUBM1"
 VERSION = 1
 HEADER_SIZE = 128
@@ -84,7 +85,7 @@ def main():
     source = args.collection.read_bytes()
     if len(source) != meta["fileset_bytes"]:
         parser.error("collection size does not match fixture metadata")
-    planned = PLAN(inventory(meta), CANONICAL_SLIDE, CANONICAL_SLIDE, CANONICAL_RESERVE)
+    planned = PLAN(inventory(meta), CANONICAL_SLIDE, CANONICAL_SLIDE, PLANNER_RESERVE)
     boot = planned["boot_args_fields"]
     entries = []
     for placement in sorted(planned["placements"], key=lambda item: item["destination_pa"]):
@@ -96,7 +97,7 @@ def main():
     header = bytearray(HEADER_SIZE)
     header[:8] = MAGIC
     struct.pack_into("<IIII", header, 8, VERSION, HEADER_SIZE, ENTRY_SIZE, len(entries))
-    struct.pack_into("<QQQQQ", header, 24, len(source), CANONICAL_RESERVE, 0x200000,
+    struct.pack_into("<QQQQQ", header, 24, len(source), ALLOCATION_BYTES, 0x200000,
                      0x100000, boot["ksize"])
     header[64:96] = hashlib.sha256(source).digest()
     struct.pack_into("<II", header, 96, LAYOUT_VERSION, PLAN_VERSION)

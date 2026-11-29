@@ -189,7 +189,7 @@ if [ -f /staged.sha256 ]; then
   /bin/busybox mv /lib/firmware/lixnu/staged-bootkc.saved /lib/firmware/lixnu/staged-bootkc.bin
 fi
 for attempt in 1 2; do
-  if [ -n $stage_arg ]; then
+  if [ -n "$stage_arg" ]; then
     /bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg
   else
     /bin/busybox insmod /carveout_probe.ko bytes="$bytes"

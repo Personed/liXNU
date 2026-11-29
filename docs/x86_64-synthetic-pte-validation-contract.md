@@ -36,6 +36,8 @@ The transaction lifetime is:
 
 A second concurrent synthetic-table transaction on the same extent is invalid. Failure before release must not expose a partially valid table image. If cleanup or release cannot be proven, the owner keeps the allocation or lease quarantined and prevents unload/reuse rather than reporting success.
 
+In the disposable lease-backed probe, the failed test module does not remain loaded: quarantine is enforced by the provider retaining the lease so any later acquisition or reuse fails closed until the VM is reset. A long-lived production owner would additionally have to prevent its own unload while such a quarantine is active; this validation lane does not implement or authorize that production owner.
+
 ## Required construction inputs
 
 A valid transaction must bind these inputs to one generation of one owned extent:

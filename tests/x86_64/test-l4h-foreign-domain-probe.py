@@ -293,7 +293,7 @@ def main() -> None:
         "FDRT_NEG_LEGACY_INVALID(FDRT_NEG_BIT0 | (1ull << 31)",
         "FDRT_NEG_INVALID_COLLECT(FDRT_NEG_BIT0 | (1ull << 40)",
         "owners_before = fdrt_foreign_owner_word_read", "bits_before = fdrt_foreign_bits_present",
-        "foreign mixed-owner release owner accepted", "foreign mixed-owner release mutated owners", "foreign partial collision mutated bit0 owner", "foreign partial collision mutated bit1 owner",
+        "mixed-high release", "foreign mixed-owner release owner accepted", "foreign mixed-owner release mutated owners", "foreign partial collision mutated bit0 owner", "foreign partial collision mutated bit1 owner",
         "foreign partial-owner collect accepted", "foreign partial-owner collect consumed", "foreign negative-test residue",
         "sd linux IPI deferred", "controlled_window", "atomic_set(&s->signal_arm, 0)",
         "l4h_poll_events();\n\t\t\tatomic_set(&s->signal_arm, 1)",

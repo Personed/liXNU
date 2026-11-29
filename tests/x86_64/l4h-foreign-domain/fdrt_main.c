@@ -479,6 +479,8 @@ static int fdrt_foreign_negative_tests(struct fdrt_state *s)
 		       "foreign mixed-release setup claim failed cpu=%d", cpu);
 	FDRT_NEG_INVALID_OP(l4h_foreign_events_release(FDRT_NEG_BIT0 | (1ull << 31), FDRT_NEG_OWNER),
 			    "mixed-low release");
+	FDRT_NEG_INVALID_OP(l4h_foreign_events_release(FDRT_NEG_BIT0 | (1ull << 40), FDRT_NEG_OWNER),
+			    "mixed-high release");
 	__atomic_or_fetch(&l4h_vcpus[cpu].ntfn_pending, FDRT_NEG_BIT0, __ATOMIC_RELEASE);
 	FDRT_NEG_INVALID_COLLECT(FDRT_NEG_BIT0 | (1ull << 31), FDRT_NEG_OWNER,
 				 "mixed-low collect");

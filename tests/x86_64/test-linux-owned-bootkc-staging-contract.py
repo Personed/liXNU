@@ -38,6 +38,8 @@ def main():
         "placement-plan version",
         "planner-materialized image",
         "poison the staging image range with a nonzero pattern",
+        "values known to differ from the corresponding source bytes",
+        "Close must reject incomplete byte coverage",
         "every zero-fill range must be written explicitly",
         "readback must compare copied bytes and zero-fill independently",
         "nonzero end markers",

@@ -44,7 +44,7 @@ The client-driven interface contract has five operation classes:
 - **Open** starts a generation and binds source length, source SHA-256, placement-plan version, reservation base/size, slide, and a bounded placement table supplied by the client.
 - **Write** copies one bounded chunk from userspace into the allocation. Each chunk must belong to a file-backed range in the bound placement table; the owner rejects out-of-range spans, unknown generations, overlapping write commands, and writes after close.
 - **Zero-fill** asks the owner to zero an explicit range belonging to a planned zero-fill range. Relying on freshly allocated memory being zero is invalid.
-- **Close writes** seals the generation without releasing the allocation. It is the explicit transition that makes later writes fail while preserving the memory needed for readback.
+- **Close writes** seals the generation without releasing the allocation. It is the explicit transition that makes later writes fail while preserving the memory needed for readback. Close must reject incomplete byte coverage of any planned copy or zero-fill range; coverage tracking, not the initial poison pattern alone, proves that no input command was omitted.
 - **Readback** copies bytes out for userspace inspection after writes close. Readback does not mutate the transaction and is the evidence input for independent comparison.
 
 In the client-driven profile, variable-length chunks are an implementation detail, but every chunk must have a generation, destination offset or span identifier, and length. A partial copy is not a valid staged image, and an error anywhere invalidates the whole transaction.
@@ -63,7 +63,7 @@ Common obligations before staging:
 
 Firmware-direct whole-image proof:
 
-- before copying, the owner must poison the destination image range with a nonzero pattern so an unwritten byte cannot pass as copied data;
+- before copying, the owner must poison the destination image range with values known to differ from the corresponding source bytes, so an unwritten byte cannot pass as copied data; a repeated nonzero pattern is insufficient because it can coincide with the source;
 - the copied length must cover the exact firmware image, including nonzero end markers or stronger end-of-image patterns;
 - readback must compare every byte of the image before release;
 - the proof must report that zero bytes in the firmware image are copied input data, not owner-generated zero-fill evidence.
@@ -71,7 +71,7 @@ Firmware-direct whole-image proof:
 Placement-aware staging adds these obligations:
 
 - every placement must stay inside `kaddr..kaddr+ksize` and inside the owned extent, with no unplanned physical or file overlap;
-- before any planned bytes are written, the owner must poison the staging image range with a nonzero pattern so freshly allocated or accidentally zero memory cannot hide a missing zero-fill operation;
+- before any planned bytes are written, the owner must poison the staging image range with a nonzero pattern so freshly allocated or accidentally zero memory cannot hide a missing zero-fill operation; copy completeness still requires the close-time coverage check rather than relying on poison bytes differing from source bytes;
 - file-backed bytes must be copied to the planned destinations;
 - every zero-fill range must be written explicitly, even when freshly allocated memory is expected to be zero;
 - readback must compare copied bytes and zero-fill independently of the write path;

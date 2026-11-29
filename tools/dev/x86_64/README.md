@@ -127,6 +127,22 @@ size cover the entire outer Mach-O header and load commands. The tool
 bounds segment extents and section records. Staging, member ownership,
 chain interpretation, and executable mappings require separate checks.
 
+For the pinned `25G342` OTA, add `--audit-kernel-identity` to check the
+embedded kernel's NUL-terminated Darwin version banner in its reported
+file-backed `__TEXT` and `__DATA_CONST` ranges:
+
+```sh
+python3 scripts/x86_64/audit-tahoe-ota.py --archive /path/to/intel-ota.zip \
+  --fileset-inspector /tmp/xnu-fileset-metadata --audit-kernel-identity
+```
+
+The `embedded_kernel_identity` result requires the measured XNU release
+`12377.161.15.701.48~2` and records the Darwin release and banner count
+per segment. The legacy `xnu_release_candidates` field still describes a
+scan of the entire collection. The embedded banner records build identity
+from the inspected bytes. Entry and runtime compatibility require
+separate validation.
+
 ## Rehearsing BootKC copies
 
 Build the current fileset inspector and generate an inventory with the outer

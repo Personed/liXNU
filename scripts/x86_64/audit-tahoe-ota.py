@@ -33,6 +33,13 @@ SYSTEM_BOOTKC_DELTA = f"AssetData/payloadv2/patches/{SYSTEM_BOOTKC}"
 DELTA_HEADER = struct.Struct("<8sQQQQ20sQ20s")
 PREREQUISITE_BUILD = "25G76"
 XNU_RELEASE_PATTERN = re.compile(rb"xnu-([0-9]+(?:\.[0-9]+){2,}(?:~[0-9]+)?)/RELEASE_X86_64\b")
+TARGET_XNU_RELEASE = "12377.161.15.701.48~2"
+# config/version.c.template defines the two NUL-terminated Darwin banners.
+KERNEL_BANNER = re.compile(
+    rb"Darwin Kernel Version ([0-9]+\.[0-9]+\.[0-9]+):[^;\x00\r\n]{1,240};[ \t]+"
+    rb"[^:\x00\r\n]{1,32}:xnu-([0-9]+(?:\.[0-9]+){2,}(?:~[0-9]+)?)/RELEASE_X86_64\x00"
+)
+KERNEL_BANNER_SEGMENTS = {name.ljust(16, b"\0") for name in (b"__TEXT", b"__DATA_CONST")}
 COLLECTION_NAMES = {"BootKernelExtensions.kc", "SystemKernelExtensions.kc"}
 COLLECTION_DELTAS = {f"{name}.bxdiff" for name in COLLECTION_NAMES}
 PAYLOAD_ROOT = PurePosixPath("AssetData/payloadv2")
@@ -103,8 +110,42 @@ def rehearse_staging(collection, report):
     )}
 
 
+def inspect_kernel_identity(image, kernel):
+    """Attribute the pinned Darwin banner to the C inspector's nested kernel."""
+    identities = set()
+    counts = {}
+    for segment in kernel["segments"]:
+        try:
+            name = bytes.fromhex(segment["name_bytes_hex"])
+            if name not in KERNEL_BANNER_SEGMENTS:
+                continue
+            offset = int(segment["fileoff"], 16)
+            size = int(segment["filesize"], 16)
+            vm_size = int(segment["vmsize"], 16)
+        except (KeyError, TypeError, ValueError) as error:
+            raise AuditError("invalid nested kernel segment metadata") from error
+        if not 0 <= offset <= len(image) or not 0 <= size <= min(vm_size, len(image) - offset):
+            raise AuditError("nested kernel file-backed range exceeds bounds")
+
+        segment_name = name.rstrip(b"\0").decode("ascii")
+        for match in KERNEL_BANNER.finditer(image, offset, offset + size):
+            identities.add(match.groups())
+            counts[segment_name] = counts.get(segment_name, 0) + 1
+
+    if not identities:
+        raise AuditError("no Darwin release banner within the nested kernel's file-backed ranges")
+    if len(identities) != 1:
+        raise AuditError("conflicting Darwin release banners within the nested kernel")
+    ((darwin, xnu),) = identities
+    xnu_release = xnu.decode("ascii")
+    if xnu_release != TARGET_XNU_RELEASE:
+        raise AuditError("nested kernel XNU release does not match the 25G342 pin")
+    return {"darwin_release": darwin.decode("ascii"), "xnu_release": xnu_release,
+            "banner_counts_by_segment": counts}
+
+
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,
-                            audit_fixups=False, stage_copy=False):
+                            audit_fixups=False, stage_copy=False, audit_kernel_identity=False):
     """Copy and inspect the exact OTA boot member, never a patch for the installed System."""
     matches = [entry for entry in archive.infolist() if entry.filename == BOOT_MEMBER]
     if len(matches) != 1:
@@ -140,6 +181,9 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
         if (fileset.get("status") != "accepted" or fileset.get("parser_result") != 0
             or not fileset.get("kernel", {}).get("segments")):
             raise AuditError("fileset inspector did not accept an Intel kernel with segments")
+        if audit_kernel_identity:
+            with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                report["embedded_kernel_identity"] = inspect_kernel_identity(data, fileset["kernel"])
         if audit_fixups:
             from inspect_bootkc_fixups import FixupError, inspect_outer_fixups
 
@@ -233,7 +277,7 @@ def compare_declared_delta_result(boot, delta):
 
 
 def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None,
-            base_root=None, audit_fixups=False, stage_copy=False):
+            base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         # Verify the pinned object before asking zipfile to read its directory.
@@ -263,7 +307,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
                 result["ota_boot_collection"] = {}
                 try:
                     inspect_boot_collection(archive, inspector, result["ota_boot_collection"],
-                                            audit_fixups=audit_fixups, stage_copy=stage_copy)
+                                            audit_fixups=audit_fixups, stage_copy=stage_copy,
+                                            audit_kernel_identity=audit_kernel_identity)
                 except (AuditError, OSError, subprocess.SubprocessError, ValueError, zipfile.BadZipFile) as error:
                     message = str(error) if isinstance(error, AuditError) else "unable to inspect the OTA boot member"
                     result["ota_boot_collection"]["error"] = message
@@ -308,6 +353,8 @@ def main():
                         help="also inspect the OTA boot member with the compiled xnu-fileset-metadata helper")
     parser.add_argument("--audit-fixups", action="store_true",
                         help="also validate the outer fileset's chained rebases")
+    parser.add_argument("--audit-kernel-identity", action="store_true",
+                        help="also check the pinned release banner in the embedded kernel")
     parser.add_argument("--rehearse-staging", action="store_true",
                         help="copy the BootKC into a private userspace buffer for readback checks")
     parser.add_argument("--base-system-root", type=Path,
@@ -316,6 +363,8 @@ def main():
     inspector = args.fileset_inspector.resolve() if args.fileset_inspector is not None else None
     if args.audit_fixups and inspector is None:
         parser.error("--audit-fixups requires --fileset-inspector")
+    if args.audit_kernel_identity and inspector is None:
+        parser.error("--audit-kernel-identity requires --fileset-inspector")
     if args.rehearse_staging and inspector is None:
         parser.error("--rehearse-staging requires --fileset-inspector")
 
@@ -330,13 +379,15 @@ def main():
     try:
         if args.archive is not None:
             inspect(args.archive, report, inspector=inspector, base_root=args.base_system_root,
-                    audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging)
+                    audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
+                    audit_kernel_identity=args.audit_kernel_identity)
         else:
             with tempfile.TemporaryDirectory(prefix="lixnu-tahoe-ota-") as directory:
                 archive = Path(directory) / "intel-ota.zip"
                 download(archive)
                 inspect(archive, report, inspector=inspector, base_root=args.base_system_root,
-                        audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging)
+                        audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
+                        audit_kernel_identity=args.audit_kernel_identity)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

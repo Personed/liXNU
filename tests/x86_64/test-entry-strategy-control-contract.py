@@ -30,6 +30,7 @@ def main():
         "exact lease generation",
         "QEMU TCG, one possible CPU, four-level paging",
         "PCID disabled, kernel page-table isolation disabled",
+        "LA57/LAM/LASS-clear CR4, EFER.NX enabled",
         "does not evidence foreign-root safety",
         "Protected-mode reproduction",
         "Direct long-mode anchor reuse",

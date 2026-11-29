@@ -171,12 +171,18 @@ def main():
         "## LiXNU-local submission checklist (not part of the upstream submission)",
         "## LiXNU-local boundary",
     ]
+    lines = text.splitlines(keepends=True)
+    line_offsets = []
+    offset = 0
+    for line in lines:
+        line_offsets.append(offset)
+        offset += len(line)
     positions = []
     for heading in headings:
-        count = text.count(heading)
-        if count != 1:
-            fail(f"structural heading must appear exactly once ({count} occurrences): {heading}")
-        positions.append(text.index(heading))
+        matches = [n for n, line in enumerate(lines) if line.rstrip("\n") == heading]
+        if len(matches) != 1:
+            fail(f"structural heading must appear exactly once ({len(matches)} occurrences): {heading}")
+        positions.append(line_offsets[matches[0]])
     if positions != sorted(positions):
         fail("copyable draft, readiness snapshot, checklist, and boundary are out of order")
     copyable = text[positions[0]:positions[1]]

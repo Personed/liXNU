@@ -98,7 +98,6 @@ case "$error" in
   *) echo "$error"; exit 1 ;;
 esac
 test ! -e /sys/module/lixnu_boot_stage_test
-
 run_manifest_positive() {
   /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
   sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
@@ -141,6 +140,17 @@ for digest_name in digest-empty digest-short digest-wrong; do
   test ! -e /sys/module/lixnu_boot_stage_test
 done
 run_manifest_positive
+echo 'LIXNU_BOOT_STAGE pte_cleanup_case name=scrub-verify-after-table-write'
+if error=$(/bin/busybox insmod /boot_stage.ko stage_pte=1 pte_fail_after_write=1 pte_fail_scrub=1 "whole_sha256=$expected_whole" 2>&1); then
+  echo 'unexpected successful synthetic PTE scrub-failure injection'
+  exit 1
+fi
+case "$error" in
+  *'Input/output error'*|*'Device or resource busy'*) ;;
+  *) echo "$error"; exit 1 ;;
+esac
+test ! -e /sys/module/lixnu_boot_stage_test
+
 echo LIXNU_BOOT_STAGE_VM_PASS
 /bin/busybox poweroff -f
 INIT

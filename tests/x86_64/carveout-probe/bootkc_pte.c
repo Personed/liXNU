@@ -22,6 +22,11 @@
 #define LINKEDIT_COPY_OFFSET 0x3304000ULL
 #define LINKEDIT_COPY_BYTES 0x00d74000ULL
 #define PHYSICAL_BITS 46U
+#define OUTER_HEADER_BYTES 0x188ULL
+#define KERNEL_HEADER_OFFSET 0x2e8000ULL
+#define KERNEL_HEADER_BYTES 0x1348ULL
+#define FIXUPS_OFFSET 0x416b928ULL
+#define FIXUPS_BYTES 0x8caaULL
 #define PTE_PRESENT 1ULL
 #define PTE_WRITE (1ULL << 1)
 #define PTE_USER (1ULL << 2)
@@ -288,8 +293,19 @@ int test_validate_bootkc_ptes(void *memory, u64 base, u64 bytes,
 				    XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER);
 	if (!err)
 		err = check_mapping(&snapshot, base, bytes, HIGH_ALIAS + outer_pa, outer_pa,
-				    PAGE_SIZE_4K, XNU_X86_PAGE_WRITE,
+				    OUTER_HEADER_BYTES, XNU_X86_PAGE_WRITE,
 				    XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER);
+	if (!err)
+		err = check_mapping(&snapshot, base, bytes,
+				    HIGH_ALIAS + base + KERNEL_HEADER_OFFSET,
+				    base + KERNEL_HEADER_OFFSET, KERNEL_HEADER_BYTES,
+				    XNU_X86_PAGE_WRITE,
+				    XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER);
+	if (!err)
+		err = check_mapping(&snapshot, base, bytes,
+				    HIGH_ALIAS + base + FIXUPS_OFFSET,
+				    base + FIXUPS_OFFSET, FIXUPS_BYTES, 0,
+				    XNU_X86_PAGE_USER);
 	if (!err)
 		err = check_mapping(&snapshot, base, bytes,
 				    HIGH_ALIAS + base + PAGE_SIZE_4K, base + PAGE_SIZE_4K,
@@ -367,11 +383,6 @@ int test_validate_bootkc_ptes(void *memory, u64 base, u64 bytes,
 				   0x0000800000000000ULL, outer_pa, PAGE_SIZE_4K,
 				   XNU_X86_PAGE_WRITE,
 				   XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER, -EINVAL);
-	if (!err)
-		err = expect_mapping_error("unowned-low", &snapshot, base, bytes,
-					   HIGH_ALIAS + 0x100000, 0x100000, PAGE_SIZE_4K,
-					   XNU_X86_PAGE_WRITE,
-					   XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER, -ERANGE);
 	if (err)
 		goto out;
 
@@ -384,6 +395,11 @@ int test_validate_bootkc_ptes(void *memory, u64 base, u64 bytes,
 	if (!err)
 		err = expect_audit_error("out-of-owned", &snapshot, base, bytes, -ERANGE);
 	ptd[outer_index] = leaf;
+	if (err)
+		goto out;
+	ptd[0] = PTE_PRESENT | PTE_WRITE | 0x80;
+	err = expect_audit_error("unowned-low", &snapshot, base, bytes, -ERANGE);
+	memcpy(tables, copy, TABLE_BYTES);
 	if (err)
 		goto out;
 

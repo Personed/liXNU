@@ -26,6 +26,8 @@ static bool stage_pte;
 module_param(stage_pte, bool, 0400);
 static bool pte_fail_after_write;
 module_param(pte_fail_after_write, bool, 0400);
+static bool pte_fail_scrub;
+module_param(pte_fail_scrub, bool, 0400);
 static char *whole_sha256;
 module_param(whole_sha256, charp, 0400);
 static char *manifest_sha256;
@@ -99,7 +101,7 @@ static int staging_init(void)
 {
 	struct lixnu_boot_lease lease, concurrent, stale;
 	const char *mode = stage_whole ? "whole" : stage_pte ? "pte" : "manifest";
-	bool written = false, mapped = false;
+	bool written = false, mapped = false, quarantined = false;
 	u32 entries = 0;
 	void *mapping;
 	int err, scrub_err = 0, release_err;
@@ -189,10 +191,17 @@ static int staging_init(void)
 
 	if (written) {
 		memset(mapping, 0, lease.size);
+		if (pte_fail_scrub)
+			((u8 *)mapping)[lease.size - 1] = 1;
 		scrub_err = memchr_inv(mapping, 0, lease.size) ? -EIO : 0;
-		if (!scrub_err)
+		if (scrub_err) {
+			pr_info("LIXNU_BOOT_STAGE scrub_failed pa=%#llx generation=%llu error=%d\n",
+				(unsigned long long)lease.start, (unsigned long long)lease.generation, scrub_err);
+			quarantined = true;
+		} else {
 			pr_info("LIXNU_BOOT_STAGE scrubbed pa=%#llx generation=%llu\n",
 				(unsigned long long)lease.start, (unsigned long long)lease.generation);
+		}
 		if (!err)
 			err = scrub_err;
 	}
@@ -200,6 +209,11 @@ unmap:
 	if (mapped)
 		memunmap(mapping);
 release:
+	if (quarantined) {
+		pr_info("LIXNU_BOOT_STAGE lease_quarantined pa=%#llx generation=%llu reason=scrub\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation);
+		return err;
+	}
 	release_err = lixnu_boot_reserve_release(&lease);
 	if (release_err)
 		pr_info("LIXNU_BOOT_STAGE lease_release_failed pa=%#llx generation=%llu error=%d\n",
@@ -217,7 +231,7 @@ static int __init lixnu_boot_stage_test_init(void)
 {
 	unsigned int modes = small_control + stage_whole + stage_manifest + stage_pte;
 
-	if (modes != 1 || (pte_fail_after_write && !stage_pte) ||
+	if (modes != 1 || ((pte_fail_after_write || pte_fail_scrub) && !stage_pte) ||
 	    (stage_manifest && !manifest_sha256) ||
 	    ((stage_whole || stage_pte) && !whole_sha256))
 		return -EINVAL;

@@ -45,6 +45,8 @@ jobs:
         run: python3 tests/x86_64/test-plan-bootkc-stage.py
       - name: Check BootKC planner/preflight consistency
         run: python3 tests/x86_64/test-bootkc-planner-preflight.py
+      - name: Check synthetic BootKC copy staging
+        run: python3 tests/x86_64/test-bootkc-synthetic-copy.py
       - name: Run source-pinned x86 EFI map ownership fixtures
         run: bash tests/x86_64/test-x86-efi-map.sh
       - name: Verify module license

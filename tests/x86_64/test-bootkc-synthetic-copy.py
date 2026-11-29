@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Synthetic userspace copy/staging validation for BootKC planner placements."""
+from copy import deepcopy
+from io import BytesIO
+from pathlib import Path
+import runpy, subprocess, tempfile, unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+H = runpy.run_path(str(ROOT / "tests/x86_64/test-bootkc-planner-preflight.py"))
+STAGING = runpy.run_path(str(ROOT / "tools/dev/x86_64/plan-bootkc-stage.py"))
+PLAN, SLIDE, RESERVE = H["PLAN"], H["SLIDE"], H["RESERVE"]
+
+def name_of(p): return bytes.fromhex(p["name_bytes_hex"]).split(b"\0",1)[0].decode()
+
+def span_errors(plan):
+    errors=[]; boot=plan["boot_args_fields"]; end=boot["kaddr"]+boot["ksize"]
+    for p in plan["placements"]:
+        total=p["copy_bytes"]+p["zero_fill_bytes"]; dst=p["destination_pa"]
+        if dst < boot["kaddr"] or dst+total > end or dst+total > SLIDE+RESERVE:
+            errors.append(name_of(p)+" span outside image")
+    return errors
+
+def materialize(plan, collection):
+    errors=span_errors(plan)
+    mem=bytearray([0xaa])*plan["boot_args_fields"]["ksize"]
+    if not errors:
+        STAGING["apply_placements"](BytesIO(collection),mem,plan)
+    return mem,errors
+
+def validate(mem, plan, collection, meta):
+    errors=[]; base=plan["boot_args_fields"]["kaddr"]
+    for p in plan["placements"]:
+        name=name_of(p); rel=p["destination_pa"]-base
+        size,off,zf=p["copy_bytes"],p["source_file_offset"],p["zero_fill_bytes"]
+        if mem[rel:rel+size] != collection[off:off+size]: errors.append(name+" copy mismatch")
+        if zf and any(mem[rel+size:rel+size+zf]): errors.append(name+" dirty zero-fill")
+    fp=H["actual_positions"](plan,meta)["fixups"]-base
+    fo=meta["fixups_fileoff"]; fs=meta["fixups_bytes"]
+    if mem[fp:fp+fs] != collection[fo:fo+fs]: errors.append("fixup blob mismatch")
+    return errors
+
+class SyntheticCopyTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.t=tempfile.TemporaryDirectory(); cls.addClassCleanup(cls.t.cleanup)
+        cls.binary=Path(cls.t.name)/"t"; H["compile_preflight"](cls.binary)
+        cls.collection=Path(cls.t.name)/"collection"
+        subprocess.run([str(cls.binary),"--dump-collection",str(cls.collection)],check=True)
+        cls.bytes=cls.collection.read_bytes()
+        out=subprocess.run([str(cls.binary),"--metadata"],text=True,capture_output=True,check=True).stdout
+        cls.meta={k:int(v,16) for k,v in (x.split("=",1) for x in out.splitlines())}
+        cls.plan=PLAN(H["inventory"](cls.meta),SLIDE,SLIDE,RESERVE)
+
+    def test_positive_copy_zero_fill_and_preflight(self):
+        mem,errs=materialize(self.plan,self.bytes); self.assertEqual(errs,[])
+        self.assertEqual(validate(mem,self.plan,self.bytes,self.meta),[])
+        boot=self.plan["boot_args_fields"]
+        ok=subprocess.run([str(self.binary),*H["preflight_values"](boot,self.plan,self.meta)],capture_output=True,text=True)
+        self.assertEqual(ok.returncode,0,ok.stdout+ok.stderr)
+
+    def test_short_source_is_rejected_during_copy(self):
+        image=bytearray([0xaa])*self.plan["boot_args_fields"]["ksize"]
+        with self.assertRaisesRegex(ValueError,"source truncated"):
+            STAGING["apply_placements"](BytesIO(self.bytes[:-1]),image,self.plan)
+
+    def test_independent_copy_negatives(self):
+        mem,errs=materialize(self.plan,self.bytes); self.assertEqual(errs,[])
+        base=self.plan["boot_args_fields"]["kaddr"]; positions=H["actual_positions"](self.plan,self.meta)
+        cases=[]
+        for label,pos,want in [
+            ("outer",self.plan["boot_args_fields"]["KC_hdrs_vaddr"]-base,"__TEXT copy mismatch"),
+            ("kernel",positions["kernel"]-base,"__DATA copy mismatch"),
+            ("fixups",positions["fixups"]-base,"fixup blob mismatch")]:
+            bad=bytearray(mem); bad[pos]^=1
+            cases.append((want,validate(bad,self.plan,self.bytes,self.meta),label))
+        dirty=bytearray(mem)
+        data=H["placement_by_name"](self.plan,b"__DATA"); rel=data["destination_pa"]-base+data["copy_bytes"]
+        dirty[rel]=1; cases.append(("dirty zero-fill",validate(dirty,self.plan,self.bytes,self.meta),"dirty zero fill"))
+        moved=bytearray(mem); src=H["placement_by_name"](self.plan,b"__TEXT")
+        correct=src["destination_pa"]-base
+        moved[correct:correct+src["copy_bytes"]]=b"\0"*src["copy_bytes"]
+        moved[correct+8:correct+8+src["copy_bytes"]]=self.bytes[:src["copy_bytes"]]
+        self.assertEqual(moved[correct+8:correct+24], self.bytes[:16])
+        cases.append(("__TEXT copy mismatch",validate(moved,self.plan,self.bytes,self.meta),"moved destination"))
+        badplan=deepcopy(self.plan); badplan["placements"][0]["destination_pa"]+=0x5000000
+        _,errs=materialize(badplan,self.bytes); cases.append(("span outside image",errs,"span outside"))
+        for wanted,found,label in cases:
+            with self.subTest(label=label): self.assertTrue(any(wanted in x for x in found),(label,found))
+
+    def test_planner_overlap_negatives_remain_layered(self):
+        for unslid, off, expected in [
+            (self.meta["text_unslid"], 0x4000, "overlapping slid physical"),
+            (0xd00000, 0x800, "overlapping file")]:
+            with self.subTest(expected=expected):
+                bad=H["inventory"](self.meta)
+                bad["ota_boot_collection"]["fileset"]["outer"]["segments"].append(
+                    H["segment"]("__DATA",unslid,0x1000,off,0x1000))
+                with self.assertRaisesRegex(ValueError,expected): PLAN(bad,SLIDE,SLIDE,RESERVE)
+
+if __name__ == "__main__": unittest.main()

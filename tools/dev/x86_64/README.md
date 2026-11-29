@@ -186,3 +186,20 @@ This is not staging validation: it does not reserve physical memory, copy the
 collection, apply fixups, establish page-table ownership, execute XNU, or
 validate hardware. It only reduces the risk that the planner and preflight
 interpret the same addresses differently.
+
+
+## Checking synthetic copy staging
+
+`tests/x86_64/test-bootkc-synthetic-copy.py` extends the planner/preflight
+fixture by dumping the exact synthetic collection parsed by the C fixture,
+materializing each planner placement in a userspace byte array, and checking
+copy bytes, clean zero-fill, outer/kernel/fixup positions, and image-span
+containment. Negative cases independently cover truncated or moved copies,
+corrupted outer/kernel/fixup bytes, dirty zero-fill, and spans outside the
+planner image.
+
+This is still not complete staging validation. The simulation has no physical
+reservation, no real boot memory writes, no new page-table model, no fixup
+application, no XNU execution, and no hardware validation. Placement objects
+also do not carry permissions; permission evidence remains limited to what the
+separate synthetic preflight fixture validates in its fixed page tables.

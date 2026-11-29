@@ -51,7 +51,7 @@ def compile_check() -> None:
             "#pragma once\nstatic inline int smp_processor_id(void) { return 0; }\nint smp_call_function_single(int, void (*)(void *), void *, int);\n"
         )
         (inc / "linux/atomic.h").write_text(
-            "#pragma once\ntypedef struct { int counter; } atomic_t;\n"
+            "#pragma once\ntypedef struct { int counter; } atomic_t;\n#define ATOMIC_INIT(i) { (i) }\n"
             "static inline int atomic_read(const atomic_t *v) { return v->counter; }\n"
             "static inline void atomic_set(atomic_t *v, int i) { v->counter = i; }\nstatic inline int atomic_xchg(atomic_t *v, int i) { int old = v->counter; v->counter = i; return old; }\nstatic inline void atomic_inc(atomic_t *v) { v->counter++; }\n"
         )
@@ -283,7 +283,18 @@ def main() -> None:
         "fdrt_foreign_events_collect(s, FDRT_SD_FOREIGN_BADGE)", "foreign bit not moved",
         "FDRT_SD_FOREIGN_OWNER 3ul", "foreign claim/collision/release/reclaim PASS",
         "foreign wrong-owner/non-owner rejected", "fdrt_foreign_claim", "fdrt_foreign_release",
-        "fdrt_foreign_pending_read",
+        "fdrt_foreign_pending_read", "fdrt_foreign_negative_tests", "FDRT_NEG_BIT0 (1ull << 35)",
+        "FDRT_NEG_BIT1 (1ull << 36)", "foreign invalid input rejected",
+        "foreign legacy unclaimed compatibility PASS", "foreign multi-bit all-or-none PASS",
+        "FDRT_NEG_INVALID_OP(l4h_foreign_events_claim(0, FDRT_NEG_OWNER)",
+        "FDRT_NEG_INVALID_OP(l4h_foreign_events_claim(1ull << 31, FDRT_NEG_OWNER)",
+        "FDRT_NEG_INVALID_OP(l4h_foreign_events_claim(FDRT_NEG_BIT0, 0x100)",
+        "FDRT_NEG_INVALID_COLLECT(FDRT_NEG_BIT0, 0x100", "FDRT_NEG_LEGACY_INVALID(1ull << 40",
+        "FDRT_NEG_LEGACY_INVALID(FDRT_NEG_BIT0 | (1ull << 31)",
+        "FDRT_NEG_INVALID_COLLECT(FDRT_NEG_BIT0 | (1ull << 40)",
+        "owners_before = fdrt_foreign_owner_word_read", "bits_before = fdrt_foreign_bits_present",
+        "mixed-high release", "foreign mixed-owner release owner accepted", "foreign mixed-owner release mutated owners", "foreign partial collision mutated bit0 owner", "foreign partial collision mutated bit1 owner",
+        "foreign partial-owner collect accepted", "foreign partial-owner collect consumed", "foreign negative-test residue",
         "sd linux IPI deferred", "controlled_window", "atomic_set(&s->signal_arm, 0)",
         "l4h_poll_events();\n\t\t\tatomic_set(&s->signal_arm, 1)",
     ]:
@@ -306,6 +317,8 @@ def main() -> None:
         "FDRT_MD_FOREIGN_BADGE_SHIFT 32", "FDRT_MD_FOREIGN_OWNER(id)", "L4H_VCPU_NTFN", "s->foreign_signal",
         "l4h_signal(s->foreign_signal)", "md linux IPI deferred", "fdrt_md_noise_fn", "smp_call_function_single",
         "fdrt_md_noise_drain", "fdrt_md_noise_barrier_fn", "noise_done", "L4H_RIGHT_WRITE",
+        "fdrt_foreign_isolation_test", "FDRT_ISO_FOREIGN_BADGE (1ull << 37)",
+        "foreign same-bit vCPU isolation PASS", "fdrt_iso_released", "foreign_isolation_test",
     ]:
         need(runtime, phrase, f"multi-domain probe missing {phrase}")
     md_cleanup = runtime.split("static int fdrt_md_cleanup_thread", 1)[1].split("static void fdrt_md_cleanup", 1)[0]
@@ -454,6 +467,10 @@ def main() -> None:
     need(harness, "FDRT: fsgs PASS", "real harness does not require fs/gs proof")
     need(harness, "FDRT: foreign claim/collision/release/reclaim PASS", "real harness does not require ownership lifecycle proof")
     need(harness, "FDRT: foreign wrong-owner/non-owner rejected", "real harness does not require wrong-owner negative proof")
+    need(harness, "FDRT: foreign invalid input rejected", "real harness does not require invalid-input negative proof")
+    need(harness, "FDRT: foreign legacy unclaimed compatibility PASS", "real harness does not require legacy unclaimed compatibility proof")
+    need(harness, "FDRT: foreign multi-bit all-or-none PASS", "real harness does not require multi-bit all-or-none proof")
+    need(harness, "FDRT: foreign same-bit vCPU isolation PASS", "real harness does not require same-bit vCPU isolation proof")
     need(harness, "FDRT: timer PASS", "real harness does not require timer proof")
     need(harness, "FDRT: user exception PASS", "real harness does not require user exception proof")
     need(harness, "FDRT: multi-domain lifecycle stress PASS", "real harness does not require lifecycle stress proof")

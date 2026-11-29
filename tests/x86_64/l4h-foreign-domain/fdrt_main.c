@@ -66,6 +66,7 @@
 #define FDRT_MD_CANCEL_CYCLES 4
 #define FDRT_MD_FOREIGN_BADGE_SHIFT 32
 #define FDRT_MD_FOREIGN_BADGE(id) (1ull << (FDRT_MD_FOREIGN_BADGE_SHIFT + (id)))
+#define FDRT_SD_FOREIGN_BADGE (1ull << 34)
 
 #define L4H_TCB_FLAG_FPU_DISABLED 1UL
 #define L4H_TCB_FLAG_TRAP_SYSCALLS 2UL
@@ -192,10 +193,11 @@ static int fdrt_signal_thread(void *data)
 		msleep(1);
 	while (!kthread_should_stop() && !READ_ONCE(s->shared_words[8]))
 		msleep(1);
-	if (!kthread_should_stop()) {
-		s->signal_cpu = l4h_this_vcpu_id();
-		atomic_set(&s->signal_sent, 1);
-		l4h_signal(L4H_CPTR(L4H_SLOT_VCPU(s->cpu) + L4H_VCPU_IPI));
+	while (!kthread_should_stop() && atomic_read(&s->signal_arm)) {
+		if (!atomic_xchg(&s->signal_sent, 1))
+			s->signal_cpu = l4h_this_vcpu_id();
+		l4h_signal(s->foreign_signal);
+		msleep(1);
 	}
 	fdrt_kthread_wait_stop();
 	return 0;
@@ -392,59 +394,62 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 		if (s->u.stop == L4H_STOP_INTERRUPT) {
 			unsigned long pending = READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending);
 			bool timer_was_armed = s->timer_armed && !s->timer_seen;
+			bool controlled_window = atomic_read(&s->signal_arm) || timer_was_armed;
 
-			if (!atomic_read(&s->signal_sent)) {
-				/* Linux timer/IPI/event notifications can still be in flight
-				 * before the controlled signal exists. They belong to the
-				 * normal vCPU path; draining them also prevents a stale shared
-				 * timer deadline from starving user progress. The signaller
-				 * sets signal_sent before raising the controlled IPI, so this
-				 * path is best-effort: a controlled signal can still race
-				 * in after this read and be consumed, in which case the
-				 * bounded harness fails rather than producing a false PASS. */
+			if (!controlled_window) {
+				/* Before arming, and after the controlled timer has been
+				 * attributed, normal Linux events belong to the generic vCPU path. */
 				l4h_poll_events();
 				continue;
 			}
-			if (pending & L4H_BADGE_IPI) {
-				if (!atomic_read(&s->signal_sent) ||
-				    READ_ONCE(l4h_vcpus[s->cpu].ipi_pending) ||
-				    s->signal_cpu == s->cpu || s->u.state != L4H_UCTX_PREEMPTED) {
-					pr_err("FDRT: FAIL non-probe IPI state=%d pending=%lx reasons=%lx sent=%d\n",
-					       s->u.state, pending, READ_ONCE(l4h_vcpus[s->cpu].ipi_pending),
-					       atomic_read(&s->signal_sent));
-					return -EIO;
-				}
+			if (pending & FDRT_SD_FOREIGN_BADGE) {
 				if (!s->preempt_seen) {
+					if (!atomic_read(&s->signal_sent) ||
+					    s->signal_cpu == s->cpu || s->signal_cpu < 0 ||
+					    s->u.state != L4H_UCTX_PREEMPTED) {
+						pr_err("FDRT: FAIL foreign probe state=%d pending=%lx sent=%d cpu=%d/%d\n",
+						       s->u.state, pending, atomic_read(&s->signal_sent),
+						       s->signal_cpu, s->cpu);
+						return -EIO;
+					}
 					if (gp[L4H_GP_IP] < spin_start || gp[L4H_GP_IP] >= spin_end) {
 						pr_err("FDRT: FAIL preempt ip outside spin ip=%lx spin=%lx-%lx\n",
 						       gp[L4H_GP_IP], spin_start, spin_end);
 						return -EIO;
 					}
 					s->preempt_seen = true;
-					if (!s->timer_armed) {
-						s->timer_saved_deadline = l4h_vcpus[s->cpu].timer_deadline;
-						fdrt_clear_badges(s, L4H_BADGE_TIMER);
-						s->timer_deadline = fdrt_rdtsc() + FDRT_TIMER_DELTA;
-						l4h_timer_arm(s->timer_deadline);
-						s->timer_armed = true;
-					}
+					s->timer_saved_deadline = l4h_vcpus[s->cpu].timer_deadline;
+					fdrt_clear_badges(s, L4H_BADGE_TIMER);
+					s->timer_deadline = fdrt_rdtsc() + FDRT_TIMER_DELTA;
+					l4h_timer_arm(s->timer_deadline);
+					s->timer_armed = true;
 					pr_info("FDRT: cross-vcpu preempt PASS\n");
+					pr_info("FDRT: sd foreign probe observed cpu=%d pending=%lx foreign=%lx\n",
+						s->cpu, pending, (unsigned long)FDRT_SD_FOREIGN_BADGE);
+					if ((pending & L4H_BADGE_IPI) && READ_ONCE(l4h_vcpus[s->cpu].ipi_pending))
+						pr_info("FDRT: sd foreign bit distinguished from Linux IPI cpu=%d pending=%lx\n",
+							s->cpu, pending);
 				}
-				fdrt_clear_badges(s, L4H_BADGE_IPI);
-				if (!(timer_was_armed && (pending & L4H_BADGE_TIMER))) {
-					if (!timer_was_armed)
-						fdrt_clear_badges(s, L4H_BADGE_TIMER);
-					continue;
-				}
+				fdrt_clear_badges(s, FDRT_SD_FOREIGN_BADGE);
+				atomic_set(&s->signal_arm, 0);
 			}
 			if ((pending & L4H_BADGE_TIMER) && timer_was_armed) {
 				err = fdrt_timer_event(s, gp, spin_start, spin_end, pending);
 				if (err < 0)
 					return err;
+				if (err > 0)
+					l4h_poll_events();
 				continue;
 			}
-			pr_info("FDRT: local interrupt ignored pending=%lx\n", pending);
-			fdrt_clear_badges(s, L4H_BADGE_TIMER);
+			/* While the attributed probe or controlled timer is active, do not
+			 * use the generic event path: it can consume foreign/timer bits
+			 * without attribution. Linux IPIs may remain pending and are not
+			 * probe evidence. */
+			if ((pending & L4H_BADGE_IPI) && READ_ONCE(l4h_vcpus[s->cpu].ipi_pending))
+				pr_info("FDRT: sd linux IPI deferred cpu=%d pending=%lx reasons=%lx\n",
+					s->cpu, pending, READ_ONCE(l4h_vcpus[s->cpu].ipi_pending));
+			if (!timer_was_armed)
+				fdrt_clear_badges(s, L4H_BADGE_TIMER);
 			continue;
 		}
 		switch (stage) {
@@ -462,6 +467,7 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 				return err;
 			gp[L4H_GP_AX] = FDRT_GETPID_RESULT;
 			l4h_user_mark_dirty(&s->u, 0);
+			l4h_poll_events();
 			atomic_set(&s->signal_arm, 1);
 			stage = 1;
 			break;
@@ -1571,6 +1577,20 @@ static int __init fdrt_init(void)
 		else {
 			kthread_bind(s->signaler, other);
 			wake_up_process(s->signaler);
+		}
+	}
+	if (!err) {
+		s->foreign_signal = fdrt_slot(s);
+		if (!s->foreign_signal)
+			err = -ENOMEM;
+		else {
+			err = l4h_cnode_mint(s->foreign_signal, 64,
+					     L4H_SLOT_VCPU(s->cpu) + L4H_VCPU_NTFN, L4H_ROOT_DEPTH,
+					     L4H_RIGHT_WRITE, FDRT_SD_FOREIGN_BADGE);
+			if (!err)
+				s->slot_filled[s->nr_slots - 1] = true;
+			else
+				err = -EIO;
 		}
 	}
 	if (!err && l4h_tcb_configure_user(s->u.tcb, l4h_empty_cnode_cptr(), s->vspace))

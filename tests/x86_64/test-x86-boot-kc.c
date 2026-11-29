@@ -310,6 +310,12 @@ int main(int argc, char **argv)
 		int err = xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 						       &observed_layout, OUTER_TEXT_VA);
 
+		if (!err) {
+			err = xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot,
+							     &observed_layout, OUTER_TEXT_VA,
+							     outer, outer_count, sizeof(collection));
+			printf("entry_preflight_result=%d\n", err);
+		}
 		if (!err && argc == 8) {
 			const struct xnu_macho_x86_64_segment *first = &observed_layout.segments[0];
 			xnu_boot_u64 delta = observed_layout.fileset_fixups.dataoff -

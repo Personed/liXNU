@@ -208,6 +208,7 @@ class PlannerPreflightConsistencyTest(unittest.TestCase):
         self.assertNotEqual(wrong, values)
         failed = subprocess.run([str(self.binary), *wrong], text=True, capture_output=True)
         self.assertEqual(failed.returncode, 34, failed.stderr + failed.stdout)
+        self.assertIn("revision1_prepare_result=-34", failed.stdout)
         self.assertIn("preflight_result=-34", failed.stdout)
 
 

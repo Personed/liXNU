@@ -78,6 +78,8 @@ The fileset placement fixture uses boot_args v2/rev1 with a low physical address
 
 The Intel BootKC in the verified 25G342 OTA has an embedded `__TEXT` at VM `0xffffff80002e8000` and file offset `0xe8000`. Its `__HIB` starts at the earlier VM `0xffffff8000100000` and the later file offset `0x126c000`. A flat copy of the collection cannot preserve those relative locations. The outer fixup blob starts at file offset `0x406b928`. XNU looks it up by adding `0xd67928` to the slid outer `__LINKEDIT` VM address, which gives unslid VM `0xffffff800416b928`. The fixture uses these observed member and fixup offsets with synthetic outer `__TEXT`, slides, and page tables. It fails when only the flat-copy location remains mapped. [25G342 OTA inspection](https://github.com/Personed/liXNU/pull/222#issuecomment-7232007136) · [Pinned fixup address calculation](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h#L268-L294)
 
+XNU derives the slide from the embedded kernel's first load command. The parser records whether that command is `LC_SEGMENT_64` even when other commands precede the first reported segment. The placement helper requires this flag and verifies that the first segment starts at the embedded header's file and VM addresses.
+
 An artifact-specific caller still needs to read the outer `__TEXT` placement, verify the staged bytes and complete segment and member layout, and establish the EFI split between kernel pre-rebase and XNU's collection rebase. The helper does not inspect or apply the chains. It is compiled separately from the refusal stub and does not authorize entry.
 
 ## AP entry protocol boundary

@@ -341,6 +341,8 @@ static int parse_fileset(const unsigned char *file, unsigned long file_size,
 	out->kernel_entry_fileoff = (xnu_macho_u64)kernel_fileoff;
 	out->inspection_flags |= XNU_MACHO_X86_64_IS_FILESET |
 				 XNU_MACHO_X86_64_HAS_KERNEL_ENTRY;
+	if (read_u32le(file + kernel.command_off) == LC_SEGMENT_64)
+		out->inspection_flags |= XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT;
 	return 0;
 }
 

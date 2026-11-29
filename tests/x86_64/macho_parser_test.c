@@ -279,6 +279,37 @@ static int expect_fileset_ok(const char *name, unsigned int outer_subtype,
 	return 0;
 }
 
+static int expect_fileset_first_command(int segment_first)
+{
+	unsigned char file[FILE_BYTES];
+	unsigned char *kernel = file + FILESET_KERNEL_OFF;
+	unsigned int leading_bytes = segment_first ? 0 : FILESET_KERNEL_COMMAND_SIZE;
+	unsigned int segment_bytes = 72;
+	unsigned char *segment = kernel + HEADER_SIZE + leading_bytes;
+	struct xnu_macho_x86_64_info info;
+	int err;
+
+	make_valid_fileset(file, CPU_SUBTYPE_X86_64_ALL, CPU_SUBTYPE_X86_64_ALL);
+	put_u32(kernel + 16, segment_first ? 1 : 2);
+	put_u32(kernel + 20, leading_bytes + segment_bytes);
+	put_u32(segment, LC_SEGMENT_64);
+	put_u32(segment + 4, segment_bytes);
+	put_name(segment + 8, "__TEXT");
+	put_u64(segment + 24, 0xffffff8000200000ULL);
+	put_u64(segment + 32, 4096);
+	put_u64(segment + 40, FILESET_KERNEL_OFF);
+	put_u64(segment + 48, 4096);
+	err = xnu_macho_x86_64_parse(file, FILE_BYTES, &info);
+	if (err || info.kernel_entry_segment_count != 1 ||
+	    !!(info.inspection_flags & XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT) !=
+	    segment_first) {
+		fprintf(stderr, "FAIL: first embedded command metadata (segment_first=%d)\n",
+			segment_first);
+		return 1;
+	}
+	return 0;
+}
+
 static void append_command(unsigned char *file, unsigned int command,
 			   unsigned int command_size)
 {
@@ -1245,6 +1276,8 @@ int main(void)
 	failures += expect_fileset_ok("exact kernel ID among other entries",
 				      CPU_SUBTYPE_X86_64_ALL,
 				      CPU_SUBTYPE_X86_64_ALL, 1, 32U);
+	failures += expect_fileset_first_command(0);
+	failures += expect_fileset_first_command(1);
 	failures += expect_rejected("truncated header", -XNU_MACHO_X86_64_PARSE_ENOEXEC,
 				    HEADER_SIZE - 1, NULL);
 	failures += expect_rejected("wrong CPU type", -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP,

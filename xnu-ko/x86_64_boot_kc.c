@@ -45,7 +45,8 @@ int xnu_x86_boot_kc_validate(
 	xnu_boot_u64 outer_text_vmaddr)
 {
 	const unsigned int flags = XNU_MACHO_X86_64_IS_FILESET |
-				   XNU_MACHO_X86_64_HAS_KERNEL_ENTRY;
+				   XNU_MACHO_X86_64_HAS_KERNEL_ENTRY |
+				   XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT;
 	const struct xnu_macho_x86_64_fixup_extent *fixups;
 	const struct xnu_macho_x86_64_segment *first;
 	struct xnu_x86_expected_mapping mappings[3];
@@ -76,7 +77,7 @@ int xnu_x86_boot_kc_validate(
 	if (mappings[0].pa != args->KC_hdrs_vaddr)
 		return -ERANGE;
 
-	/* The first embedded segment must describe the inner header itself. */
+	/* The first embedded command is a segment describing the inner header. */
 	first = &fileset->segments[0];
 	kernel_header = MACH_HEADER_64_BYTES + fileset->kernel_entry_sizeofcmds;
 	if (!fileset->kernel_entry_segment_count ||

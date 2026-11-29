@@ -43,7 +43,8 @@ static const struct xnu_x86_page_table_snapshot snapshot = {
 
 static const struct xnu_macho_x86_64_info observed_layout = {
 	.inspection_flags = XNU_MACHO_X86_64_IS_FILESET |
-			    XNU_MACHO_X86_64_HAS_KERNEL_ENTRY,
+			    XNU_MACHO_X86_64_HAS_KERNEL_ENTRY |
+			    XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT,
 	.load_command_bytes = 0x4000,
 	.kernel_entry_sizeofcmds = 4904,
 	.kernel_entry_segment_count = 14,
@@ -113,6 +114,10 @@ int main(void)
 					&observed_layout, OUTER_TEXT_VA) == -ERANGE);
 	args.kslide = OWNED_PA;
 
+	changed = observed_layout;
+	changed.inspection_flags &= ~XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&changed, OUTER_TEXT_VA) == -EOPNOTSUPP);
 	changed = observed_layout;
 	changed.kernel_entry_vmaddr += PAGE_BYTES;
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,

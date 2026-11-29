@@ -162,6 +162,28 @@ class OtaInventoryTests(unittest.TestCase):
         self.assertEqual(unavailable["mapping_status"], "unmapped")
         self.assertNotIn("sha256", unavailable)
 
+    def test_pinned_entry_window_requirement_checks_mapping_extent_and_digest(self):
+        valid = {"fileset_thread_entry_window": {
+            "mapping_status": "mapped",
+            "window_status": "complete",
+            "segment": "__HIB",
+            "file_offset": AUDIT["TARGET_ENTRY_WINDOW_FILE_OFFSET"],
+            "requested_bytes": AUDIT["ENTRY_WINDOW_BYTES"],
+            "bytes": AUDIT["ENTRY_WINDOW_BYTES"],
+            "sha256": "a" * 64,
+        }}
+        AUDIT["require_target_entry_window"](valid)
+        for change in (
+            {"window_status": "mapping_unavailable"},
+            {"file_offset": "0x0000000000000400"},
+            {"bytes": 31},
+            {"sha256": "not-a-digest"},
+        ):
+            with self.subTest(change=change):
+                window = {**valid["fileset_thread_entry_window"], **change}
+                with self.assertRaisesRegex(AUDIT["AuditError"], "pinned BootKC entry window"):
+                    AUDIT["require_target_entry_window"]({"fileset_thread_entry_window": window})
+
     def test_installed_delta_requires_the_matching_base_digest(self):
         base = b"prerequisite boot collection"
         one = b"\x01\x00\x00\x00\x00\x00\x00\x00"

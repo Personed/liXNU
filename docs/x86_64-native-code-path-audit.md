@@ -81,7 +81,10 @@ digest, never the bytes themselves. An unavailable mapping produces no digest.
 This compact fingerprint can identify the inspected entry window across runs;
 it does not authenticate the image, disassemble the bytes, establish their
 semantics, or prove that the loader entered them. `boot_verified` remains
-`false`.
+`false`. Both pinned OTA CI jobs pass `--require-entry-window`, which requires
+the complete 32-byte window at the documented `__HIB` offset. Other audit
+invocations retain the explicit unavailable statuses and do not require a
+digest.
 
 Reproduce both steps from the checkout with a local copy of the OTA:
 

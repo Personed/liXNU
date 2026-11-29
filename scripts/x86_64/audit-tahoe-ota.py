@@ -47,6 +47,7 @@ NAMED_PAYLOADS = {PAYLOAD_ROOT / name for name in ("data_payload", "firmlinks_pa
 PAYLOAD_PART = re.compile(r"payload\.\d+(?:\.(?:yaa|aar|aea))?", re.ASCII)
 MAX_REPORT_ENTRIES = 32
 ENTRY_WINDOW_BYTES = 32
+TARGET_ENTRY_WINDOW_FILE_OFFSET = "0x000000000126c000"
 STAGE_TOOL = Path(__file__).resolve().parents[2] / "tools/dev/x86_64/plan-bootkc-stage.py"
 # The proposed 80 MiB reservation used by the target 25G342 placement audit.
 STAGE_PA = "0x02000000"
@@ -326,6 +327,22 @@ def inspect_entry_window(image, mapping, segments, window_bytes=ENTRY_WINDOW_BYT
     return result
 
 
+def require_target_entry_window(boot_report):
+    """Require the documented fingerprint when checking the pinned 25G342 OTA."""
+    window = boot_report.get("fileset_thread_entry_window") if isinstance(boot_report, dict) else None
+    if not isinstance(window, dict):
+        raise AuditError("pinned BootKC entry window is missing")
+    if (window.get("mapping_status") != "mapped"
+            or window.get("window_status") != "complete"
+            or window.get("segment") != "__HIB"
+            or window.get("file_offset") != TARGET_ENTRY_WINDOW_FILE_OFFSET
+            or window.get("requested_bytes") != ENTRY_WINDOW_BYTES
+            or window.get("bytes") != ENTRY_WINDOW_BYTES
+            or not isinstance(window.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", window["sha256"])):
+        raise AuditError("pinned BootKC entry window does not match the complete 25G342 __HIB range")
+
+
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,
                             audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
                             audit_kernel_entry=False):
@@ -469,7 +486,7 @@ def compare_declared_delta_result(boot, delta):
 
 def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None,
             base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
-            audit_kernel_entry=False):
+            audit_kernel_entry=False, require_entry_window=False):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         # Verify the pinned object before asking zipfile to read its directory.
@@ -524,6 +541,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
         report.update(result)
         if inspector is not None and "error" in result["ota_boot_collection"]:
             raise AuditError(result["ota_boot_collection"]["error"])
+        if require_entry_window:
+            require_target_entry_window(report.get("ota_boot_collection"))
 
 
 def download(path):
@@ -550,6 +569,8 @@ def main():
                         help="also check the pinned release banner in the embedded kernel")
     parser.add_argument("--audit-kernel-entry", action="store_true",
                         help="also report the outer and embedded LC_UNIXTHREAD RIP mappings")
+    parser.add_argument("--require-entry-window", action="store_true",
+                        help="require the complete 32-byte mapped entry window in the pinned 25G342 OTA")
     parser.add_argument("--rehearse-staging", action="store_true",
                         help="copy the BootKC into a private userspace buffer for readback checks")
     parser.add_argument("--base-system-root", type=Path,
@@ -562,6 +583,8 @@ def main():
         parser.error("--audit-kernel-identity requires --fileset-inspector")
     if args.audit_kernel_entry and inspector is None:
         parser.error("--audit-kernel-entry requires --fileset-inspector")
+    if args.require_entry_window and not args.audit_kernel_entry:
+        parser.error("--require-entry-window requires --audit-kernel-entry")
     if args.rehearse_staging and inspector is None:
         parser.error("--rehearse-staging requires --fileset-inspector")
 
@@ -578,7 +601,8 @@ def main():
             inspect(args.archive, report, inspector=inspector, base_root=args.base_system_root,
                     audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
                     audit_kernel_identity=args.audit_kernel_identity,
-                    audit_kernel_entry=args.audit_kernel_entry)
+                    audit_kernel_entry=args.audit_kernel_entry,
+                    require_entry_window=args.require_entry_window)
         else:
             with tempfile.TemporaryDirectory(prefix="lixnu-tahoe-ota-") as directory:
                 archive = Path(directory) / "intel-ota.zip"
@@ -586,7 +610,8 @@ def main():
                 inspect(archive, report, inspector=inspector, base_root=args.base_system_root,
                         audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
                         audit_kernel_identity=args.audit_kernel_identity,
-                        audit_kernel_entry=args.audit_kernel_entry)
+                        audit_kernel_entry=args.audit_kernel_entry,
+                        require_entry_window=args.require_entry_window)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

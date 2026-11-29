@@ -129,6 +129,22 @@ chain interpretation, and executable mappings require separate checks.
 
 ## Rehearsing BootKC copies
 
+Build the current fileset inspector and generate an inventory with the outer
+segment table. The pinned OTA audit can also rehearse the copy directly from
+its temporary boot member.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror \
+  tools/dev/x86_64/xnu-fileset-metadata.c xnu-ko/macho_parse_x86_64.c \
+  -o /tmp/xnu-fileset-metadata
+python3 scripts/x86_64/audit-tahoe-ota.py --download \
+  --fileset-inspector /tmp/xnu-fileset-metadata --rehearse-staging \
+  > tahoe-intel-ota.json
+```
+
+With the generated inventory and its matching BootKC file, run the planner
+directly to choose a different reservation or slide.
+
 ```sh
 python3 tools/dev/x86_64/plan-bootkc-stage.py tahoe-intel-ota.json \
   --bootkc /path/to/BootKernelExtensions.kc \

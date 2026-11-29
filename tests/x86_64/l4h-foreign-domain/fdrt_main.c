@@ -431,11 +431,13 @@ static int fdrt_foreign_negative_tests(struct fdrt_state *s)
 
 	/* These bits are unused by the probes.  The test owner values are
 	 * cooperative harness identifiers, just like the probe owners. */
-	FDRT_NEG_CHECK(fdrt_foreign_owner_byte(cpu, 3) || fdrt_foreign_owner_byte(cpu, 4) ||
-		       fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK),
-		       "foreign negative baseline dirty cpu=%d owners=%x/%x bits=%lx",
+	if (fdrt_foreign_owner_byte(cpu, 3) || fdrt_foreign_owner_byte(cpu, 4) ||
+	    fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK)) {
+		pr_err("FDRT: FAIL foreign negative baseline dirty cpu=%d owners=%x/%x bits=%lx\n",
 		       cpu, fdrt_foreign_owner_byte(cpu, 3), fdrt_foreign_owner_byte(cpu, 4),
 		       fdrt_foreign_bits_present(cpu, FDRT_NEG_MASK));
+		return -EIO;
+	}
 
 	FDRT_NEG_INVALID_OP(l4h_foreign_events_claim(0, FDRT_NEG_OWNER), "zero-mask claim");
 	FDRT_NEG_INVALID_OP(l4h_foreign_events_release(0, FDRT_NEG_OWNER), "zero-mask release");
@@ -455,6 +457,26 @@ static int fdrt_foreign_negative_tests(struct fdrt_state *s)
 	FDRT_NEG_LEGACY_INVALID(0, "zero-mask collect");
 	FDRT_NEG_LEGACY_INVALID(1ull << 31, "low-out-of-range collect");
 	FDRT_NEG_LEGACY_INVALID(1ull << 40, "high-out-of-range collect");
+	FDRT_NEG_INVALID_OP(l4h_foreign_events_claim(FDRT_NEG_BIT0 | (1ull << 31), FDRT_NEG_OWNER),
+			    "mixed-low claim");
+	FDRT_NEG_INVALID_OP(l4h_foreign_events_claim(FDRT_NEG_BIT0 | (1ull << 40), FDRT_NEG_OWNER),
+			    "mixed-high claim");
+	FDRT_NEG_CHECK(l4h_foreign_events_claim(FDRT_NEG_BIT0, FDRT_NEG_OWNER),
+		       "foreign mixed-release setup claim failed cpu=%d", cpu);
+	FDRT_NEG_INVALID_OP(l4h_foreign_events_release(FDRT_NEG_BIT0 | (1ull << 31), FDRT_NEG_OWNER),
+			    "mixed-low release");
+	__atomic_or_fetch(&l4h_vcpus[cpu].ntfn_pending, FDRT_NEG_BIT0, __ATOMIC_RELEASE);
+	FDRT_NEG_INVALID_COLLECT(FDRT_NEG_BIT0 | (1ull << 31), FDRT_NEG_OWNER,
+				 "mixed-low collect");
+	FDRT_NEG_INVALID_COLLECT(FDRT_NEG_BIT0 | (1ull << 40), FDRT_NEG_OWNER,
+				 "mixed-high collect");
+	out = 0;
+	FDRT_NEG_CHECK(l4h_foreign_events_collect_owned(FDRT_NEG_BIT0, FDRT_NEG_OWNER, &out) ||
+		       out != FDRT_NEG_BIT0 || fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT0),
+		       "foreign mixed setup collect failed cpu=%d out=%lx bits=%lx",
+		       cpu, out, fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT0));
+	FDRT_NEG_CHECK(l4h_foreign_events_release(FDRT_NEG_BIT0, FDRT_NEG_OWNER),
+		       "foreign mixed setup release failed cpu=%d", cpu);
 	pr_info("FDRT: foreign invalid input rejected cpu=%d\n", cpu);
 
 	__atomic_or_fetch(&l4h_vcpus[cpu].ntfn_pending, FDRT_NEG_BIT0, __ATOMIC_RELEASE);
@@ -526,6 +548,12 @@ static int fdrt_foreign_negative_tests(struct fdrt_state *s)
 		       "foreign partial setup release failed cpu=%d", cpu);
 	FDRT_NEG_CHECK(l4h_foreign_events_claim(FDRT_NEG_BIT1, FDRT_NEG_OTHER),
 		       "foreign partial setup claim failed cpu=%d", cpu);
+	ret = l4h_foreign_events_release(FDRT_NEG_MASK, FDRT_NEG_OWNER);
+	FDRT_NEG_CHECK(!ret, "foreign mixed-owner release owner accepted cpu=%d", cpu);
+	FDRT_NEG_CHECK(fdrt_foreign_owner_byte(cpu, 3) != FDRT_NEG_OWNER ||
+		       fdrt_foreign_owner_byte(cpu, 4) != FDRT_NEG_OTHER,
+		       "foreign mixed-owner release mutated owners cpu=%d owners=%x/%x",
+		       cpu, fdrt_foreign_owner_byte(cpu, 3), fdrt_foreign_owner_byte(cpu, 4));
 	out = 1;
 	ret = l4h_foreign_events_collect_owned(FDRT_NEG_MASK, FDRT_NEG_OWNER, &out);
 	FDRT_NEG_CHECK(!ret, "foreign partial-owner collect accepted cpu=%d", cpu);

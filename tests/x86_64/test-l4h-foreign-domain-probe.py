@@ -273,6 +273,15 @@ def main() -> None:
     need(runtime, "WRITE_ONCE(s->shared_words[0], 1UL)", "runtime probe lacks timer release marker")
     need(runtime, "fdrt_rdtsc() < s->timer_deadline", "runtime probe lacks timer deadline causality")
     need(runtime, "l4h_timer_arm(s->timer_saved_deadline)", "runtime probe does not restore the Linux vCPU deadline")
+    sd_signal = runtime.split("static int fdrt_signal_thread", 1)[1].split("static const int fdrt_pt_level_obj", 1)[0]
+    if "l4h_signal(s->foreign_signal)" not in sd_signal or "L4H_VCPU_IPI" in sd_signal:
+        fail("single-domain probe does not use the attributed foreign notification cap")
+    for phrase in [
+        "FDRT_SD_FOREIGN_BADGE (1ull << 34)", "sd foreign probe observed",
+        "sd linux IPI deferred", "controlled_window", "atomic_set(&s->signal_arm, 0)",
+        "l4h_poll_events();\n\t\t\tatomic_set(&s->signal_arm, 1)",
+    ]:
+        need(runtime, phrase, f"single-domain attributed probe missing {phrase}")
     for phrase in [
         "fdrt_md_rollback_validation", "fdrt_md_concurrency_validation", "FDRT_MD_INJECT_AFTER_VSPACE",
         "FDRT_MD_INJECT_AFTER_MAPPINGS", "FDRT_MD_INJECT_AFTER_OBJECTS", "FDRT_MD_INJECT_AFTER_CONFIGURE",
@@ -320,6 +329,7 @@ def main() -> None:
     harness = (ROOT / "tests/x86_64/run-l4h-real-probe.sh").read_text()
     need(harness, "L4H_DOM0_VCPUS=3", "real harness does not provision a control vCPU plus two foreign dom0 vCPUs")
     need(harness, "grep -aq \"FDRT: FAIL\"", "real harness does not reject probe failure markers")
+    need(harness, "WARNING:|use-after-free|refcount_t:", "real harness does not reject kernel warning evidence")
     need(harness, "rm -f build/qemu.log", "real harness does not remove stale QEMU evidence")
     need(harness, "init runtime complete|FAIL runtime insmod", "real harness does not stop at a terminal init marker")
     init = (ROOT / "tests/x86_64/l4h-foreign-domain/init-fdrt").read_text()

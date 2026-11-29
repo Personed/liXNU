@@ -401,6 +401,20 @@ diff --git a/osfmk/x86_64/loose_ends.c b/osfmk/x86_64/loose_ends.c
  	mfence();
  
  	while (pa < bound) {
+@@ -864,6 +907,13 @@
+ 	int             cachelines_to_flush;
+ 
+ 	cacheline_size = cpuid_infop->cache_linesize;
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (cacheline_size <= 0 || (uint64_t)cacheline_size > PAGE_SIZE ||
++	    (cacheline_size & (cacheline_size - 1)) ||
++	    !linux_hosted_phys_contains(i386_ptob(pa), PAGE_SIZE)) {
++		panic("physical page cache flush outside hosted reservation");
++	}
++#endif
+ 	if (cacheline_size == 0) {
+ 		panic("cacheline_size=0 cpuid_infop=%p", cpuid_infop);
+ 	}
 diff --git a/osfmk/x86_64/copyio.c b/osfmk/x86_64/copyio.c
 --- a/osfmk/x86_64/copyio.c
 +++ b/osfmk/x86_64/copyio.c

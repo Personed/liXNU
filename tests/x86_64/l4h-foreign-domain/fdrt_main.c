@@ -461,6 +461,9 @@ static int fdrt_foreign_negative_tests(struct fdrt_state *s)
 	legacy = l4h_foreign_events_collect(FDRT_NEG_BIT0);
 	FDRT_NEG_CHECK(legacy != FDRT_NEG_BIT0,
 		       "foreign unclaimed legacy collect cpu=%d legacy=%lx", cpu, legacy);
+	FDRT_NEG_CHECK(fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT0),
+		       "foreign unclaimed legacy collect did not consume cpu=%d bits=%lx",
+		       cpu, fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT0));
 	FDRT_NEG_CHECK(l4h_foreign_events_claim(FDRT_NEG_BIT0, FDRT_NEG_OWNER),
 		       "foreign legacy-test claim failed cpu=%d", cpu);
 	__atomic_or_fetch(&l4h_vcpus[cpu].ntfn_pending, FDRT_NEG_BIT0, __ATOMIC_RELEASE);
@@ -481,6 +484,9 @@ static int fdrt_foreign_negative_tests(struct fdrt_state *s)
 	FDRT_NEG_CHECK(l4h_foreign_events_collect_owned(FDRT_NEG_BIT0, FDRT_NEG_OWNER, &out) ||
 		       out != FDRT_NEG_BIT0,
 		       "foreign owner collect failed cpu=%d out=%lx", cpu, out);
+	FDRT_NEG_CHECK(fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT0),
+		       "foreign owner collect did not consume cpu=%d bits=%lx",
+		       cpu, fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT0));
 	FDRT_NEG_CHECK(l4h_foreign_events_release(FDRT_NEG_BIT0, FDRT_NEG_OWNER),
 		       "foreign legacy-test release failed cpu=%d", cpu);
 	pr_info("FDRT: foreign legacy unclaimed compatibility PASS cpu=%d\n", cpu);
@@ -531,10 +537,16 @@ static int fdrt_foreign_negative_tests(struct fdrt_state *s)
 	FDRT_NEG_CHECK(l4h_foreign_events_collect_owned(FDRT_NEG_BIT0, FDRT_NEG_OWNER, &out) ||
 		       out != FDRT_NEG_BIT0,
 		       "foreign multi-bit owner collect bit0 failed cpu=%d out=%lx", cpu, out);
+	FDRT_NEG_CHECK(fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT0),
+		       "foreign multi-bit bit0 collect did not consume cpu=%d bits=%lx",
+		       cpu, fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT0));
 	out = 0;
 	FDRT_NEG_CHECK(l4h_foreign_events_collect_owned(FDRT_NEG_BIT1, FDRT_NEG_OTHER, &out) ||
 		       out != FDRT_NEG_BIT1,
 		       "foreign multi-bit owner collect bit1 failed cpu=%d out=%lx", cpu, out);
+	FDRT_NEG_CHECK(fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT1),
+		       "foreign multi-bit bit1 collect did not consume cpu=%d bits=%lx",
+		       cpu, fdrt_foreign_bits_present(cpu, FDRT_NEG_BIT1));
 	FDRT_NEG_CHECK(l4h_foreign_events_release(FDRT_NEG_BIT0, FDRT_NEG_OWNER) ||
 		       l4h_foreign_events_release(FDRT_NEG_BIT1, FDRT_NEG_OTHER),
 		       "foreign multi-bit final release failed cpu=%d", cpu);

@@ -52,6 +52,7 @@ def main():
         "exact artifact/source/config identity",
         "KPTI user/kernel transition mappings",
         "production exception and syscall ownership design",
+        "no C callback while foreign state is active",
         "scrub, exact-generation release, or reboot-scoped quarantine",
         "unmodified XNU code resumes its own canary and `_vstart` setup",
         "wrong bootstrap-table rebase state",

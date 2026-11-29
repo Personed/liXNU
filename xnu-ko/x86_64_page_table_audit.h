@@ -31,7 +31,10 @@ struct xnu_x86_page_table_snapshot {
  * Malformed or nonzero-absent entries return -ENOEXEC, addresses outside the
  * configured physical width return -EOVERFLOW, unaligned large leaves return
  * -EINVAL, and tables or leaves outside the snapshot/owned extent return
- * -ERANGE. Unsupported leaf levels return -EOPNOTSUPP.
+ * -ERANGE. Unsupported leaf levels return -EOPNOTSUPP. The full audit may
+ * allocate temporary leaf-overlap tracking memory proportional to the
+ * snapshot entry count and returns -ENOMEM if allocation fails; kernel
+ * callers must therefore use a sleepable context.
  *
  * This checks physical coverage. The caller still owns pinning, mapping
  * permissions and virtual layout, and must keep the verified tables stable

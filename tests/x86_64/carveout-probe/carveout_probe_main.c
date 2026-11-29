@@ -52,6 +52,7 @@ static int stage_bootkc_image(void)
 	const struct firmware *firmware;
 	u8 *image = memory + BOOTKC_IMAGE_OFFSET;
 	unsigned long test_offset = BOOTKC_IMAGE_BYTES / 2;
+	unsigned long i;
 	int err;
 
 	if (bytes != SZ_128M)
@@ -84,8 +85,14 @@ static int stage_bootkc_image(void)
 		goto out;
 	}
 	image_written = true;
-	memset(image, 0xa5, BOOTKC_IMAGE_BYTES);
-	memcpy(image, firmware->data, BOOTKC_IMAGE_BYTES);
+	for (i = 0; i < BOOTKC_IMAGE_BYTES; i++)
+		image[i] = firmware->data[i] ^ 0xff;
+	memcpy(image, firmware->data, BOOTKC_IMAGE_BYTES - 1);
+	if (!memcmp(image, firmware->data, BOOTKC_IMAGE_BYTES)) {
+		err = -EIO;
+		goto out;
+	}
+	image[BOOTKC_IMAGE_BYTES - 1] = firmware->data[BOOTKC_IMAGE_BYTES - 1];
 	if (memcmp(image, firmware->data, BOOTKC_IMAGE_BYTES)) {
 		err = -EIO;
 		goto out;
@@ -100,7 +107,7 @@ static int stage_bootkc_image(void)
 		err = -EIO;
 		goto out;
 	}
-	pr_info("LIXNU_BOOTKC staged base=%#llx image_bytes=%lu readback=matched corruption=detected\n",
+	pr_info("LIXNU_BOOTKC staged base=%#llx image_bytes=%lu readback=matched omission=detected corruption=detected\n",
 		(unsigned long long)base, BOOTKC_IMAGE_BYTES);
 out:
 	release_firmware(firmware);

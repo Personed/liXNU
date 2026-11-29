@@ -129,6 +129,10 @@ for attempt in 1 2; do
   /bin/busybox rmmod carveout_probe
   test ! -e /sys/module/carveout_probe
 done
+if [ -n "$stage_arg" ]; then
+  actual=$(/bin/busybox sha256sum /lib/firmware/lixnu/staged-bootkc.bin)
+  test "${actual%% *}" = "$expected"
+fi
 echo LIXNU_CARVEOUT_VM_PASS
 /bin/busybox poweroff -f
 INIT
@@ -198,7 +202,7 @@ for ((i=index; i<${#events[@]}; i+=2)); do
   base=${base% bytes=*}
   "$stage/check-layout" "$base" "$bytes"
   if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
-    grep -F "LIXNU_BOOTKC staged base=$base image_bytes=67600384 readback=matched corruption=detected" \
+    grep -F "LIXNU_BOOTKC staged base=$base image_bytes=67600384 readback=matched omission=detected corruption=detected" \
       "$stage/serial.txt" >/dev/null
   fi
 done

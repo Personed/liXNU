@@ -313,7 +313,7 @@ def verify_outer_segment_limit(binary):
     }
     # Accept a userspace fileset beyond the kernel parser's limit of 24.
     segment = segment_report(b"__TEXT", va, 4096, 0, 4096, 5, 5, 0)
-    for count, result, reports in ((25, 0, [segment] * 25), (1025, -95, [])):
+    for count, result in ((25, 0), (1024, 0), (1025, -95)):
         image = bytearray(member + len(minimal) - 128)
         image[:88] = minimal[:88]
         image[member:] = minimal[128:]
@@ -323,7 +323,7 @@ def verify_outer_segment_limit(binary):
         struct.pack_into("<Q", image, 48, member)
         verify(binary, image, {
             **expected, "load_command_count": 1 + count, "load_command_bytes": command_bytes,
-            "outer": {"segment_result": result, "segments": reports},
+            "outer": {"segment_result": result, "segments": [] if result else [segment] * count},
         })
 
 

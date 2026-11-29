@@ -1,0 +1,367 @@
+# x86_64 L4H upstream design-review package
+
+## Status and scope
+
+This is a docs-only upstream-facing package prepared for future design review in `losfair/l4h`. It is derived from liXNU `main` after the validation-only execution-ownership hardening lane and pinned upstream evidence at `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`.
+
+This package authorizes no external submission, no implementation upstream, no provider/host/kernel change, no stable ABI, no XNU execution, no production use, and no physical Intel/AMD support claim. It is a request-for-design-review draft, not a patch series and not a request to merge implementation. Publication outside liXNU requires separate explicit coordination after the checklist below is complete.
+
+Recommended destination: a GitHub design issue or discussion in `losfair/l4h`, modeled after existing upstream design issues such as the pluggable-network design issue. A draft pull request containing only a design document is a secondary option if upstream maintainers prefer document review in PR form. The package should not be posted as an implementation PR.
+
+## How to use this package
+
+The section titled **Upstream-facing draft** is intended to be copied into the future upstream issue/discussion/design document with only formatting adjustments. It is self-contained: upstream reviewers should not need to read liXNU pull-request history to understand the request. The liXNU-local notes after that section are not part of the upstream submission.
+
+## Upstream-facing draft
+
+### Title
+
+Design review request: dynamic foreign-domain VSpace/ASID leases and ownership boundaries
+
+### Status
+
+Draft for design review. No implementation is included or requested. The numeric operation assignments, public ABI status, revocation mode, and root-capability exposure are intentionally unresolved pending upstream feedback.
+
+### Problem and objective
+
+L4H currently gives a Linux guest a finite set of process VSpaces for normal Linux execution. Downstream experiments can borrow those VSpaces for bounded synthetic foreign domains, but that finite pool is not dynamic foreign-domain capacity and must not become a production mechanism. The design goal is an upstream-owned host/vmmgr interface that can create, inspect, revoke, and release independent ASID-bearing foreign-domain VSpace leases without delegating ASID-pool ownership or raw host authority to the guest.
+
+The immediate question is narrow: whether upstream wants a dynamic VSpace/ASID lease interface, and if so which transport, state machine, revocation semantics, capacity accounting, and capability-exposure model it should use. Scheduling, notifications, fault endpoints, and timer multiplexing are dependencies and later design lanes; they are not being bundled into one diffuse implementation request.
+
+### Non-goals of this request
+
+This request does not ask upstream to:
+
+- merge an implementation before the design is accepted;
+- freeze a stable/public ABI;
+- expose raw scheduling primitives, ASID pools, or host capabilities to guest supervisors;
+- treat `/dev/l4hctl` userspace or an ioctl helper as the kernel ownership boundary;
+- execute XNU, support macOS, or make a production/physical-host claim;
+- decide the full timer multiplexing design in this thread;
+- implement provider mediation for every downstream execution operation before VSpace ownership is decided.
+
+### Pinned transport facts that shape the proposal
+
+At upstream commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, the dom0 control device is one 4 KiB page. `struct l4h_ctl_req` starts at offset 0, `struct l4h_ctl_resp` at `L4H_CTL_RESP_OFF` (2048), `struct l4h_ctl_sync` at `L4H_CTL_SYNC_OFF` (2040), and `L4H_CTL_TAKEN_OFF` is 4088. The guest increments `seq`, signals the kick notification, and waits for `done == seq`. The host writes `taken` after consuming request/data state. Some requests can remain unresolved while a newer request replaces them. Bulk bytes use the host-owned control data area, never arbitrary dom0 RAM. `L4H_CTL_VERSION` is 3; unknown operations return `-ENOSYS`, and version changes are needed only when existing meanings/layouts change.
+
+Those facts imply that lease operations need exact little-endian fixed fields, bounded payload sizes, explicit completion ordering in terms of `seq`/`taken`/`done`, and a defined answer for replacement/cancellation. If the shared control page cannot provide those guarantees, upstream should choose an alternate transport rather than letting downstream infer unsafe behavior.
+
+### Proposed ownership split
+
+The proposal has two layers:
+
+1. **Upstream host/vmmgr interface**: owns ASID-bearing root allocation, capacity accounting, revoke/release authority, control-transport ordering, and the decision whether a root capability ever leaves host ownership.
+2. **Guest/provider wrapper**: a kernel-mediated consumer inside the guest/provider. It serializes control transport use and exposes only opaque lease handles to the downstream supervisor. Userspace `/dev/l4hctl` access may exist as a frontend, but it is not the ownership boundary.
+
+The lease handle visible to the downstream supervisor is opaque:
+
+```text
+{lease_id, generation, owner_token, revoke_token, quota_class}
+```
+
+`owner_token` and `revoke_token` are host-generated nonzero full 64-bit generation-checked cooperative ownership tokens. They are not security against a malicious guest kernel and do not replace capability enforcement. The raw ASID-bearing root capability and ASID allocation policy remain host/vmmgr-owned unless upstream deliberately chooses a provider-private root-copy design.
+
+### Required control-transport ownership
+
+The shared control page needs a single kernel-mediated transport owner before lease traffic is safe:
+
+1. only the provider/control-transport component writes the control page, advances `seq`, signals kick, and waits for `done`;
+2. `/dev/l4hctl` userspace becomes a frontend to that owner rather than an independent writer;
+3. lease operations are non-replaceable once written and must reach a terminal result: success, bounded failure, bounded timeout, or explicit host cancellation;
+4. legacy operations must be classified as safely replaceable or made terminally completing before lease traffic is enabled;
+5. mutating lease operations (`CREATE`, `REVOKE`, `RELEASE`) are not caller-cancellable after submission; a waiter may be interrupted locally, but the provider lease registry still consumes the terminal response and owns cleanup;
+6. non-mutating `INFO`/`INSPECT` waits may be locally canceled because their late responses transfer no resource ownership;
+7. queueing must prevent starvation and report backpressure rather than silently dropping lease traffic.
+
+If upstream does not accept this model, the open question is which alternate transport provides equivalent global ordering and terminal-completion semantics.
+
+### Proposed operation set
+
+Exact numeric operation values are intentionally upstream-assigned. Unknown operations must return `-ENOSYS` before interpreting arguments. All integer fields are little-endian; reserved fields are zero.
+
+#### `VSPACE_LEASE_INFO` — capability discovery
+
+Request fields:
+
+| Field | Meaning |
+|---|---|
+| `args[0]` | requested interface minor, initially 1 |
+| `args[1]` | guest/vendor feature bitmask being queried; 0 for baseline |
+| `args[2..5]` | zero, reserved |
+
+Successful response fields:
+
+| Field | Meaning |
+|---|---|
+| `vals[0]` | supported interface minor |
+| `vals[1]` | upstream feature bitmask: dynamic-create, revoke-sync, revoke-hierarchical, root-copy, host-mediated-map, cancellation, completion-progress |
+| `vals[2]` | total dynamic ASID-bearing root capacity visible to this guest |
+| `vals[3]` | currently available capacity |
+| `vals[4]` | per-guest maximum simultaneous leases |
+| `vals[5]` | maximum lease payload bytes supported in `data` |
+| `data[0..]` | capability record: ASID accounting classes if exposed, minimum Linux reserve, alignment, maximum quota-class count, and supported quota classes |
+
+`INFO` is mandatory before any other lease operation. Absence of dynamic-create support must fail closed.
+
+#### `VSPACE_LEASE_CREATE` — reserve/create a lease
+
+Request fields:
+
+| Field | Meaning |
+|---|---|
+| `args[0]` | nonzero upstream-defined quota class |
+| `args[1]` | maximum frames or bytes, aligned to the advertised quantum |
+| `args[2]` | maximum simultaneous mappings |
+| `args[3]` | maximum page-table objects beneath the root |
+| `args[4]` | requested owner/domain identifier, nonzero but not security authority |
+| `args[5]` | flags: allow-hierarchical-revoke, require-root-copy, require-host-mediated-map, no-reuse-during-boot, remaining bits zero |
+| `data[0..]` | optional length-prefixed, versioned little-endian create extension record |
+
+Successful response fields:
+
+| Field | Meaning |
+|---|---|
+| `vals[0]` | nonzero `lease_id` within the guest/host epoch |
+| `vals[1]` | nonzero `generation`; `(lease_id,generation)` is not reused within the host epoch |
+| `vals[2]` | full 64-bit `owner_token` |
+| `vals[3]` | full 64-bit `revoke_token` |
+| `vals[4]` | state, initially `RESERVED` |
+| `vals[5]` | inline payload size, exactly 80 for interface minor 1 |
+| `data[0..79]` | `l4h_vspace_lease_create_resp_v1` payload |
+
+The fixed `vals` deliberately carry identifiers and cleanup tokens outside the versioned payload. If fixed values are valid but payload validation fails, the provider can still use fixed-format `REVOKE` and `RELEASE` cleanup. If fixed values are malformed or cleanup fails, the interface is not implementation-ready and the client must fail closed.
+
+Version-1 payload layout, all little-endian:
+
+| Offset | Type | Meaning |
+|---:|---|---|
+| 0 | `u16` | payload layout version, exactly 1 |
+| 2 | `u16` | payload size in bytes, exactly 80 |
+| 4 | `u32` | payload flags; bit 0 root metadata present, bit 1 hierarchical revoke granted, other bits zero |
+| 8 | `u64` | granted frame/byte capacity |
+| 16 | `u64` | granted simultaneous mapping capacity |
+| 24 | `u64` | granted page-table object capacity |
+| 32 | `u64` | host lease epoch used for reuse diagnostics |
+| 40 | `u64` | root reference kind: 0 host-mediated/no root copy, 1 provider-private root copy authorized, 2 upstream extension; other values invalid |
+| 48 | `u64` | opaque provider-private root reference when kind 1 is granted, otherwise zero; never a userspace or foreign-domain authority handle |
+| 56 | `u64` | granted quota class echo |
+| 64 | `u64` | upstream extension offset within inline data, or zero |
+| 72 | `u64` | upstream extension length in bytes, or zero |
+
+A host that does not implement this exact layout must not return success for interface minor 1. Create is all-or-none: failure after allocation but before response must be rolled back by vmmgr before `done`. Expected errors include `-ENOSPC` for capacity exhaustion, `-EINVAL` for malformed alignment/range/class, `-EPERM` for policy denial, and `-ENOSYS` for missing support.
+
+#### `VSPACE_LEASE_INSPECT` — read-only inspection
+
+Request fields:
+
+| Field | Meaning |
+|---|---|
+| `args[0]` | `lease_id` |
+| `args[1]` | `generation` |
+| `args[2]` | full 64-bit `owner_token` |
+| `args[3..5]` | zero/reserved |
+
+Response fields:
+
+| Field | Meaning |
+|---|---|
+| `vals[0]` | exact state |
+| `vals[1]` | generation actually held by host |
+| `vals[2]` | active mappings |
+| `vals[3]` | frames/bytes consumed |
+| `vals[4]` | page-table objects consumed |
+| `vals[5]` | error/provenance code |
+| `data[0..]` | teardown stage, revocation epoch, owner/domain identifier, quota counters, ASID accounting class, and empty/quiesced diagnostics |
+
+A stale generation must not inspect or mutate the successor lease. Inspect must not expose raw root capability bits unless upstream explicitly authorizes that exposure.
+
+#### `VSPACE_LEASE_REVOKE` — withdraw authority
+
+Request fields:
+
+| Field | Meaning |
+|---|---|
+| `args[0]` | `lease_id` |
+| `args[1]` | `generation` |
+| `args[2]` | full 64-bit `revoke_token` |
+| `args[3]` | full 64-bit `owner_token` |
+| `args[4]` | revocation mode: synchronous-empty-only or hierarchical-verified, intersected with discovered support |
+| `args[5]` | bits 0..15 timeout/ordering class, bits 16..47 revocation attempt number starting at 1, bits 48..63 zero |
+
+Response fields:
+
+| Field | Meaning |
+|---|---|
+| `vals[0]` | resulting state |
+| `vals[1]` | revocation epoch |
+| `vals[2]` | mappings withdrawn, if countable |
+| `vals[3]` | page-table objects withdrawn, if countable |
+| `vals[4]` | completion class: synchronous-complete, deferred-terminal, failed-nonempty, failed-timeout |
+| `vals[5]` | error/provenance code |
+
+Revocation is idempotent only for an exact repeated `(lease_id,generation,revoke_token,attempt)`. A failed revocation is retried with the same tokens and the next monotonically increasing attempt number after the provider repairs the cause. The host must reject zero, non-monotonic, or concurrent attempts without mutation. Revoking authority is not proof that execution stopped or memory is unreachable; quiescence and memory-unreachability proofs remain provider responsibilities before release.
+
+#### `VSPACE_LEASE_RELEASE` — final destruction and accounting release
+
+Request fields:
+
+| Field | Meaning |
+|---|---|
+| `args[0]` | `lease_id` |
+| `args[1]` | `generation` |
+| `args[2]` | full 64-bit `owner_token` |
+| `args[3]` | full 64-bit `revoke_token` |
+| `args[4]` | expected terminal revocation epoch |
+| `args[5]` | zero/reserved |
+
+Response fields:
+
+| Field | Meaning |
+|---|---|
+| `vals[0]` | state, `RELEASED` on success |
+| `vals[1]` | final generation |
+| `vals[2]` | frames/bytes still charged, zero required |
+| `vals[3]` | mappings still charged, zero required |
+| `vals[4]` | page-table objects still charged, zero required |
+| `vals[5]` | ASID/root objects released, normally one |
+
+Release is exactly-once for a generation and succeeds only after revocation, execution quiescence, memory withdrawal, and zero accounting. Underlying resources may be reused only under a fresh generation.
+
+### Host state machine and capacity accounting
+
+The host-visible resource state machine is intentionally narrow:
+
+```text
+ABSENT -> RESERVED -> REVOKING -> REVOKED -> RELEASING -> RELEASED
+              \-> FAILED -> REVOKING
+```
+
+`RESERVED` means capacity/accounting exists but does not imply downstream execution authority. `REVOKING` is terminal-directed; new memory or execution operations fail closed. `REVOKED` means authority is withdrawn but accounting/root destruction may be incomplete. `FAILED` is a diagnostic state after host-side partial failure and must proceed toward revocation. `CONFIGURED` and `ACTIVE` are provider-local execution states, not host facts in this interface. If upstream later adds host-mediated map/configure/enter operations, upstream must extend this state machine explicitly.
+
+Capacity accounting must be independent of the finite Linux process-VSpace pool:
+
+- normal Linux execution keeps at least one usable process VSpace per vCPU plus upstream-required slack;
+- dom0/vmmgr owns ASID pools; ASID allocation authority is not delegated to the guest;
+- each dynamic lease consumes one ASID-bearing root plus explicit quotas for frames/mappings/page-table objects;
+- quotas are per guest and quota class;
+- reuse is allowed only after `RELEASED` and only under a fresh generation;
+- accounting must survive partial create/revoke failure without leaking root, ASID, frame, page-table, capability, or slot charges.
+
+### Control-page ordering
+
+Every operation uses the existing acquire/release ordering model:
+
+1. the transport owner writes request/payload, release-stores the next `seq`, and signals kick;
+2. the host acquires `seq`, copies request/payload, and writes `taken`;
+3. the host performs or defers the operation;
+4. the host writes the terminal response and release-stores `done = seq`;
+5. the guest acquires `done` before reading the response.
+
+Lease requests never use arbitrary dom0 RAM. Small extension records use bounded inline data; future bulk extensions require explicit host-owned data-area rules. Unaligned sizes/capacities fail before mutation.
+
+### Explicit upstream design questions
+
+Upstream feedback is specifically requested on these decisions:
+
+1. Should dynamic foreign-domain VSpace leases exist at all in L4H, or should foreign-domain ownership use a different upstream object model?
+2. Are the semantic operations `INFO`, `CREATE`, `INSPECT`, `REVOKE`, and `RELEASE` sufficient as a first interface, or must host-mediated map/unmap/protect/flush be included before acceptance?
+3. Should lease traffic use the shared control page after adding a single kernel-mediated transport owner, or should upstream define a separate transport/channel?
+4. Are non-replacement and terminal-completion semantics acceptable for mutating lease operations? If not, what cancellation/completion model is authoritative?
+5. Should revocation be synchronous-empty-only, hierarchical-verified, or both? If hierarchical revoke exists, what proof and progress model is authoritative?
+6. Should the raw root capability always remain host-private, be copied into provider-private guest capability space, or remain hidden because memory operations are host-mediated?
+7. Who owns rollback for every partial failure in create/revoke/release and any future host-mediated memory operation?
+8. What exact ASID reserve, per-guest quota, capacity-exposure, and reuse rules should be required?
+9. Should exact operation numbers, quota-class values, payload layout v1, and extension-record versioning be accepted as proposed or modified before implementation?
+10. Is this intended to remain experimental/internal, or is there any path toward a stable/public ABI? The downstream assumption is experimental until upstream says otherwise.
+11. How should deferred completion remain attached to the original `seq`, how is progress inspected, and what happens if the whole dom0 instance exits or reboots during a long operation?
+12. What is the intended relationship between this interface and future execution scheduling, foreign events, fault endpoints, and timer multiplexing ownership?
+
+### Execution/event/fault/timer dependencies, deliberately separated
+
+The VSpace/ASID lease interface is not sufficient for production foreign-domain execution. The future provider also needs design decisions in separate lanes:
+
+- **Scheduling ownership**: provider-mediated TCB/scheduling-context/vCPU binding, priority/budget policy, activation/deactivation, migration or explicit no-migration, and rollback when scheduling objects remain attached.
+- **Foreign-event ownership**: attributed badges/bits, distinction from Linux scheduler IPIs, queue/overflow/loss semantics, inactive-domain wakeup, cross-vCPU interruption, cleanup/drain, and capacity ownership.
+- **Fault-endpoint ownership**: endpoint/reply lifecycle, badges, repairable versus fatal stops, register/FPU synchronization, timeout/cancellation, late-fault drain, and cleanup without losing an outstanding fault.
+- **Timer multiplexing**: ownership of foreign timer state, cancellation/ack semantics, earliest-deadline programming, drift accounting, and interaction with shared per-vCPU timer ownership.
+
+These dependencies constrain the lease lifecycle because memory revoke/release must not happen before execution quiescence, event drain, fault drain, callback completion, and timer cancellation. They should not turn this VSpace/ASID design review into a single unfocused request. This submission asks upstream first to decide the VSpace/ASID ownership interface and to identify which execution interfaces must be reviewed next.
+
+### Downstream validation-only evidence and limitations
+
+A downstream liXNU harness has validated bounded mechanics using the pinned upstream tree and currently exported primitives. This evidence is validation-only and does not prove production ownership.
+
+Validated mechanics include:
+
+- bounded borrowed-VSpace lease lifecycle, memory operations, inspection, generation/token negatives, repeated create/destroy, capacity exhaustion/recovery, and two independent domains;
+- repairable page-fault handling with post-fault markers and fatal exception behavior that does not stop Linux;
+- preempted cancellation, rollback injection, concurrency across independent domains, cross-vCPU foreign preemption, and foreign-event ownership negatives;
+- aggregate activation rollback and multi-context quorum in a harness coordinator;
+- inactive foreign-event retention/coalescing and exactly-once later owner collection in the finite harness representation;
+- cancellation/destroy ordering while a synthetic hostcall callback still uses domain memory;
+- cancellation/destroy with an outstanding controlled fatal fault after preemption;
+- serialized concurrent stop/resume/destroy with exactly-one destroy and no lease/frame residue in the harness.
+
+Pinned QEMU/L4H evidence used upstream commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, the upstream `xapic-nopcid` variant, QEMU TCG, and three dom0 vCPUs. Passing markers included `L4H_REAL_RUNTIME_PROBE_PASS`, `FDRT: lease memory ops PASS`, `FDRT: multi-domain PASS`, `FDRT: aggregate multi-context quorum PASS`, `FDRT: inactive foreign retention/coalescing PASS`, `FDRT: hostcall cancel callback-before-cleanup PASS`, `FDRT: queued fault cancel/destroy PASS`, and `FDRT: concurrent stop/resume/destroy PASS`.
+
+Important limitations:
+
+- finite borrowed Linux process VSpaces are not dynamic production capacity;
+- finite foreign notification bits and cooperative owner bytes are not secure production event ownership;
+- the inactive-event experiment does not provide production inactive-domain wakeup;
+- the aggregate/quorum experiment is not a production multi-context scheduler;
+- synthetic hostcall callbacks are not a production hostcall ABI;
+- controlled fatal-fault cleanup is not proof of every late-fault race;
+- serialized lifecycle operations in the harness are not production concurrent scheduling;
+- shared per-vCPU timer behavior is not foreign timer multiplexing;
+- no XNU execution, stable ABI, production readiness, or physical-host support is established.
+
+### Minimum acceptance criteria before implementation
+
+Before implementation starts, upstream review should provide at least:
+
+1. assigned operation numbers or an explicit alternate transport, preserving unknown-operation `-ENOSYS` behavior;
+2. acceptance or deliberate modification of interface minor 1 payload layouts, little-endian encoding, token representation, and extension-record versioning;
+3. acceptance of the single kernel-mediated control transport owner plus non-replacement/terminal-completion semantics, or an alternate transport with equivalent ordering;
+4. explicit revoke mode, completion class, progress model, retry semantics, and failure ownership;
+5. explicit root-capability privacy/copying decision;
+6. capacity/accounting rules proving the Linux per-vCPU reserve and per-guest quotas;
+7. rollback ownership for every partial failure;
+8. experimental/stable ABI status, with experimental as the default;
+9. confirmation of how lease operations interact with future scheduling/event/fault/timer ownership lanes.
+
+### Required evidence for any later implementation
+
+A future implementation should not be accepted without pinned QEMU/L4H evidence for:
+
+- capability discovery positive and unknown-operation `-ENOSYS` negative;
+- create/inspect/revoke/release positive for two independent foreign domains;
+- capacity exhaustion after preserving the Linux per-vCPU reserve, without starving normal processes;
+- stale generation, wrong owner token, wrong revoke token, double revoke, double release, use-after-revoke, and use-after-release negatives without mutation;
+- repeated create/revoke/release cycles without root/ASID/frame/page-table/capability/slot leaks;
+- no reuse of `(lease_id,generation)` within a host epoch;
+- revocation while execution is active, proving no runnable foreign context or reachable memory remains;
+- completion ordering around `seq`, `taken`, and `done`, including deferred completion and coexistence with non-lease operations;
+- interrupted waiters for mutating operations without ownerless leases or lost cleanup;
+- failure injection at registration, scheduling attach, fault bind, activation, preemption, drain, detach, memory revoke, object cleanup, and release;
+- late fault after preemption/cancel/destroy and timer/notification crossing the same preemption window as dependency-boundary evidence;
+- rollback partial failure with no module-visible leak.
+
+## LiXNU-local submission checklist
+
+Complete this checklist before any external submission:
+
+- [ ] coordinator approval of the exact upstream-facing text;
+- [ ] verify current upstream `losfair/l4h` default branch and whether the pinned commit/design assumptions changed;
+- [ ] check upstream contribution guidance, issue templates, and existing design-issue conventions;
+- [ ] choose one channel: GitHub design issue preferred, upstream discussion if enabled, or docs-only draft PR only if maintainers prefer that form;
+- [ ] replace or annotate the pinned commit if upstream asks for a newer baseline;
+- [ ] remove liXNU-internal shorthand that is not needed by upstream reviewers;
+- [ ] include a concise link/reference list to downstream validation artifacts without presenting them as production evidence;
+- [ ] state explicitly that numeric operation assignment and ABI status are upstream decisions;
+- [ ] state explicitly that no implementation, stable ABI, XNU execution, production use, or physical-host support is being requested or claimed;
+- [ ] obtain separate explicit approval before posting publicly.
+
+## LiXNU-local boundary
+
+This document is coordination material only. It does not itself implement or approve upstream/provider/host changes. It does not authorize external submission. If upstream rejects or substantially modifies the design, liXNU downstream work must continue to fail closed rather than treating the finite borrowed-pool harness as production evidence.

@@ -40,7 +40,7 @@ def compile_check() -> None:
             "#define MODULE_DESCRIPTION(x)\n#define MODULE_LICENSE(x)\n"
         )
         (inc / "linux/printk.h").write_text(
-            "#pragma once\n#define ENOMEM 12\n#define EINVAL 22\n#define EIO 5\n#define ENODEV 19\n#define ETIMEDOUT 110\n"
+            "#pragma once\n#define ENOMEM 12\n#define EINVAL 22\n#define EIO 5\n#define ENODEV 19\n#define ETIMEDOUT 110\n#define EBUSY 16\n"
             "static inline int pr_err(const char *fmt, ...) { (void)fmt; return 0; }\n"
             "static inline int pr_info(const char *fmt, ...) { (void)fmt; return 0; }\n"
         )
@@ -53,7 +53,7 @@ def compile_check() -> None:
         (inc / "linux/atomic.h").write_text(
             "#pragma once\ntypedef struct { int counter; } atomic_t;\n#define ATOMIC_INIT(i) { (i) }\n"
             "static inline int atomic_read(const atomic_t *v) { return v->counter; }\n"
-            "static inline void atomic_set(atomic_t *v, int i) { v->counter = i; }\nstatic inline int atomic_xchg(atomic_t *v, int i) { int old = v->counter; v->counter = i; return old; }\nstatic inline void atomic_inc(atomic_t *v) { v->counter++; }\n"
+            "static inline void atomic_set(atomic_t *v, int i) { v->counter = i; }\nstatic inline int atomic_xchg(atomic_t *v, int i) { int old = v->counter; v->counter = i; return old; }\nstatic inline void atomic_inc(atomic_t *v) { v->counter++; }\nstatic inline int atomic_inc_return(atomic_t *v) { return ++v->counter; }\n"
         )
         (inc / "linux/completion.h").write_text(
             "#pragma once\nstruct completion { unsigned long done; };\n"
@@ -108,7 +108,7 @@ def compile_check() -> None:
             "enum { L4H_OBJ_UNTYPED = 0, L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_NOTIFICATION = 3, L4H_OBJ_CNODE = 4, L4H_OBJ_SCHED_CONTEXT = 5, L4H_OBJ_REPLY = 6, L4H_OBJ_FRAME = 7, L4H_OBJ_PT = 8, L4H_OBJ_PD = 9, L4H_OBJ_PDPT = 10 };\n"
             "enum { L4H_RIGHTS_ALL = 15, L4H_RIGHT_WRITE = 1 };\n"
             "enum { L4H_ERR_FAILED_LOOKUP = 6, L4H_ERR_DELETE_FIRST = 8 };\n"
-            "enum { L4H_PROT_READ = 1, L4H_PROT_WRITE = 2, L4H_PROT_EXEC = 4 };\n"
+            "enum { L4H_PROT_READ = 1, L4H_PROT_WRITE = 2, L4H_PROT_EXEC = 4, L4H_PROT_DEFER_FLUSH = 8 };\n"
             "enum { L4H_NR_PT_LEVELS = 3 };\n"
             "enum { L4H_STOP_NONE = 0, L4H_STOP_SYSCALL, L4H_STOP_PAGEFAULT, L4H_STOP_EXCEPTION, L4H_STOP_INTERRUPT };\n"
             "enum { L4H_UCTX_NONE = 0, L4H_UCTX_FRESH, L4H_UCTX_FAULTED, L4H_UCTX_PREEMPTED };\n"
@@ -128,7 +128,7 @@ def compile_check() -> None:
             "int l4h_cnode_copy(unsigned long, int, unsigned long, int, int);\n"
             "int l4h_cnode_mint(unsigned long, int, unsigned long, int, int, unsigned long);\n"
             "unsigned long l4h_vspace_get(void);\nvoid l4h_vspace_put(unsigned long);\n"
-            "int l4h_page_map(unsigned long, unsigned long, unsigned long, int);\nint l4h_page_unmap(unsigned long);\n"
+            "int l4h_page_map(unsigned long, unsigned long, unsigned long, int);\nint l4h_page_unmap(unsigned long);\nint l4h_vspace_flush(unsigned long);\n"
             "void *l4h_kernel_va_get(unsigned long);\nvoid l4h_kernel_va_put(void *);\nunsigned long l4h_kernel_map_frame(unsigned long, unsigned long);\n"
             "int l4h_pt_map(int, unsigned long, unsigned long, unsigned long);\n"
             "int l4h_tcb_configure_user(unsigned long, unsigned long, unsigned long);\n"
@@ -260,6 +260,8 @@ def main() -> None:
         "l4h_user_sync_seg", "FDRT_GP_FS_BASE 21", "FDRT_GP_GS_BASE 22", "FDRT_USER_FS", "FDRT_USER_GS", "fsgs PASS",
         "l4h_timer_arm", "timer_saved_deadline", "fdrt_restore_timer", "timer PASS",
         "l4h_user_sync_regs", "exc_number != 6", "user exception PASS",
+        "fdrt_lease_create", "fdrt_lease_negative_tests", "lease token/state negatives PASS",
+        "lease inspect PASS", "fdrt_lease_protect_frame", "fdrt_lease_unmap_frame", "FDRT_LEASE_QUOTA_SINGLE",
     ]:
         need(runtime, phrase, f"runtime probe missing {phrase}")
     need(runtime, "shared_words[1]", "runtime probe lacks user-running rendezvous")

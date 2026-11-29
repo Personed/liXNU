@@ -13,6 +13,7 @@ import re
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 from xml.parsers.expat import ExpatError
 import zipfile
@@ -38,6 +39,10 @@ PAYLOAD_ROOT = PurePosixPath("AssetData/payloadv2")
 NAMED_PAYLOADS = {PAYLOAD_ROOT / name for name in ("data_payload", "firmlinks_payload")}
 PAYLOAD_PART = re.compile(r"payload\.\d+(?:\.(?:yaa|aar|aea))?", re.ASCII)
 MAX_REPORT_ENTRIES = 32
+STAGE_TOOL = Path(__file__).resolve().parents[2] / "tools/dev/x86_64/plan-bootkc-stage.py"
+# The proposed 80 MiB reservation used by the target 25G342 placement audit.
+STAGE_PA = "0x02000000"
+STAGE_BYTES = "0x05000000"
 
 
 class AuditError(Exception):
@@ -82,7 +87,24 @@ def inventory(archive):
     return {"zip_entries": len(entries), "matches": groups}
 
 
-def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES, audit_fixups=False):
+def rehearse_staging(collection, report):
+    inventory_path = collection.with_name("staging-inventory.json")
+    inventory_path.write_text(json.dumps({"ota_boot_collection": report}), encoding="utf-8")
+    result = subprocess.run([
+        sys.executable, str(STAGE_TOOL), str(inventory_path), "--bootkc", str(collection),
+        "--slide", STAGE_PA, "--reservation-pa", STAGE_PA, "--reservation-bytes", STAGE_BYTES,
+    ], capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        raise AuditError(f"BootKC copy rehearsal failed: {result.stderr.strip()}")
+    plan = json.loads(result.stdout)
+    return {key: plan[key] for key in (
+        "reservation_pa", "reservation_bytes", "boot_args_fields", "first_free_pa",
+        "placement_count", "copy_rehearsal",
+    )}
+
+
+def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,
+                            audit_fixups=False, stage_copy=False):
     """Copy and inspect the exact OTA boot member, never a patch for the installed System."""
     matches = [entry for entry in archive.infolist() if entry.filename == BOOT_MEMBER]
     if len(matches) != 1:
@@ -131,6 +153,8 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
                     )
             except FixupError as error:
                 raise AuditError(str(error)) from error
+        if stage_copy:
+            report["staging_rehearsal"] = rehearse_staging(collection, report)
 
 
 def probe_delta_base(archive, root):
@@ -209,7 +233,7 @@ def compare_declared_delta_result(boot, delta):
 
 
 def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None,
-            base_root=None, audit_fixups=False):
+            base_root=None, audit_fixups=False, stage_copy=False):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         # Verify the pinned object before asking zipfile to read its directory.
@@ -239,7 +263,7 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
                 result["ota_boot_collection"] = {}
                 try:
                     inspect_boot_collection(archive, inspector, result["ota_boot_collection"],
-                                            audit_fixups=audit_fixups)
+                                            audit_fixups=audit_fixups, stage_copy=stage_copy)
                 except (AuditError, OSError, subprocess.SubprocessError, ValueError, zipfile.BadZipFile) as error:
                     message = str(error) if isinstance(error, AuditError) else "unable to inspect the OTA boot member"
                     result["ota_boot_collection"]["error"] = message
@@ -284,12 +308,16 @@ def main():
                         help="also inspect the OTA boot member with the compiled xnu-fileset-metadata helper")
     parser.add_argument("--audit-fixups", action="store_true",
                         help="also validate the outer fileset's chained rebases")
+    parser.add_argument("--rehearse-staging", action="store_true",
+                        help="copy the BootKC into a private userspace buffer for readback checks")
     parser.add_argument("--base-system-root", type=Path,
                         help="compare the local System volume with the installed BootKC delta's base digest")
     args = parser.parse_args()
     inspector = args.fileset_inspector.resolve() if args.fileset_inspector is not None else None
     if args.audit_fixups and inspector is None:
         parser.error("--audit-fixups requires --fileset-inspector")
+    if args.rehearse_staging and inspector is None:
+        parser.error("--rehearse-staging requires --fileset-inspector")
 
     report = {
         "schema_version": 1,
@@ -302,13 +330,13 @@ def main():
     try:
         if args.archive is not None:
             inspect(args.archive, report, inspector=inspector, base_root=args.base_system_root,
-                    audit_fixups=args.audit_fixups)
+                    audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging)
         else:
             with tempfile.TemporaryDirectory(prefix="lixnu-tahoe-ota-") as directory:
                 archive = Path(directory) / "intel-ota.zip"
                 download(archive)
                 inspect(archive, report, inspector=inspector, base_root=args.base_system_root,
-                        audit_fixups=args.audit_fixups)
+                        audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

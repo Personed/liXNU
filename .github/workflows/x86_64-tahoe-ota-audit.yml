@@ -9,6 +9,8 @@ on:
       - "tests/x86_64/test-audit-tahoe-ota.py"
       - "tests/x86_64/test-inspect-bootkc-fixups.py"
       - "tests/x86_64/test-fileset-metadata.py"
+      - "tests/x86_64/test-plan-bootkc-stage.py"
+      - "tools/dev/x86_64/plan-bootkc-stage.py"
       - "tools/dev/x86_64/xnu-fileset-metadata.c"
       - "xnu-ko/macho_parse_x86_64.c"
       - "xnu-ko/macho_parse_x86_64.h"
@@ -24,6 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 tests/x86_64/test-audit-tahoe-ota.py
       - run: python3 tests/x86_64/test-inspect-bootkc-fixups.py
+      - run: python3 tests/x86_64/test-plan-bootkc-stage.py
 
   inventory-pinned-intel-ota:
     runs-on: macos-26-intel
@@ -42,6 +45,7 @@ jobs:
           python3 scripts/x86_64/audit-tahoe-ota.py --download \
             --fileset-inspector "$RUNNER_TEMP/xnu-fileset-metadata" \
             --audit-fixups \
+            --rehearse-staging \
             --base-system-root / \
             | tee "$RUNNER_TEMP/tahoe-intel-ota.json"
       - uses: actions/upload-artifact@v4

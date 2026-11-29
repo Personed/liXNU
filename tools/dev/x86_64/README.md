@@ -127,6 +127,50 @@ size cover the entire outer Mach-O header and load commands. The tool
 bounds segment extents and section records. Staging, member ownership,
 chain interpretation, and executable mappings require separate checks.
 
+## Rehearsing BootKC copies
+
+Build the current fileset inspector and generate an inventory with the outer
+segment table. The pinned OTA audit can also rehearse the copy directly from
+its temporary boot member.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror \
+  tools/dev/x86_64/xnu-fileset-metadata.c xnu-ko/macho_parse_x86_64.c \
+  -o /tmp/xnu-fileset-metadata &&
+  python3 scripts/x86_64/audit-tahoe-ota.py --download \
+    --fileset-inspector /tmp/xnu-fileset-metadata --rehearse-staging \
+    > tahoe-intel-ota.json
+```
+
+To choose a different reservation or slide, save a local copy of the pinned
+Apple OTA ZIP as `tahoe-intel-ota.zip`. The audit verifies the archive before
+the following command extracts the same member used by the inspector.
+[Pinned Apple OTA](https://updates.cdn-apple.com/2026FallFCS/f3454894-99b2-4749-b569-b52fcfc410ea/com_apple_MobileAsset_MacSoftwareUpdate/f8edc36b86d55418b3534012d22e69c96720f6c3.zip)
+
+```sh
+python3 scripts/x86_64/audit-tahoe-ota.py --archive tahoe-intel-ota.zip \
+  --fileset-inspector /tmp/xnu-fileset-metadata > tahoe-intel-ota.json &&
+  unzip -p tahoe-intel-ota.zip \
+    AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc \
+    > BootKernelExtensions.kc &&
+  python3 tools/dev/x86_64/plan-bootkc-stage.py tahoe-intel-ota.json \
+    --bootkc BootKernelExtensions.kc \
+    --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000
+```
+
+With `--bootkc`, the planner requires the collection's inventoried size and
+SHA-256 before copying segments into private, non-executable process memory.
+It reads back the copied bytes and zero-filled tails and verifies the reported
+file-backed positions of the outer header, embedded kernel header, and outer
+fixup blob. Without `--bootkc`, the command returns the placement plan alone.
+
+The pinned Intel OTA workflow requests the same rehearsal with
+`--rehearse-staging`. The job stages the temporarily extracted boot member
+using the proposed 80 MiB profile and uploads only the JSON report. The
+reported physical addresses describe the proposed layout. Actual Linux
+memory ownership, page-table mappings, fixup application, and boot require
+separate validation.
+
 ## Checking planner/preflight consistency
 
 `tests/x86_64/test-bootkc-planner-preflight.py` is a synthetic userspace

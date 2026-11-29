@@ -70,11 +70,17 @@ directory to fork it intentionally.
 
 To reproduce the Debian 13 CI module pair, install `build-essential`, `git`, `linux-headers-amd64`, and `pahole`.
 Use the same commit, kernel headers, and tool versions as the artifact's build manifest. The builder checks both
-modules byte for byte across two clean build directories before writing them to the new output directory.
+modules and the normalized FKI export table byte for byte across two clean build directories.
 
 ```sh
-bash scripts/ci/build-debian-x86-module-pair.sh /path/to/headers HEAD /usr/src/lixnu ./debian-x86-modules
+KDIR=/path/to/headers
+bash scripts/ci/build-debian-x86-module-pair.sh "$KDIR" HEAD /usr/src/lixnu ./debian-x86-modules
+X86_BOUNDARY_FKI_ARTIFACT_DIR=./debian-x86-modules tests/x86_64/test-boundary-probe-vm.sh "$KDIR"
 ```
+
+For a downloaded CI artifact, run `sha256sum --check --strict SHA256SUMS` in the extracted directory and pass that
+directory as `X86_BOUNDARY_FKI_ARTIFACT_DIR`. The VM runner builds its probe against the paired FKI export table and
+loads the supplied `fki.ko`. The default runner command below builds its own FKI.
 
 ```sh
 bash tests/x86_64/test-launcher.sh

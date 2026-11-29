@@ -98,7 +98,7 @@ jobs:
               fi
               printf '%s=%s\n' "$module" "$vermagic"
             done
-            sha256sum fki.ko xnu.ko > SHA256SUMS
+            sha256sum fki.ko xnu.ko fki.Module.symvers > SHA256SUMS
           ) > "$stage/build-manifest.txt"
       - uses: actions/upload-artifact@v4
         # Keep the build outputs for diagnosis if a later VM check fails.
@@ -111,8 +111,11 @@ jobs:
         run: |
           cp -- "$RUNNER_TEMP/debian13-x86_64-module-build/xnu.ko" xnu-ko/xnu.ko
           tests/x86_64/test-xnu-stub-vm.sh "$KDIR"
-      - name: Test x86_64 host-state boundary on Debian 13
-        run: tests/x86_64/test-boundary-probe-vm.sh "$KDIR"
+      - name: Test the published x86_64 FKI in the Debian 13 host-state boundary VM
+        run: |
+          stage="$RUNNER_TEMP/debian13-x86_64-module-build"
+          (cd "$stage" && sha256sum --check --strict SHA256SUMS)
+          X86_BOUNDARY_FKI_ARTIFACT_DIR="$stage" tests/x86_64/test-boundary-probe-vm.sh "$KDIR"
   build:
     runs-on: ubuntu-24.04-arm
     steps:

@@ -11,11 +11,11 @@ NEGATIVE_RE = re.compile(r"LIXNU_BOOT_STAGE negative_case name=([a-z0-9-]+)")
 PTE_REUSE_RE = re.compile(r"LIXNU_BOOT_STAGE pte_reuse_case name=after-quarantine")
 PTE_RE = re.compile(r"LIXNU_BOOT_PTE (placement_validated|placement_negative|stale_generation|cleanup_fault|audit_pass|mappings_pass|byte_identity|mapping_negative|audit_negative|mutation_checked)\b(.*)")
 EXPECTED_PLACEMENT_NEGATIVES = [
-    "boot-args", "memory-map", "copy", "bootkc-image", "bootstrap", "outside-region",
+    "boot-args", "memory-map", "handoff", "copy", "bootkc-image", "bootstrap", "outside-region",
 ]
 EXPECTED_PLACEMENT_CONFLICTS = {
-    "boot-args": "7", "memory-map": "8", "copy": "2",
-    "bootkc-image": "6", "bootstrap": "5", "outside-region": "4294967295",
+    "boot-args": "10", "memory-map": "11", "handoff": "3", "copy": "5",
+    "bootkc-image": "9", "bootstrap": "8", "outside-region": "4294967295",
 }
 EXPECTED_MAPPING_NEGATIVES = [
     "wrong-write", "wrong-user", "wrong-nx", "wrong-pa", "absent", "noncanonical",

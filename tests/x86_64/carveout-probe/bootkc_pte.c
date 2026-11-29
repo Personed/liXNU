@@ -37,7 +37,7 @@
 #define LARGE_SIZE_2M (1ULL << 21)
 
 struct pte_objects {
-	struct xnu_x86_pte_object_span objects[11];
+	struct xnu_x86_pte_object_span objects[13];
 	struct xnu_x86_pte_placement_input input;
 };
 
@@ -52,6 +52,14 @@ static void pte_objects_init(struct pte_objects *plan, u64 base, u64 bytes)
 		{ image, PAGE_SIZE_4K }, XNU_X86_PTE_OBJECT_COPY };
 	plan->objects[n++] = (struct xnu_x86_pte_object_span) {
 		{ image + 0x100000, PAGE_SIZE_4K }, XNU_X86_PTE_OBJECT_COPY };
+	plan->objects[n++] = (struct xnu_x86_pte_object_span) {
+		{ base + BOOTKC_IMAGE_OFFSET + 0x100000, OUTER_HEADER_BYTES },
+		XNU_X86_PTE_OBJECT_HANDOFF };
+	plan->objects[n++] = (struct xnu_x86_pte_object_span) {
+		{ base + KERNEL_HEADER_OFFSET, KERNEL_HEADER_BYTES },
+		XNU_X86_PTE_OBJECT_HANDOFF };
+	plan->objects[n++] = (struct xnu_x86_pte_object_span) {
+		{ base + FIXUPS_OFFSET, FIXUPS_BYTES }, XNU_X86_PTE_OBJECT_HANDOFF };
 	plan->objects[n++] = (struct xnu_x86_pte_object_span) {
 		{ data, DATA_COPY_BYTES }, XNU_X86_PTE_OBJECT_COPY };
 	plan->objects[n++] = (struct xnu_x86_pte_object_span) {
@@ -119,35 +127,42 @@ int bootkc_pte_validate_placement(u64 base, u64 bytes, u64 generation)
 	plan->input.table_image.pa = base;
 	plan->input.early_table_region.pa = base;
 	plan->input.root_pa = base;
-	err = expect_placement_negative("boot-args", &plan->input, -EADDRINUSE, 7);
+	err = expect_placement_negative("boot-args", &plan->input, -EADDRINUSE, 10);
 	if (err)
 		goto out;
 	plan->input = valid;
 	plan->input.table_image.pa = base + PAGE_SIZE_4K;
 	plan->input.early_table_region.pa = base + PAGE_SIZE_4K;
 	plan->input.root_pa = base + PAGE_SIZE_4K;
-	err = expect_placement_negative("memory-map", &plan->input, -EADDRINUSE, 8);
+	err = expect_placement_negative("memory-map", &plan->input, -EADDRINUSE, 11);
 	if (err)
 		goto out;
 	plan->input = valid;
-	plan->input.table_image.pa = base + BOOTKC_IMAGE_OFFSET + DATA_COPY_OFFSET;
+	plan->input.table_image.pa = base + KERNEL_HEADER_OFFSET;
 	plan->input.early_table_region.pa = plan->input.table_image.pa;
 	plan->input.root_pa = plan->input.table_image.pa;
-	err = expect_placement_negative("copy", &plan->input, -EADDRINUSE, 2);
+	err = expect_placement_negative("handoff", &plan->input, -EADDRINUSE, 3);
+	if (err)
+		goto out;
+	plan->input = valid;
+	plan->input.table_image.pa = base + BOOTKC_IMAGE_OFFSET + DATA_COPY_OFFSET + 0x4000;
+	plan->input.early_table_region.pa = plan->input.table_image.pa;
+	plan->input.root_pa = plan->input.table_image.pa;
+	err = expect_placement_negative("copy", &plan->input, -EADDRINUSE, 5);
 	if (err)
 		goto out;
 	plan->input = valid;
 	plan->input.table_image.pa = base + BOOTKC_IMAGE_OFFSET + 0xc00000;
 	plan->input.early_table_region.pa = plan->input.table_image.pa;
 	plan->input.root_pa = plan->input.table_image.pa;
-	err = expect_placement_negative("bootkc-image", &plan->input, -EADDRINUSE, 6);
+	err = expect_placement_negative("bootkc-image", &plan->input, -EADDRINUSE, 9);
 	if (err)
 		goto out;
 	plan->input = valid;
 	plan->input.table_image.pa = base + IMAGE_END_OFFSET;
 	plan->input.early_table_region.pa = plan->input.table_image.pa;
 	plan->input.root_pa = plan->input.table_image.pa;
-	err = expect_placement_negative("bootstrap", &plan->input, -EADDRINUSE, 5);
+	err = expect_placement_negative("bootstrap", &plan->input, -EADDRINUSE, 8);
 	if (err)
 		goto out;
 	plan->input = valid;

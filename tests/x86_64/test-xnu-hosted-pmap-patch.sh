@@ -15,15 +15,19 @@ if [ "$#" -eq 0 ]; then
   curl --fail --silent --show-error --location --max-time 60 \
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/i386_init.c" \
     -o "$SOURCE"
-elif [ "$#" -eq 1 ]; then
+elif [ "$#" -eq 1 ] || [ "$#" -eq 2 ]; then
   cp -- "$1" "$SOURCE"
 else
-  echo "usage: $0 [PINNED_I386_INIT_C]" >&2
+  echo "usage: $0 [PINNED_I386_INIT_C [PINNED_PAL_ROUTINES_C]]" >&2
   exit 2
 fi
-curl --fail --silent --show-error --location --max-time 60 \
-  "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/pal_routines.c" \
-  -o "$PAL"
+if [ "$#" -eq 2 ]; then
+  cp -- "$2" "$PAL"
+else
+  curl --fail --silent --show-error --location --max-time 60 \
+    "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/pal_routines.c" \
+    -o "$PAL"
+fi
 
 check_source() {
   printf '%s  %s\n' '37df8205df9ae1e594bba4642a5f106a44eba3e9f9fc65ffc6c0c725b66ad492' \
@@ -60,4 +64,5 @@ grep -q 'return serial_init();' "$STAGE/pal-native.c"
 "$STAGE/test-boot-memory"
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"
 check_source
+printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -
 test ! -e "$STAGE/osfmk/i386/linux_hosted_boot_memory.h"

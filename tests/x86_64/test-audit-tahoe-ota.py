@@ -30,7 +30,7 @@ class OtaInventoryTests(unittest.TestCase):
                     "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
                     "flavor": 4,
                     "count": 42,
-                    "unslid": "0x0000000000001010",
+                    "declared_rip": "0x0000000000001010",
                 },
                 "segments": [{
                     "name_bytes_hex": name,
@@ -46,7 +46,9 @@ class OtaInventoryTests(unittest.TestCase):
         }
         self.assertEqual(AUDIT["inspect_kernel_entry"](fileset), {
             "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
-            "unslid": "0x0000000000001010",
+            "declared_rip": "0x0000000000001010",
+            "mapping_status": "mapped",
+            "candidate_segment_count": 1,
             "segment": "__TEXT",
             "file_offset": "0x0000000000000210",
             "segment_offset": "0x0000000000000010",
@@ -54,20 +56,22 @@ class OtaInventoryTests(unittest.TestCase):
         })
 
         audit_entry = AUDIT["inspect_kernel_entry"]
-        with self.assertRaisesRegex(AUDIT["AuditError"], "one unique segment"):
-            audit_entry({**fileset, "kernel": {**fileset["kernel"], "segments": [
+        ambiguous = audit_entry({**fileset, "kernel": {**fileset["kernel"], "segments": [
                 *fileset["kernel"]["segments"], fileset["kernel"]["segments"][0],
             ]}})
+        self.assertEqual(ambiguous["mapping_status"], "ambiguous")
         zero_fill = {**fileset, "kernel": {**fileset["kernel"], "thread_entry": {
-            **fileset["kernel"]["thread_entry"], "unslid": "0x0000000000001100",
+            **fileset["kernel"]["thread_entry"], "declared_rip": "0x0000000000001100",
         }}}
-        with self.assertRaisesRegex(AUDIT["AuditError"], "not backed by file bytes"):
-            audit_entry(zero_fill)
+        self.assertEqual(audit_entry(zero_fill)["mapping_status"], "not_file_backed")
         non_executable = {**fileset, "kernel": {**fileset["kernel"], "segments": [{
             **fileset["kernel"]["segments"][0], "initprot": 1,
         }]}}
-        with self.assertRaisesRegex(AUDIT["AuditError"], "outside an executable segment"):
-            audit_entry(non_executable)
+        self.assertEqual(audit_entry(non_executable)["mapping_status"], "not_executable")
+        unmapped = {**fileset, "kernel": {**fileset["kernel"], "thread_entry": {
+            **fileset["kernel"]["thread_entry"], "declared_rip": "0x0000000000003000",
+        }}}
+        self.assertEqual(audit_entry(unmapped)["mapping_status"], "unmapped")
         with self.assertRaisesRegex(AUDIT["AuditError"], "no valid x86_THREAD_STATE64"):
             audit_entry({"kernel": {**fileset["kernel"], "thread_entry": None}})
 

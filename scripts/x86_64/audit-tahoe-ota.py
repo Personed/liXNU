@@ -153,7 +153,7 @@ def inspect_kernel_entry(fileset):
             or entry.get("flavor") != 4 or entry.get("count") != 42):
         raise AuditError("pinned nested kernel has no valid x86_THREAD_STATE64 thread entry")
     try:
-        rip_text = entry["unslid"]
+        rip_text = entry["declared_rip"]
         if not isinstance(rip_text, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", rip_text):
             raise ValueError("entry is not a 64-bit hexadecimal address")
         rip = int(rip_text, 16)
@@ -182,27 +182,42 @@ def inspect_kernel_entry(fileset):
     except (KeyError, TypeError, ValueError) as error:
         raise AuditError(f"invalid nested kernel entry metadata: {error}") from error
 
+    result = {
+        "source": entry["source"],
+        "declared_rip": rip_text,
+        "mapping_status": "unmapped",
+        "candidate_segment_count": len(containing),
+    }
+    if not containing:
+        return result
     if len(containing) != 1:
-        raise AuditError("nested kernel RIP does not map to one unique segment")
+        result["mapping_status"] = "ambiguous"
+        return result
+
     segment, vmaddr, _, fileoff, filesize = containing[0]
     delta = rip - vmaddr
-    if delta >= filesize:
-        raise AuditError("nested kernel RIP is not backed by file bytes")
-    if not segment["initprot"] & 4:
-        raise AuditError("nested kernel RIP is outside an executable segment")
     try:
         name_bytes = bytes.fromhex(segment["name_bytes_hex"])
         name = name_bytes.split(b"\0", 1)[0].decode("ascii")
     except (KeyError, TypeError, ValueError, UnicodeDecodeError) as error:
         raise AuditError("nested entry segment has an invalid name") from error
-    return {
-        "source": entry["source"],
-        "unslid": rip_text,
+    result.update({
         "segment": name,
-        "file_offset": f"0x{fileoff + delta:016x}",
         "segment_offset": f"0x{delta:016x}",
         "segment_initprot": segment["initprot"],
-    }
+    })
+    if delta >= filesize:
+        result["mapping_status"] = "not_file_backed"
+        return result
+    if not segment["initprot"] & 4:
+        result["mapping_status"] = "not_executable"
+        result["file_offset"] = f"0x{fileoff + delta:016x}"
+        return result
+    result.update({
+        "mapping_status": "mapped",
+        "file_offset": f"0x{fileoff + delta:016x}",
+    })
+    return result
 
 
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,

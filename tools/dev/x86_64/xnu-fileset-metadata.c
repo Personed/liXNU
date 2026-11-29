@@ -98,7 +98,7 @@ static void print_fileset(const struct xnu_macho_x86_64_info *info,
 	printf(",\"thread_entry\":");
 	if (info->kernel_entry_has_thread_state64)
 		printf("{\"source\":\"LC_UNIXTHREAD.x86_THREAD_STATE64.RIP\","
-		       "\"flavor\":4,\"count\":42,\"unslid\":\"0x%016" PRIx64 "\"}",
+		       "\"flavor\":4,\"count\":42,\"declared_rip\":\"0x%016" PRIx64 "\"}",
 		       (uint64_t)info->kernel_entry_thread_rip);
 	else
 		printf("null");

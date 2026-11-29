@@ -382,7 +382,7 @@ def verify_thread_entry(binary):
                 "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
                 "flavor": 4,
                 "count": 42,
-                "unslid": "0xffffff8000200010",
+                "declared_rip": "0xffffff8000200010",
             },
             "segments": [{
                 "name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),

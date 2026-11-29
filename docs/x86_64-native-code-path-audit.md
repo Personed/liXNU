@@ -55,10 +55,17 @@ declared delta base. The complete JSON report is preserved from the
 [Archived JSON](evidence/tahoe-intel-ota-25g342.json) · [Intel OTA run](https://github.com/Personed/liXNU/actions/runs/46095414995/job/140825507983)
 
 The pinned OTA auditor also reports the nested kernel's declared
-`LC_UNIXTHREAD.x86_THREAD_STATE64.RIP`. With `--audit-kernel-entry`, it checks
-that the unslid RIP maps to one nested executable segment and file-backed byte,
-then records the segment name and collection file offset. This is declared
-Mach-O metadata and does not establish that XNU has been loaded or entered.
+`LC_UNIXTHREAD.x86_THREAD_STATE64.RIP`. With `--audit-kernel-entry`, it records
+whether the declared RIP maps to one nested executable segment and file-backed
+byte, and reports the segment and collection file offset only when that mapping
+is established. CI inspected the pinned BootKC and found RIP
+`0xffffff00003e8000`; it does not fall within any of the 14 VM segments exposed
+for `com.apple.kernel` (whose `__TEXT` begins at `0xffffff80002e8000`). The
+auditor records this as `mapping_status: "unmapped"` rather than assuming an
+address conversion. The initial report and its downloadable artifact are
+available in [the pinned OTA CI run](https://github.com/Personed/liXNU/actions/runs/46309400720/job/141492126320).
+This is declared Mach-O metadata and does not establish that XNU has been
+loaded or entered.
 
 Reproduce both steps from the checkout with a local copy of the OTA:
 

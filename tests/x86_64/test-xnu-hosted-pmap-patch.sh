@@ -482,6 +482,10 @@ int main(void) {
   dcache_incoherent_io_store64(0x7fff80, 128);
   assert(flushes == 2 && fences == 2);
   assert(addresses[0] == 0x7fff80 && addresses[1] == 0x7fffc0);
+  flushes = fences = 0;
+  dcache_incoherent_io_store64(0x7fff81, 127);
+  assert(flushes == 2 && fences == 2);
+  assert(addresses[0] == 0x7fff81 && addresses[1] == 0x7fffc1);
 #ifdef XNU_LINUX_HOSTED_PMAP
   dcache_incoherent_io_store64(0, 0);
   assert(flushes == 2 && fences == 2);

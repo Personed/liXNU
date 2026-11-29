@@ -121,6 +121,12 @@ docker run "${docker_args[@]}" \
     grep -aq "FDRT: multi-domain preempted cancel PASS" build/qemu.log
     grep -aq "FDRT: multi-domain rollback PASS" build/qemu.log
     grep -aq "FDRT: multi-domain concurrency PASS" build/qemu.log
+    grep -aq "FDRT: aggregate activation rollback PASS" build/qemu.log
+    grep -aq "FDRT: aggregate multi-context quorum PASS" build/qemu.log
+    grep -aq "FDRT: inactive foreign retention/coalescing PASS" build/qemu.log
+    grep -aq "FDRT: hostcall cancel callback-before-cleanup PASS" build/qemu.log
+    grep -aq "FDRT: queued fault cancel/destroy PASS" build/qemu.log
+    grep -aq "FDRT: concurrent stop/resume/destroy PASS" build/qemu.log
     grep -aq "FDRT: multi-domain PASS" build/qemu.log
     grep -aq "FDRT: PASS" build/qemu.log
   '

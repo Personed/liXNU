@@ -15,6 +15,7 @@
 #include <linux/kthread.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/preempt.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
@@ -133,6 +134,7 @@ struct fdrt_lease {
 static atomic_t fdrt_lease_next_id = ATOMIC_INIT(0);
 static atomic_t fdrt_lease_next_generation = ATOMIC_INIT(0x100);
 static atomic_t fdrt_lease_next_token = ATOMIC_INIT(0x2000);
+static atomic_t fdrt_md_order_next = ATOMIC_INIT(0);
 
 
 struct fdrt_state {
@@ -1557,6 +1559,7 @@ enum fdrt_md_inject {
 enum fdrt_md_run_mode {
 	FDRT_MD_RUN_PREEMPT,
 	FDRT_MD_RUN_EXIT,
+	FDRT_MD_RUN_FAULT,
 };
 
 struct fdrt_md_domain {
@@ -1578,6 +1581,11 @@ struct fdrt_md_domain {
 	atomic_t signal_sent;
 	atomic_t noise_arm;
 	struct completion noise_done;
+	struct completion callback_done;
+	atomic_t callback_armed;
+	unsigned long callback_complete_seq;
+	unsigned long cancel_request_seq;
+	unsigned long cleanup_after_callback_seq;
 	int noise_sent;
 	int signal_cpu;
 	int sig_result;
@@ -1598,6 +1606,11 @@ static int fdrt_md_setup(struct fdrt_md_domain *d, enum fdrt_md_inject inject)
 	atomic_set(&d->signal_sent, 0);
 	atomic_set(&d->noise_arm, 0);
 	d->noise_sent = 0;
+	atomic_set(&d->callback_armed, 0);
+	reinit_completion(&d->callback_done);
+	d->callback_complete_seq = 0;
+	d->cancel_request_seq = 0;
+	d->cleanup_after_callback_seq = 0;
 	d->signal_cpu = -1;
 	d->sig_result = 0;
 	d->run_result = 0;
@@ -1732,6 +1745,15 @@ static int fdrt_md_runner(void *data)
 			if (fdrt_lease_run(s, d->gp))
 				goto out;
 			if (s->u.stop != L4H_STOP_INTERRUPT) {
+				if (d->run_mode == FDRT_MD_RUN_FAULT &&
+				    s->u.stop == L4H_STOP_EXCEPTION && s->u.exc_number == 6) {
+					if (!d->preempts) {
+						pr_err("FDRT: FAIL md fault without prior preempt\n");
+						goto out;
+					}
+					err = 0;
+					goto out;
+				}
 				if (s->u.stop == L4H_STOP_SYSCALL && d->gp[L4H_GP_AX] == FDRT_SYS_EXIT &&
 				    d->gp[L4H_GP_DI] == d->magic) {
 					if (d->run_mode == FDRT_MD_RUN_PREEMPT) {
@@ -1980,8 +2002,20 @@ static int fdrt_md_cleanup_thread(void *data)
 	struct fdrt_state *s = d->s;
 	int destroy_err = 0;
 
-	if (s && s->lease.h.lease_id)
-		destroy_err = fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token);
+	if (atomic_read(&d->callback_armed)) {
+		if (!wait_for_completion_timeout(&d->callback_done, FDRT_MD_TIMEOUT)) {
+			pr_err("FDRT: FAIL md hostcall callback completion timeout domain=%d\n", d->id);
+			wait_for_completion(&d->callback_done);
+			destroy_err = -ETIMEDOUT;
+		}
+		d->cleanup_after_callback_seq = atomic_inc_return(&fdrt_md_order_next);
+	}
+	if (s && s->lease.h.lease_id && !s->lease.released) {
+		int lease_err = fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token);
+
+		if (lease_err && !destroy_err)
+			destroy_err = lease_err;
+	}
 	if (destroy_err)
 		pr_err("FDRT: FAIL md lease destroy domain=%d err=%d\n", d->id, destroy_err);
 	d->cleanup_result = destroy_err;
@@ -2432,6 +2466,439 @@ static int fdrt_md_concurrency_validation(struct fdrt_md_domain *a,
 	return err;
 }
 
+
+static bool fdrt_md_enterable(struct fdrt_md_domain *d)
+{
+	struct fdrt_state *s = d->s;
+
+	return s && s->lease.state == FDRT_LEASE_CONFIGURED && !s->lease.context_present &&
+	       s->u.tcb && s->u.reply && s->u.fault_ep && s->u.vspace == s->lease.root &&
+	       s->u.state == L4H_UCTX_FRESH && s->u.regs_valid;
+}
+
+static int fdrt_md_quorum_validation(struct fdrt_md_domain *a,
+				     struct fdrt_md_domain *b, int control_cpu)
+{
+	int err, err2;
+
+	(void)control_cpu;
+	err = fdrt_md_setup(a, FDRT_MD_INJECT_NONE);
+	if (!err)
+		err = fdrt_md_setup(b, FDRT_MD_INJECT_AFTER_CONFIGURE);
+	if (err != FDRT_ERR_INJECTED) {
+		pr_err("FDRT: FAIL aggregate activation injection err=%d\n", err);
+		if (!err)
+			err = -EIO;
+	} else {
+		err = 0;
+	}
+	if (!err && a->s && (READ_ONCE(a->s->shared_words[1]) || READ_ONCE(a->s->shared_words[8]))) {
+		pr_err("FDRT: FAIL aggregate partial activation ran a context\n");
+		err = -EIO;
+	}
+	err2 = fdrt_md_cleanup_pair(a, b);
+	if (!err)
+		err = err2;
+	if (err)
+		return err;
+	pr_info("FDRT: aggregate activation rollback PASS\n");
+
+	err = fdrt_md_setup(a, FDRT_MD_INJECT_NONE);
+	if (!err)
+		err = fdrt_md_setup(b, FDRT_MD_INJECT_NONE);
+	if (!err && (!fdrt_md_enterable(a) || !fdrt_md_enterable(b))) {
+		pr_err("FDRT: FAIL aggregate contexts not enterable before commit\n");
+		err = -EIO;
+	}
+	if (!err)
+		err = fdrt_md_start_runner(a, FDRT_MD_RUN_EXIT);
+	if (!err)
+		err = fdrt_md_start_runner(b, FDRT_MD_RUN_EXIT);
+	if (!err)
+		err = fdrt_md_wait_spinning(a);
+	if (!err)
+		err = fdrt_md_wait_spinning(b);
+	if (!err)
+		err = fdrt_md_concurrency_evidence(a, b);
+	if (!err) {
+		WRITE_ONCE(a->s->shared_words[0], 1UL);
+		WRITE_ONCE(b->s->shared_words[0], 1UL);
+	}
+	err2 = fdrt_md_wait_runner(a);
+	if (!err)
+		err = err2;
+	err2 = fdrt_md_wait_runner(b);
+	if (!err)
+		err = err2;
+	err2 = fdrt_md_cleanup_pair(a, b);
+	if (!err)
+		err = err2;
+	if (err)
+		return err;
+	pr_info("FDRT: aggregate multi-context quorum PASS\n");
+	return 0;
+}
+
+struct fdrt_md_inactive_job {
+	struct fdrt_md_domain *d;
+	struct completion done;
+	int result;
+	unsigned long first;
+	unsigned long second;
+	unsigned long wrong_out;
+};
+
+static int fdrt_md_inactive_worker(void *data)
+{
+	struct fdrt_md_inactive_job *job = data;
+	struct fdrt_md_domain *d = job->d;
+	struct fdrt_state *s = d->s;
+	unsigned long badge = FDRT_MD_FOREIGN_BADGE(d->id);
+	unsigned long owner = FDRT_MD_FOREIGN_OWNER(d->id);
+	int err = -EIO;
+
+	job->first = 0;
+	job->second = 0;
+	job->wrong_out = 0;
+	if (!s || l4h_this_vcpu_id() != d->cpu) {
+		pr_err("FDRT: FAIL inactive worker cpu mismatch target=%d cpu=%d\n",
+		       d->cpu, l4h_this_vcpu_id());
+		goto out;
+	}
+	if (l4h_foreign_events_claim(badge, owner)) {
+		pr_err("FDRT: FAIL inactive foreign claim cpu=%d\n", d->cpu);
+		goto out;
+	}
+	if (fdrt_foreign_bits_present(d->cpu, badge) & badge) {
+		pr_err("FDRT: FAIL inactive foreign baseline dirty cpu=%d bits=%lx\n",
+		       d->cpu, fdrt_foreign_bits_present(d->cpu, badge));
+		goto release;
+	}
+	l4h_signal(s->foreign_signal);
+	l4h_signal(s->foreign_signal);
+	msleep(20);
+	l4h_poll_events();
+	if (!(fdrt_foreign_bits_present(d->cpu, badge) & badge)) {
+		pr_err("FDRT: FAIL inactive foreign bit lost cpu=%d bits=%lx\n",
+		       d->cpu, fdrt_foreign_bits_present(d->cpu, badge));
+		goto release;
+	}
+	if (!l4h_foreign_events_collect_owned(badge, FDRT_FOREIGN_WRONG_OWNER, &job->wrong_out) ||
+	    job->wrong_out) {
+		pr_err("FDRT: FAIL inactive wrong-owner collect out=%lx\n", job->wrong_out);
+		goto release;
+	}
+	if (l4h_foreign_events_collect_owned(badge, owner, &job->first) ||
+	    job->first != badge) {
+		pr_err("FDRT: FAIL inactive owner collect first=%lx badge=%lx\n",
+		       job->first, badge);
+		goto release;
+	}
+	if (l4h_foreign_events_collect_owned(badge, owner, &job->second) || job->second) {
+		pr_err("FDRT: FAIL inactive duplicate collect second=%lx\n", job->second);
+		goto release;
+	}
+	err = 0;
+release:
+	if (l4h_foreign_events_release(badge, owner) && !err)
+		err = -EIO;
+out:
+	job->result = err;
+	complete(&job->done);
+	fdrt_kthread_wait_stop();
+	return 0;
+}
+
+static int fdrt_md_inactive_validation(struct fdrt_md_domain *a, int control_cpu)
+{
+	struct fdrt_md_inactive_job job;
+	struct task_struct *t;
+	int err, err2;
+
+	err = fdrt_md_setup(a, FDRT_MD_INJECT_NONE);
+	if (err)
+		return err;
+	init_completion(&job.done);
+	job.d = a;
+	job.result = -EIO;
+	t = kthread_create(fdrt_md_inactive_worker, &job, "fdrt_md_inactive");
+	if (IS_ERR(t))
+		err = PTR_ERR(t);
+	else {
+		kthread_bind(t, a->cpu);
+		wake_up_process(t);
+		if (!wait_for_completion_timeout(&job.done, FDRT_MD_TIMEOUT))
+			err = -ETIMEDOUT;
+		else
+			err = job.result;
+		kthread_stop(t);
+	}
+	err2 = fdrt_md_cleanup(a);
+	if (!err)
+		err = err2;
+	if (err)
+		return err;
+	pr_info("FDRT: inactive foreign retention/coalescing PASS wakeup=validation-only-fail-closed control=%d\n",
+		control_cpu);
+	return 0;
+}
+
+struct fdrt_md_callback_job {
+	struct fdrt_md_domain *d;
+	struct completion done;
+	int result;
+};
+
+static int fdrt_md_callback_worker(void *data)
+{
+	struct fdrt_md_callback_job *job = data;
+	struct fdrt_md_domain *d = job->d;
+	int err = 0;
+
+	msleep(30);
+	if (!d->s || !d->s->shared_words) {
+		pr_err("FDRT: FAIL hostcall callback memory missing\n");
+		err = -EIO;
+	} else {
+		WRITE_ONCE(d->s->shared_words[11], d->magic ^ 0xcb11);
+		if (READ_ONCE(d->s->shared_words[11]) != (d->magic ^ 0xcb11)) {
+			pr_err("FDRT: FAIL hostcall callback memory mismatch\n");
+			err = -EIO;
+		}
+	}
+	d->callback_complete_seq = atomic_inc_return(&fdrt_md_order_next);
+	complete(&d->callback_done);
+	job->result = err;
+	complete(&job->done);
+	fdrt_kthread_wait_stop();
+	return 0;
+}
+
+static int fdrt_md_hostcall_cancel_validation(struct fdrt_md_domain *a, int control_cpu)
+{
+	struct fdrt_md_callback_job job;
+	struct task_struct *t = NULL;
+	int err, err2;
+
+	err = fdrt_md_setup(a, FDRT_MD_INJECT_NONE);
+	if (!err)
+		err = fdrt_md_start_runner(a, FDRT_MD_RUN_EXIT);
+	if (!err)
+		err = fdrt_md_wait_spinning(a);
+	if (!err) {
+		init_completion(&job.done);
+		job.d = a;
+		job.result = -EIO;
+		t = kthread_create(fdrt_md_callback_worker, &job, "fdrt_md_hostcb");
+		if (IS_ERR(t)) {
+			err = PTR_ERR(t);
+			t = NULL;
+		} else {
+			kthread_bind(t, control_cpu);
+			atomic_set(&a->callback_armed, 1);
+			wake_up_process(t);
+			WRITE_ONCE(a->s->shared_words[0], 1UL);
+		}
+	}
+	if (!err)
+		err = fdrt_md_wait_runner(a);
+	if (!err && (!a->s || a->s->u.stop != L4H_STOP_SYSCALL)) {
+		pr_err("FDRT: FAIL hostcall syscall evidence missing stop=%d\n",
+		       a->s ? a->s->u.stop : -1);
+		err = -EIO;
+	}
+	if (!err) {
+		a->cancel_request_seq = atomic_inc_return(&fdrt_md_order_next);
+		err = fdrt_md_cleanup(a);
+	}
+	if (!err && (!a->callback_complete_seq ||
+		     a->cancel_request_seq >= a->callback_complete_seq ||
+		     a->cleanup_after_callback_seq <= a->callback_complete_seq)) {
+		pr_err("FDRT: FAIL hostcall cleanup ordering cancel=%lu callback=%lu cleanup=%lu\n",
+		       a->cancel_request_seq, a->callback_complete_seq,
+		       a->cleanup_after_callback_seq);
+		err = -EIO;
+	}
+	if (t) {
+		if (!wait_for_completion_timeout(&job.done, FDRT_MD_TIMEOUT) && !err)
+			err = -ETIMEDOUT;
+		else if (!err)
+			err = job.result;
+		kthread_stop(t);
+	}
+	err2 = fdrt_md_cleanup(a);
+	if (!err)
+		err = err2;
+	if (err)
+		return err;
+	pr_info("FDRT: hostcall cancel callback-before-cleanup PASS\n");
+	return 0;
+}
+
+static int fdrt_md_faulted_cancel_validation(struct fdrt_md_domain *a, int control_cpu)
+{
+	int err, err2;
+
+	err = fdrt_md_setup(a, FDRT_MD_INJECT_NONE);
+	if (!err)
+		err = fdrt_md_preempt_once(a, control_cpu);
+	if (!err) {
+		WRITE_ONCE(a->s->shared_words[0], 2UL);
+		err = fdrt_md_start_runner(a, FDRT_MD_RUN_FAULT);
+	}
+	if (!err)
+		err = fdrt_md_wait_runner(a);
+	if (!err && (!a->s || a->s->u.state != L4H_UCTX_FAULTED ||
+		     a->s->u.stop != L4H_STOP_EXCEPTION || a->s->u.exc_number != 6)) {
+		pr_err("FDRT: FAIL faulted cancel state state=%d stop=%d exc=%lx\n",
+		       a->s ? a->s->u.state : -1, a->s ? a->s->u.stop : -1,
+		       a->s ? a->s->u.exc_number : 0);
+		err = -EIO;
+	}
+	if (!err)
+		err = fdrt_md_cleanup(a);
+	err2 = fdrt_md_cleanup(a);
+	if (!err)
+		err = err2;
+	if (err)
+		return err;
+	pr_info("FDRT: queued fault cancel/destroy PASS\n");
+	return 0;
+}
+
+
+enum fdrt_md_op_kind {
+	FDRT_MD_OP_STOP,
+	FDRT_MD_OP_RESUME,
+	FDRT_MD_OP_DESTROY,
+};
+
+struct fdrt_md_op_job {
+	struct fdrt_md_domain *d;
+	enum fdrt_md_op_kind op;
+	atomic_t *start;
+	atomic_t *arrived;
+	struct completion done;
+	int result;
+};
+
+static DEFINE_MUTEX(fdrt_md_ops_lock);
+
+static int fdrt_md_op_worker(void *data)
+{
+	struct fdrt_md_op_job *job = data;
+	struct fdrt_md_domain *d = job->d;
+	struct fdrt_state *s = d->s;
+	unsigned long deadline = jiffies + FDRT_MD_TIMEOUT;
+	int err = -EIO;
+
+	while (!atomic_read(job->start) && time_before(jiffies, deadline))
+		cond_resched();
+	if (!atomic_read(job->start))
+		goto out;
+	atomic_inc(job->arrived);
+	while (atomic_read(job->arrived) < 4 && time_before(jiffies, deadline))
+		cond_resched();
+	if (atomic_read(job->arrived) < 4)
+		goto out;
+	if (!s || l4h_this_vcpu_id() != d->cpu)
+		goto out;
+	mutex_lock(&fdrt_md_ops_lock);
+	switch (job->op) {
+	case FDRT_MD_OP_STOP:
+		err = fdrt_lease_stop(s, &s->lease.h);
+		break;
+	case FDRT_MD_OP_RESUME:
+		err = fdrt_lease_resume(s, &s->lease.h);
+		break;
+	case FDRT_MD_OP_DESTROY:
+		err = fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token);
+		break;
+	}
+	mutex_unlock(&fdrt_md_ops_lock);
+out:
+	job->result = err;
+	complete(&job->done);
+	fdrt_kthread_wait_stop();
+	return 0;
+}
+
+static bool fdrt_md_op_acceptable(int err)
+{
+	return !err || err == -EINVAL || err == -EBUSY;
+}
+
+static int fdrt_md_concurrent_ops_validation(struct fdrt_md_domain *a, int control_cpu)
+{
+	struct fdrt_md_op_job jobs[4];
+	struct task_struct *threads[4] = { NULL, NULL, NULL, NULL };
+	atomic_t start = ATOMIC_INIT(0);
+	atomic_t arrived = ATOMIC_INIT(0);
+	int err, err2;
+
+	err = fdrt_md_setup(a, FDRT_MD_INJECT_NONE);
+	if (!err)
+		err = fdrt_md_preempt_once(a, control_cpu);
+	if (err)
+		goto out_cleanup;
+	for (int i = 0; i < 4; i++) {
+		jobs[i].d = a;
+		jobs[i].op = i == 0 ? FDRT_MD_OP_STOP : i == 1 ? FDRT_MD_OP_RESUME : FDRT_MD_OP_DESTROY;
+		jobs[i].start = &start;
+		jobs[i].arrived = &arrived;
+		jobs[i].result = -EIO;
+		init_completion(&jobs[i].done);
+		threads[i] = kthread_create(fdrt_md_op_worker, &jobs[i], "fdrt_md_op%d", i);
+		if (IS_ERR(threads[i])) {
+			err = PTR_ERR(threads[i]);
+			threads[i] = NULL;
+			break;
+		}
+		kthread_bind(threads[i], a->cpu);
+		wake_up_process(threads[i]);
+	}
+	if (!err) {
+		atomic_set(&start, 1);
+		for (int i = 0; i < 4; i++) {
+			if (!threads[i])
+				continue;
+			if (!wait_for_completion_timeout(&jobs[i].done, FDRT_MD_TIMEOUT))
+				err = -ETIMEDOUT;
+		}
+	}
+	for (int i = 0; i < 4; i++)
+		if (threads[i])
+			kthread_stop(threads[i]);
+	if (!err) {
+		int destroy_success = !jobs[2].result + !jobs[3].result;
+		int destroy_rejected = fdrt_md_op_acceptable(jobs[2].result) +
+			fdrt_md_op_acceptable(jobs[3].result);
+
+		if (!fdrt_md_op_acceptable(jobs[0].result) ||
+		    !fdrt_md_op_acceptable(jobs[1].result) ||
+		    destroy_success != 1 || destroy_rejected != 2) {
+			pr_err("FDRT: FAIL concurrent stop/resume/destroy results=%d/%d/%d/%d\n",
+			       jobs[0].result, jobs[1].result, jobs[2].result, jobs[3].result);
+			err = -EIO;
+		} else if (!a->s || !a->s->lease.released || a->s->lease.nr_frames ||
+			   !a->s->lease.revoked) {
+			pr_err("FDRT: FAIL concurrent destroy residue released=%d frames=%u revoked=%d\n",
+			       a->s ? a->s->lease.released : -1, a->s ? a->s->lease.nr_frames : 0,
+			       a->s ? a->s->lease.revoked : -1);
+			err = -EIO;
+		}
+	}
+out_cleanup:
+	err2 = fdrt_md_cleanup(a);
+	if (!err)
+		err = err2;
+	if (err)
+		return err;
+	pr_info("FDRT: concurrent stop/resume/destroy PASS stop=%d resume=%d destroy=%d/%d\n",
+		jobs[0].result, jobs[1].result, jobs[2].result, jobs[3].result);
+	return 0;
+}
+
 static void fdrt_md_init_domain(struct fdrt_md_domain *d, int id, int cpu,
 				unsigned long magic)
 {
@@ -2443,6 +2910,7 @@ static void fdrt_md_init_domain(struct fdrt_md_domain *d, int id, int cpu,
 	init_completion(&d->sig_done);
 	init_completion(&d->cleanup_done);
 	init_completion(&d->noise_done);
+	init_completion(&d->callback_done);
 }
 
 struct fdrt_md_job {
@@ -2491,6 +2959,21 @@ static int fdrt_md_orchestrator(void *data)
 	cleanup_err = 0;
 	if (!err)
 		err = fdrt_md_concurrency_validation(&a, &b, control_cpu);
+	cleanup_err = fdrt_md_cleanup_pair(&a, &b);
+	if (a.s || b.s)
+		cleanup_err = -EIO;
+	if (!err)
+		err = cleanup_err;
+	if (!err)
+		err = fdrt_md_quorum_validation(&a, &b, control_cpu);
+	if (!err)
+		err = fdrt_md_inactive_validation(&a, control_cpu);
+	if (!err)
+		err = fdrt_md_hostcall_cancel_validation(&a, control_cpu);
+	if (!err)
+		err = fdrt_md_faulted_cancel_validation(&a, control_cpu);
+	if (!err)
+		err = fdrt_md_concurrent_ops_validation(&a, control_cpu);
 	cleanup_err = fdrt_md_cleanup_pair(&a, &b);
 	if (a.s || b.s)
 		cleanup_err = -EIO;

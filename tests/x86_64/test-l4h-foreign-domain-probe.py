@@ -12,6 +12,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PROBE = ROOT / "tests/x86_64/l4h-foreign-domain/l4h_fdprobe.c"
 RUNTIME = ROOT / "tests/x86_64/l4h-foreign-domain/fdrt_main.c"
 USER_ASM = ROOT / "tests/x86_64/l4h-foreign-domain/fdrt_user.S"
+HARDENING_DOC = ROOT / "docs/x86_64-l4h-execution-ownership-hardening.md"
 
 
 def fail(msg: str) -> None:
@@ -66,7 +67,7 @@ def compile_check() -> None:
         (inc / "linux/cpu.h").write_text(
             "#pragma once\n#define nr_cpu_ids 4\n#define for_each_online_cpu(c) for ((c) = 0; (c) < 4; (c)++)\n"
         )
-        (inc / "linux/mutex.h").write_text("#pragma once\nstruct mutex { unsigned long locked; };\nstatic inline void mutex_init(struct mutex *m) { m->locked = 0; }\nstatic inline void mutex_lock(struct mutex *m) { m->locked = 1; }\nstatic inline void mutex_unlock(struct mutex *m) { m->locked = 0; }\n")
+        (inc / "linux/mutex.h").write_text("#pragma once\nstruct mutex { unsigned long locked; };\n#define DEFINE_MUTEX(name) struct mutex name = { 0 }\nstatic inline void mutex_init(struct mutex *m) { m->locked = 0; }\nstatic inline void mutex_lock(struct mutex *m) { m->locked = 1; }\nstatic inline void mutex_unlock(struct mutex *m) { m->locked = 0; }\n")
         (inc / "linux/jiffies.h").write_text(
             "#pragma once\nextern unsigned long jiffies;\n#define time_before(a,b) ((long)((b) - (a)) > 0)\n#define msecs_to_jiffies(ms) (ms)\n"
         )
@@ -100,7 +101,7 @@ def compile_check() -> None:
             "static inline void spin_lock_irqsave(spinlock_t *l, unsigned long f) { (void)f; l->lock = 1; }\n"
             "static inline void spin_unlock_irqrestore(spinlock_t *l, unsigned long f) { (void)f; l->lock = 0; }\n"
         )
-        (inc / "linux/sched.h").write_text("#pragma once\n#define TASK_INTERRUPTIBLE 1\n#define TASK_RUNNING 0\nstatic inline void set_current_state(int s) { (void)s; }\nstatic inline void __set_current_state(int s) { (void)s; }\nvoid schedule(void);\n")
+        (inc / "linux/sched.h").write_text("#pragma once\n#define TASK_INTERRUPTIBLE 1\n#define TASK_RUNNING 0\nstatic inline void cond_resched(void) {}\nstatic inline void set_current_state(int s) { (void)s; }\nstatic inline void __set_current_state(int s) { (void)s; }\nvoid schedule(void);\n")
         (inc / "linux/slab.h").write_text(
             "#pragma once\n#include <stddef.h>\nvoid *kzalloc(size_t, unsigned int);\nvoid *kcalloc(size_t, size_t, unsigned int);\nvoid kfree(const void *);\n"
         )
@@ -175,6 +176,16 @@ def main() -> None:
     probe = PROBE.read_text()
     runtime = RUNTIME.read_text()
     user_asm = USER_ASM.read_text()
+    if not HARDENING_DOC.is_file():
+        fail("execution-ownership hardening documentation is missing")
+    hardening_doc = HARDENING_DOC.read_text()
+    for phrase in [
+        "validation-only", "not production inactive-domain wakeup", "must fail closed",
+        "not a production multi-context scheduler", "not a complete proof of every late fault race",
+        "not a production hostcall ABI", "Timer multiplexing remains unresolved",
+        "does not establish production scheduling", "XNU execution", "physical-host support",
+    ]:
+        need(hardening_doc, phrase, f"hardening doc missing boundary {phrase}")
     ksyms = (src / "guest/linux/arch/l4h/kernel/ksyms.c").read_text()
     caps = (src / "guest/linux/arch/l4h/kernel/caps.c").read_text()
     vspace = (src / "guest/linux/arch/l4h/kernel/vspace.c").read_text()
@@ -355,9 +366,21 @@ def main() -> None:
         "fdrt_md_noise_drain", "fdrt_md_noise_barrier_fn", "noise_done", "L4H_RIGHT_WRITE",
         "fdrt_foreign_isolation_test", "FDRT_ISO_FOREIGN_BADGE (1ull << 37)",
         "foreign same-bit vCPU isolation PASS", "fdrt_iso_released", "foreign_isolation_test",
+        "fdrt_md_quorum_validation", "fdrt_md_enterable", "aggregate activation rollback PASS", "aggregate multi-context quorum PASS",
+        "FDRT_MD_INJECT_AFTER_CONFIGURE", "fdrt_md_inactive_validation", "inactive foreign retention/coalescing PASS",
+        "l4h_signal(s->foreign_signal);\n\tl4h_signal(s->foreign_signal)",
+        "l4h_foreign_events_collect_owned(badge, FDRT_FOREIGN_WRONG_OWNER",
+        "job->first != badge", "job->second", "wakeup=validation-only-fail-closed",
+        "fdrt_md_hostcall_cancel_validation", "hostcall cancel callback-before-cleanup PASS",
+        "callback_complete_seq", "cancel_request_seq", "cleanup_after_callback_seq", "shared_words[11]",
+        "wait_for_completion_timeout(&d->callback_done", "fdrt_md_faulted_cancel_validation",
+        "FDRT_MD_RUN_FAULT", "WRITE_ONCE(a->s->shared_words[0], 2UL)",
+        "queued fault cancel/destroy PASS", "a->s->u.state != L4H_UCTX_FAULTED",
+        "fdrt_md_concurrent_ops_validation", "FDRT_MD_OP_DESTROY", "mutex_lock(&fdrt_md_ops_lock)",
+        "concurrent stop/resume/destroy PASS", "fdrt_md_op_acceptable", "atomic_inc(job->arrived)",
     ]:
         need(runtime, phrase, f"multi-domain probe missing {phrase}")
-    md_cleanup = runtime.split("static int fdrt_md_cleanup_thread", 1)[1].split("static void fdrt_md_cleanup", 1)[0]
+    md_cleanup = runtime.split("static int fdrt_md_cleanup_thread", 1)[1].split("static int fdrt_md_cleanup(struct", 1)[0]
     md_ordered = [
         "fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token)",
         "fdrt_frame_put(&d->shared)",
@@ -370,6 +393,8 @@ def main() -> None:
         if next_pos < 0:
             fail(f"multi-domain cleanup missing or misordered {needle_text}")
         md_pos = next_pos
+    if md_cleanup.index("wait_for_completion_timeout(&d->callback_done") > md_cleanup.index("fdrt_lease_destroy(s, &s->lease.h"):
+        fail("hostcall callback completion is not ordered before lease destruction")
     if runtime.index("s->timer_saved_deadline = l4h_vcpus[s->cpu].timer_deadline") > runtime.index("l4h_timer_arm(s->timer_deadline)"):
         fail("runtime probe does not save the Linux vCPU deadline before overwriting it")
     init = runtime.split("static int __init fdrt_init", 1)[1].split("static void __exit", 1)[0]
@@ -494,6 +519,8 @@ def main() -> None:
     need(user_asm, "movq\t$1, %rcx", "user fault write lacks nonzero sentinel")
     need(user_asm, "decq\t%rcx", "user fault proof does not distinguish a skipped write")
     need(user_asm, "movq	80(%r13), %rdi", "user probe lacks per-domain exit magic")
+    need(user_asm, "cmpq	$2, %r12", "user probe lacks controlled fatal-fault branch")
+    need(user_asm, "je	fdrt_user_ud2_fault", "user probe fatal-fault branch is not controlled")
     for phrase in [
         "rdfsbase %r8", "rdgsbase %r9", "wrfsbase %r8", "wrgsbase %r9",
         "movq\t%xmm0, %r8", "movq\t%rax, %xmm1", "cpuid", "fdrt_user_nofsgs",
@@ -515,6 +542,12 @@ def main() -> None:
     need(harness, "FDRT: multi-domain preempted cancel PASS", "real harness does not require preempted-cancel proof")
     need(harness, "FDRT: multi-domain rollback PASS", "real harness does not require rollback proof")
     need(harness, "FDRT: multi-domain concurrency PASS", "real harness does not require concurrency proof")
+    need(harness, "FDRT: aggregate activation rollback PASS", "real harness does not require aggregate activation rollback proof")
+    need(harness, "FDRT: aggregate multi-context quorum PASS", "real harness does not require multi-context quorum proof")
+    need(harness, "FDRT: inactive foreign retention/coalescing PASS", "real harness does not require inactive foreign-event retention proof")
+    need(harness, "FDRT: hostcall cancel callback-before-cleanup PASS", "real harness does not require hostcall cleanup ordering proof")
+    need(harness, "FDRT: queued fault cancel/destroy PASS", "real harness does not require queued-fault destroy proof")
+    need(harness, "FDRT: concurrent stop/resume/destroy PASS", "real harness does not require concurrent lifecycle-operation proof")
     need(harness, "FDRT: multi-domain PASS", "real harness does not require multi-domain completion")
     compile_check()
     validator_source = pathlib.Path(__file__).read_text()

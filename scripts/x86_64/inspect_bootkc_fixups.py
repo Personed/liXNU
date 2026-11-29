@@ -13,6 +13,7 @@ STARTS_SEGMENT = struct.Struct("<IHHQIH")
 U16 = struct.Struct("<H")
 U32 = struct.Struct("<I")
 U64 = struct.Struct("<Q")
+MAX_U64 = (1 << 64) - 1
 LC_SEGMENT_64 = 0x19
 DYLD_CHAINED_PTR_X86_64_KERNEL_CACHE = 11
 DYLD_CHAINED_PTR_START_NONE = 0xFFFF
@@ -88,7 +89,7 @@ def inspect_outer_fixups(image, dataoff, datasize):
         record_offset, = U32.unpack_from(image, starts_file_offset + U32.size * (index + 1))
         if not record_offset:
             continue
-        if (record_offset % 4 or record_offset < table_size
+        if (record_offset % 2 or record_offset < table_size
             or record_offset + STARTS_SEGMENT.size > starts_size):
             raise FixupError("outer segment starts record is out of bounds")
         record_file_offset = starts_file_offset + record_offset
@@ -102,7 +103,7 @@ def inspect_outer_fixups(image, dataoff, datasize):
             raise FixupError(f"unsupported outer chained pointer format {pointer_format}")
         if page_size not in (4096, 16384):
             raise FixupError(f"unsupported outer chained page size {page_size}")
-        if (vmaddr < text_address or segment_offset != vmaddr - text_address
+        if (segment_offset != ((vmaddr - text_address) & MAX_U64)
             or not 0 < page_count <= (vmsize + page_size - 1) // page_size):
             raise FixupError("outer starts record does not match its segment's VM extent")
         records.append((record_offset, size, page_size, page_count, fileoff, min(vmsize, filesize)))
@@ -118,10 +119,11 @@ def inspect_outer_fixups(image, dataoff, datasize):
     cache_levels = Counter()
     page_sizes = Counter()
     chains = pointer_count = authenticated = 0
-    max_chain = 0
+    max_chain = page_split_words = 0
     for record_offset, _, page_size, page_count, fileoff, file_backed_size in records:
         page_sizes[page_size] += 1
         page_starts = starts_file_offset + record_offset + STARTS_SEGMENT.size
+        previous_word_end = 0
         for page_index in range(page_count):
             start, = U16.unpack_from(image, page_starts + U16.size * page_index)
             if start == DYLD_CHAINED_PTR_START_NONE:
@@ -130,23 +132,28 @@ def inspect_outer_fixups(image, dataoff, datasize):
                 raise FixupError("multiple outer chains on one page are unsupported")
 
             page_base = page_index * page_size
-            page_end = min(page_base + page_size, file_backed_size)
+            page_end = page_base + page_size
             word_offset = page_base + start
             chain_length = 0
             while True:
-                if word_offset + U64.size > page_end:
-                    raise FixupError("outer chain word leaves its file-backed page or segment")
+                word_end = word_offset + U64.size
+                if word_offset >= page_end:
+                    raise FixupError("outer chain advances beyond its starting page")
+                if word_end > file_backed_size:
+                    raise FixupError("outer chain word leaves its file-backed segment")
+                if word_offset < previous_word_end:
+                    raise FixupError("overlapping words within outer chains")
                 word, = U64.unpack_from(image, fileoff + word_offset)
+                previous_word_end = word_end
                 chain_length += 1
                 cache_levels[(word >> 30) & 3] += 1
                 authenticated += word >> 63
                 step = (word >> 51) & 0xFFF
                 if not step:
+                    # The eight-byte terminal word may straddle the page if both
+                    # portions are file backed in this segment.
+                    page_split_words += word_end > page_end
                     break
-                # Format 11 uses a one-byte stride and may start unaligned,
-                # but the next eight-byte word must not overlap its predecessor.
-                if step < U64.size:
-                    raise FixupError("overlapping words within an outer chain")
                 word_offset += step
             chains += 1
             pointer_count += chain_length
@@ -159,6 +166,7 @@ def inspect_outer_fixups(image, dataoff, datasize):
         "page_size_segments": dict(sorted(page_sizes.items())),
         "chains": chains,
         "chain_words": pointer_count,
+        "page_split_terminal_words": page_split_words,
         "max_words_per_chain": max_chain,
         "cache_level_words": dict(sorted(cache_levels.items())),
         "authenticated_words": authenticated,

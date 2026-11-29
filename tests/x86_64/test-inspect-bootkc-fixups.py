@@ -4,7 +4,12 @@
 from pathlib import Path
 import runpy
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -12,11 +17,11 @@ INSPECTOR = runpy.run_path(str(ROOT / "scripts/x86_64/inspect_bootkc_fixups.py")
 INSPECT = INSPECTOR["inspect_outer_fixups"]
 ERROR = INSPECTOR["FixupError"]
 TEXT_VM = 0xFFFFFF8000000000
-DATA_FILE = 0x2000
+DATA_FILE = 0x1800
 FIXUPS_FILE = 0x3000
 STARTS_FILE = FIXUPS_FILE + 28
-RECORD_FILE = STARTS_FILE + 16
-FIXUPS_SIZE = 68
+RECORD_FILE = STARTS_FILE + 18
+FIXUPS_SIZE = 70
 
 
 def fixture():
@@ -24,14 +29,20 @@ def fixture():
     segments = (
         (b"__TEXT", TEXT_VM, 0),
         (b"__DATA", TEXT_VM + 0x1000, DATA_FILE),
-        (b"__LINKEDIT", TEXT_VM + 0x2000, FIXUPS_FILE),
+        (b"__LINKEDIT", TEXT_VM + 0x3000, FIXUPS_FILE),
     )
-    struct.pack_into("<8I", image, 0, 0xFEEDFACF, 0x01000007, 3, 12, len(segments), 72 * len(segments), 0, 0)
+    struct.pack_into("<8I", image, 0, 0xFEEDFACF, 0x01000007, 3, 12, 5, 3 * 72 + 16 + 56, 0, 0)
     for index, (name, address, offset) in enumerate(segments):
         struct.pack_into("<II16sQQQQIIII", image, 32 + index * 72,
                          0x19, 72, name, address, 0x1000, offset, 0x1000, 7, 3, 0, 0)
+    struct.pack_into("<4I", image, 32 + 3 * 72, 0x80000034, 16, FIXUPS_FILE, FIXUPS_SIZE)
+    struct.pack_into("<IIQQII16s", image, 32 + 3 * 72 + 16, 0x80000035, 56,
+                     TEXT_VM + 0x800, 0x800, 32, 0, b"com.apple.kernel")
+    struct.pack_into("<8I", image, 0x800, 0xFEEDFACF, 0x01000007, 3, 2, 1, 72, 0, 0)
+    struct.pack_into("<II16sQQQQIIII", image, 0x820, 0x19, 72, b"__TEXT",
+                     TEXT_VM + 0x800, 0x800, 0x800, 0x800, 5, 5, 0, 0)
     struct.pack_into("<7I", image, FIXUPS_FILE, 0, 28, FIXUPS_SIZE, FIXUPS_SIZE, 0, 1, 0)
-    struct.pack_into("<4I", image, STARTS_FILE, len(segments), 0, 16, 0)
+    struct.pack_into("<4I", image, STARTS_FILE, len(segments), 0, 18, 0)
     struct.pack_into("<IHHQIHH", image, RECORD_FILE, 24, 4096, 11, 0x1000, 0, 1, 3)
     # The start and second word are unaligned. The next field counts bytes.
     struct.pack_into("<Q", image, DATA_FILE + 3, (9 << 51) | 0x123)
@@ -51,11 +62,24 @@ class OuterFixupTests(unittest.TestCase):
             "page_size_segments": {4096: 1},
             "chains": 1,
             "chain_words": 2,
+            "page_split_terminal_words": 0,
             "max_words_per_chain": 2,
             "cache_level_words": {0: 1, 2: 1},
             "authenticated_words": 0,
         })
         self.assertEqual(image, original)
+
+    def test_accepts_a_start_below_text_and_a_split_terminal_word(self):
+        image = fixture()
+        data_command = 32 + 72
+        struct.pack_into("<16sQQQQ", image, data_command + 8, b"__HIB", TEXT_VM - 0x1000,
+                         0x1010, DATA_FILE, 0x1010)
+        struct.pack_into("<Q", image, RECORD_FILE + 8, (1 << 64) - 0x1000)
+        struct.pack_into("<H", image, RECORD_FILE + 22, 4092)
+        struct.pack_into("<Q", image, DATA_FILE + 4092, 0x123)
+        report = INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE)
+        self.assertEqual(report["chain_words"], 1)
+        self.assertEqual(report["page_split_terminal_words"], 1)
 
     def test_rejects_malformed_header_and_records(self):
         for fmt, offset, value, message in (
@@ -77,11 +101,11 @@ class OuterFixupTests(unittest.TestCase):
 
     def test_rejects_page_wrap_overlap_and_zero_fill(self):
         for fmt, offset, value, message in (
-            ("<H", RECORD_FILE + 22, 4090, "file-backed page or segment"),
+            ("<H", RECORD_FILE + 22, 4090, "file-backed segment"),
             ("<H", RECORD_FILE + 22, 0x8000, "multiple outer chains"),
             ("<Q", DATA_FILE + 3, 7 << 51, "overlapping words"),
-            ("<Q", DATA_FILE + 3, 4095 << 51, "file-backed page or segment"),
-            ("<Q", 32 + 72 + 48, 16, "file-backed page or segment"),
+            ("<Q", DATA_FILE + 3, 4095 << 51, "starting page"),
+            ("<Q", 32 + 72 + 48, 16, "file-backed segment"),
         ):
             with self.subTest(value=value, message=message):
                 image = fixture()
@@ -96,6 +120,27 @@ class OuterFixupTests(unittest.TestCase):
         struct.pack_into("<I", image, 36, 16)
         with self.assertRaisesRegex(ERROR, "truncated outer segment command"):
             INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE)
+
+    def test_ota_option_uses_the_extent_from_the_c_inspector(self):
+        scripts = ROOT / "scripts/x86_64"
+        ota = runpy.run_path(str(scripts / "audit-tahoe-ota.py"))
+        image = fixture()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            helper = directory / "xnu-fileset-metadata"
+            subprocess.run([
+                "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                str(ROOT / "tools/dev/x86_64/xnu-fileset-metadata.c"),
+                str(ROOT / "xnu-ko/macho_parse_x86_64.c"), "-o", str(helper),
+            ], check=True)
+            path = directory / "fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(ota["BOOT_MEMBER"], image)
+            report = {}
+            with zipfile.ZipFile(path) as archive, patch.object(sys, "path", [str(scripts), *sys.path]):
+                ota["inspect_boot_collection"](archive, helper, report, len(image), audit_fixups=True)
+            self.assertEqual(report["fileset"]["chained_fixups"]["dataoff"], "0x0000000000003000")
+            self.assertEqual(report["outer_chained_fixups"], INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE))
 
 
 if __name__ == "__main__":

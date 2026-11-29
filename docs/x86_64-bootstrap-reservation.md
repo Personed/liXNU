@@ -31,3 +31,24 @@ The generic `reserve_mem=size:align:label` option is present in both packages wi
 2. If validation or initialization fails before entry, undo mappings and release the full allocation or return the lease. Keep references through entry, faults, return, and shutdown. On shutdown, quiesce XNU and host callbacks, remove aliases and foreign page tables, complete required TLB invalidation, and then return memory. If quiescence or translation cleanup cannot be established, retain the allocation and prevent unloading its owner.
 3. Advertise only owned memory as available to XNU. Page-table isolation remains an entry prerequisite because the pinned early identity map begins at physical address zero. Keep the initial profile to fixed-memory hosts until hotplug interactions have been validated.
 4. Start with non-executing VM probes on both header profiles. Check alignment, physical bounds and distinct patterns on first and last pages of the owned span. Inject too-large requests and placements inside DMA32 but above the `NKPT` aperture. After each refusal or initialization failure, run another successful allocation to exercise cleanup. Record requested and actual sizes, kernel/package, `NKPT`, allocation path, outcome, and shutdown. A small allocation or a `Module.symvers` check proves only that profile's tested path. Larger requests, boot leases, and physical Intel and AMD execution need their own evidence.
+
+## Disposable Linux VM probe
+
+`tests/x86_64/test-carveout-vm.sh KDIR full` tests the page-search allocator
+on Ubuntu generic headers that export `alloc_contig_pages`. It asks Linux
+for a power-of-two 128 MiB allocation for alignment and uses the geometry
+measured for the 80 MiB BootKC staging profile in #278. The host-side layout
+check uses the returned base with synthetic boot metadata and `NKPT=500`.
+
+`tests/x86_64/test-carveout-vm.sh KDIR small` exercises Debian's 2 MiB
+`alloc_pages_exact` path. The probe expects the 128 MiB request to be refused
+when the page-search wrapper is absent and the layout validator to reject a
+2 MiB extent for this BootKC. Both profiles reject a real allocation against
+an injected zero address ceiling, then acquire and release pages twice and
+power down the VM. The module writes, checks, and restores distinct bytes at
+the endpoints of each successful allocation.
+
+The tests use a 768 MiB QEMU TCG Linux VM. They establish allocation, cleanup,
+and the layout arithmetic for their profiles. A bounded boot-time lease,
+staging the BootKC into Linux-owned pages, and native hardware boot require
+separate validation.

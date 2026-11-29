@@ -54,6 +54,25 @@ declared delta base. The complete JSON report is preserved from the
 2026-11-28 Intel job on PR head `9431670` and synthetic merge `36e13d0`.
 [Archived JSON](evidence/tahoe-intel-ota-25g342.json) · [Intel OTA run](https://github.com/Personed/liXNU/actions/runs/46095414995/job/140825507983)
 
+The pinned OTA auditor also reports the nested kernel's declared
+`LC_UNIXTHREAD.x86_THREAD_STATE64.RIP`. With `--audit-kernel-entry`, it records
+whether the declared RIP maps to one nested executable segment and file-backed
+byte, and reports the segment and collection file offset only when that mapping
+is established. It reports the outer BootKC's thread entry separately against
+the outer segments. With a valid outer RIP, a failed segment inspection is
+labeled `segments_unavailable`, distinct from `unmapped`. Without a valid
+thread state, the mapping is `thread_state_unavailable`; the raw
+`fileset.outer.segment_result` remains in the report. CI inspected the pinned BootKC and found RIP
+`0xffffff00003e8000`; it does not fall within any of the 14 VM segments exposed
+for `com.apple.kernel` (whose `__TEXT` begins at `0xffffff80002e8000`). The
+auditor records this as `mapping_status: "unmapped"` rather than assuming an
+address conversion. The outer fileset independently declares RIP
+`0xffffff8000100000`, which maps to executable `__HIB` bytes at collection
+offset `0x126c000` (`initprot: 7`). The successful [pinned OTA CI run](https://github.com/Personed/liXNU/actions/runs/46311615807/job/141499057032)
+preserves both results in its report artifact and sets `boot_verified: false`.
+These are declared Mach-O mappings; they do not establish that XNU was loaded
+or entered.
+
 Reproduce both steps from the checkout with a local copy of the OTA:
 
 ```sh
@@ -65,7 +84,8 @@ Reproduce both steps from the checkout with a local copy of the OTA:
     tools/dev/x86_64/xnu-fileset-metadata.c xnu-ko/macho_parse_x86_64.c \
     -o "$scratch/xnu-fileset-metadata"
   python3 scripts/x86_64/audit-tahoe-ota.py --archive /path/to/intel-ota.zip \
-    --fileset-inspector "$scratch/xnu-fileset-metadata"
+    --fileset-inspector "$scratch/xnu-fileset-metadata" \
+    --audit-kernel-identity --audit-kernel-entry
 )
 ```
 

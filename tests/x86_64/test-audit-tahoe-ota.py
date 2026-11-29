@@ -22,6 +22,116 @@ KERNEL_BANNER = (
 
 
 class OtaInventoryTests(unittest.TestCase):
+    def test_nested_kernel_thread_entry_maps_to_one_executable_file_range(self):
+        name = b"__TEXT".ljust(16, b"\0").hex()
+        fileset = {
+            "kernel": {
+                "thread_entry": {
+                    "status": "valid",
+                    "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+                    "flavor": 4,
+                    "count": 42,
+                    "declared_rip": "0x0000000000001010",
+                },
+                "segments": [{
+                    "name_bytes_hex": name,
+                    "vmaddr": "0x0000000000001000",
+                    "vmsize": "0x0000000000001000",
+                    "fileoff": "0x0000000000000200",
+                    "filesize": "0x0000000000000080",
+                    "maxprot": 5,
+                    "initprot": 5,
+                    "flags": 0,
+                }],
+            },
+        }
+        self.assertEqual(AUDIT["inspect_kernel_entry"](fileset), {
+            "thread_state_status": "valid",
+            "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+            "declared_rip": "0x0000000000001010",
+            "mapping_status": "mapped",
+            "candidate_segment_count": 1,
+            "segment": "__TEXT",
+            "file_offset": "0x0000000000000210",
+            "segment_offset": "0x0000000000000010",
+            "segment_initprot": 5,
+        })
+
+        audit_entry = AUDIT["inspect_kernel_entry"]
+        ambiguous = audit_entry({**fileset, "kernel": {**fileset["kernel"], "segments": [
+            *fileset["kernel"]["segments"], fileset["kernel"]["segments"][0],
+        ]}})
+        self.assertEqual(ambiguous["mapping_status"], "ambiguous")
+        zero_fill = {**fileset, "kernel": {**fileset["kernel"], "thread_entry": {
+            **fileset["kernel"]["thread_entry"], "declared_rip": "0x0000000000001100",
+        }}}
+        self.assertEqual(audit_entry(zero_fill)["mapping_status"], "not_file_backed")
+        non_executable = {**fileset, "kernel": {**fileset["kernel"], "segments": [{
+            **fileset["kernel"]["segments"][0], "initprot": 1,
+        }]}}
+        self.assertEqual(audit_entry(non_executable)["mapping_status"], "not_executable")
+        unmapped = {**fileset, "kernel": {**fileset["kernel"], "thread_entry": {
+            **fileset["kernel"]["thread_entry"], "declared_rip": "0x0000000000003000",
+        }}}
+        self.assertEqual(audit_entry(unmapped)["mapping_status"], "unmapped")
+        missing = audit_entry({"kernel": {**fileset["kernel"], "thread_entry": None}})
+        self.assertEqual(missing["thread_state_status"], "absent")
+        self.assertEqual(missing["mapping_status"], "thread_state_unavailable")
+
+    def test_outer_fileset_entry_and_nested_kernel_entry_are_independent(self):
+        outer_entry = {
+            "status": "valid",
+            "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+            "flavor": 4,
+            "count": 42,
+            "declared_rip": "0xffffff8000100000",
+        }
+        outer_segments = [{
+            "name_bytes_hex": b"__HIB".ljust(16, b"\0").hex(),
+            "vmaddr": "0xffffff8000100000",
+            "vmsize": "0x0000000000001000",
+            "fileoff": "0x000000000126c000",
+            "filesize": "0x0000000000001000",
+            "maxprot": 5,
+            "initprot": 5,
+            "flags": 0,
+        }]
+        self.assertEqual(AUDIT["inspect_thread_entry"](outer_entry, outer_segments), {
+            "thread_state_status": "valid",
+            "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+            "declared_rip": "0xffffff8000100000",
+            "mapping_status": "mapped",
+            "candidate_segment_count": 1,
+            "segment": "__HIB",
+            "file_offset": "0x000000000126c000",
+            "segment_offset": "0x0000000000000000",
+            "segment_initprot": 5,
+        })
+        unavailable = AUDIT["inspect_fileset_entry"]({
+            "thread_entry": outer_entry,
+            "outer": {"segment_result": -8, "segments": []},
+        })
+        self.assertEqual(unavailable["thread_state_status"], "valid")
+        self.assertEqual(unavailable["mapping_status"], "segments_unavailable")
+        self.assertEqual(unavailable["segment_inspection_result"], -8)
+
+        nested_entry = {
+            **outer_entry,
+            "declared_rip": "0xffffff00003e8000",
+        }
+        nested_segments = [{
+            **outer_segments[0],
+            "name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),
+            "vmaddr": "0xffffff80002e8000",
+            "vmsize": "0x0000000000a00000",
+            "fileoff": "0x00000000000e8000",
+            "filesize": "0x00000000009ff128",
+        }]
+        self.assertEqual(
+            AUDIT["inspect_thread_entry"](nested_entry, nested_segments)["mapping_status"],
+            "unmapped",
+        )
+
     def test_installed_delta_requires_the_matching_base_digest(self):
         base = b"prerequisite boot collection"
         one = b"\x01\x00\x00\x00\x00\x00\x00\x00"
@@ -75,6 +185,55 @@ class OtaInventoryTests(unittest.TestCase):
                 str(ROOT / "tools/dev/x86_64/xnu-fileset-metadata.c"),
                 str(ROOT / "xnu-ko/macho_parse_x86_64.c"), "-o", str(helper),
             ], check=True)
+
+            threaded = bytes(fixtures["make_threaded_segmented_fileset"]())
+            path = directory / "threaded-fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], threaded)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](
+                    archive, helper, report, len(threaded), audit_kernel_entry=True,
+                )
+            self.assertEqual(report["fileset_thread_entry_mapping"]["mapping_status"], "mapped")
+            self.assertEqual(report["fileset_thread_entry_mapping"]["thread_state_status"], "valid")
+            self.assertEqual(report["fileset_thread_entry_mapping"]["segment"], "__HIB")
+            self.assertEqual(
+                report["fileset_thread_entry_mapping"]["file_offset"],
+                "0x0000000000000400",
+            )
+            self.assertEqual(report["kernel_thread_entry_mapping"]["mapping_status"], "unmapped")
+            self.assertEqual(report["kernel_thread_entry_mapping"]["thread_state_status"], "valid")
+            self.assertEqual(
+                report["kernel_thread_entry_mapping"]["declared_rip"],
+                "0xffffff00003e8000",
+            )
+
+            # A missing outer entry is reported independently and does not
+            # prevent inspection of the nested kernel entry.
+            without_outer_entry = bytearray(threaded)
+            outer_entry_command = 32 + 72 + 184
+            outer_thread_command = 32 + 72
+            without_outer_entry[outer_thread_command:outer_thread_command + 56] = \
+                without_outer_entry[outer_entry_command:outer_entry_command + 56]
+            struct.pack_into("<II", without_outer_entry, 16, 2, 72 + 56)
+            path = directory / "nested-only-thread-entry.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], without_outer_entry)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](
+                    archive, helper, report, len(without_outer_entry), audit_kernel_entry=True,
+                )
+            self.assertEqual(
+                report["fileset_thread_entry_mapping"]["mapping_status"],
+                "thread_state_unavailable",
+            )
+            self.assertEqual(
+                report["fileset_thread_entry_mapping"]["thread_state_status"], "absent",
+            )
+            self.assertEqual(report["kernel_thread_entry_mapping"]["mapping_status"], "unmapped")
+
             path = directory / "fixture.zip"
             with zipfile.ZipFile(path, "x") as archive:
                 archive.writestr(

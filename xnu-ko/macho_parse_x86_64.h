@@ -17,6 +17,12 @@ typedef unsigned long long xnu_macho_u64;
 /* Bounded plan keeps the in-kernel result object below a 2 KiB stack frame. */
 #define XNU_MACHO_X86_64_MAX_SEGMENTS 24U
 
+#define XNU_MACHO_X86_64_THREAD_STATE_ABSENT 0U
+#define XNU_MACHO_X86_64_THREAD_STATE_VALID 1U
+#define XNU_MACHO_X86_64_THREAD_STATE_UNSUPPORTED 2U
+#define XNU_MACHO_X86_64_THREAD_STATE_MALFORMED 3U
+#define XNU_MACHO_X86_64_THREAD_STATE_DUPLICATE 4U
+
 #define XNU_MACHO_X86_64_HAS_SYMTAB (1U << 0)
 #define XNU_MACHO_X86_64_HAS_DYLD_INFO (1U << 1)
 #define XNU_MACHO_X86_64_HAS_CHAINED_FIXUPS (1U << 2)
@@ -77,9 +83,14 @@ struct xnu_macho_x86_64_info {
 	xnu_macho_u32 kernel_entry_cpusubtype;
 	xnu_macho_u32 kernel_entry_ncmds;
 	xnu_macho_u32 kernel_entry_sizeofcmds;
+	/* Optional LC_UNIXTHREAD metadata; unsupported states do not reject a fileset. */
+	xnu_macho_u32 fileset_thread_state64_status;
+	xnu_macho_u32 kernel_entry_thread_state64_status;
 	xnu_macho_u32 kernel_entry_segment_count;
 	xnu_macho_u64 kernel_entry_vmaddr;
 	xnu_macho_u64 kernel_entry_fileoff;
+	xnu_macho_u64 fileset_thread_rip;
+	xnu_macho_u64 kernel_entry_thread_rip;
 	struct xnu_macho_x86_64_fixup_extent fileset_fixups;
 	struct xnu_macho_x86_64_fixup_extent kernel_entry_fixups;
 	/* Filesets index this array with kernel_entry_segment_count only. */
@@ -94,6 +105,8 @@ struct xnu_macho_x86_64_info {
  * is checked only when the outer header declares chained fixups. Each
  * chained-fixups command, if present, must fit within the file and VM ranges
  * of its own header's unique __LINKEDIT.
+ * Outer and embedded LC_UNIXTHREAD state is reported as optional metadata;
+ * unsupported, malformed or duplicate states do not reject a fileset.
  * Fileset fixup bytes, section payloads and file/member ownership are not
  * validated. segment_count and mapped_segment_count stay zero for filesets.
  * Return -EOPNOTSUPP for a required command, ABI, segment count, page size, or

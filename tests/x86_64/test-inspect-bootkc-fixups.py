@@ -21,7 +21,7 @@ DATA_FILE = 0x1800
 FIXUPS_FILE = 0x3000
 STARTS_FILE = FIXUPS_FILE + 28
 RECORD_FILE = STARTS_FILE + 18
-FIXUPS_SIZE = 70
+FIXUPS_SIZE = 72
 
 
 def fixture():
@@ -43,7 +43,7 @@ def fixture():
                      TEXT_VM + 0x800, 0x800, 0x800, 0x800, 5, 5, 0, 0)
     struct.pack_into("<7I", image, FIXUPS_FILE, 0, 28, FIXUPS_SIZE, FIXUPS_SIZE, 0, 1, 0)
     struct.pack_into("<4I", image, STARTS_FILE, len(segments), 0, 18, 0)
-    struct.pack_into("<IHHQIHH", image, RECORD_FILE, 24, 4096, 11, 0x1000, 0, 1, 3)
+    struct.pack_into("<IHHQIHH", image, RECORD_FILE, 26, 4096, 11, 0x1000, 0, 1, 3)
     # The start and second word are unaligned. The next field counts bytes.
     struct.pack_into("<Q", image, DATA_FILE + 3, (9 << 51) | 0x123)
     struct.pack_into("<Q", image, DATA_FILE + 12, (2 << 30) | 0x456)
@@ -69,16 +69,20 @@ class OuterFixupTests(unittest.TestCase):
         })
         self.assertEqual(image, original)
 
-    def test_accepts_a_start_below_text_and_a_split_terminal_word(self):
+    def test_accepts_wrapped_segment_offset_and_checks_split_terminal_overlap(self):
         image = fixture()
         data_command = 32 + 72
         struct.pack_into("<16sQQQQ", image, data_command + 8, b"__HIB", TEXT_VM - 0x1000,
                          0x1010, DATA_FILE, 0x1010)
         struct.pack_into("<Q", image, RECORD_FILE + 8, (1 << 64) - 0x1000)
-        struct.pack_into("<H", image, RECORD_FILE + 22, 4092)
+        struct.pack_into("<HHH", image, RECORD_FILE + 20, 2, 4092, 0)
         struct.pack_into("<Q", image, DATA_FILE + 4092, 0x123)
+        with self.assertRaisesRegex(ERROR, "overlapping words"):
+            INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE)
+        struct.pack_into("<H", image, RECORD_FILE + 24, 4)
         report = INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE)
-        self.assertEqual(report["chain_words"], 1)
+        self.assertEqual(report["chain_words"], 2)
+        self.assertEqual(report["chains"], 2)
         self.assertEqual(report["page_split_terminal_words"], 1)
 
     def test_rejects_malformed_header_and_records(self):
@@ -91,7 +95,7 @@ class OuterFixupTests(unittest.TestCase):
             ("<I", RECORD_FILE, 22, "page starts exceed"),
             ("<H", RECORD_FILE + 6, 8, "pointer format 8"),
             ("<Q", RECORD_FILE + 8, 0x2000, "segment's VM extent"),
-            ("<H", RECORD_FILE + 20, 2, "page starts exceed"),
+            ("<H", RECORD_FILE + 20, 3, "page starts exceed"),
         ):
             with self.subTest(message=message):
                 image = fixture()

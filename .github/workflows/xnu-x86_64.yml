@@ -58,6 +58,8 @@ jobs:
         run: python3 tests/x86_64/test-boot-table-transition-contract.py
       - name: Check entry-strategy control-memory contract
         run: python3 tests/x86_64/test-entry-strategy-control-contract.py
+      - name: Check L4H entry-control reconciliation
+        run: python3 tests/x86_64/test-l4h-entry-control-reconciliation.py
       - name: Run source-pinned x86 EFI map ownership fixtures
         run: bash tests/x86_64/test-x86-efi-map.sh
       - name: Verify module license

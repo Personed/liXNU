@@ -81,11 +81,13 @@ static void test_cancel_and_ack_generation(void)
 	assert(!l4h_timer_mux_arm(&mux, foreign, 15, 2, 1));
 	assert(l4h_timer_mux_next(&mux) == 10);
 	assert(l4h_timer_mux_cancel(&mux, foreign, 1, 9) == L4H_TIMER_CANCELED);
+	assert(!l4h_timer_mux_arm(&mux, foreign, 20, 1, 9));
+	assert(l4h_timer_mux_arm(&mux, foreign, 20, 2, 9));
+
+	/* The canceled generation's badge can arrive after rearming. */
 	assert(l4h_timer_mux_advance(&mux, 10));
 	assert(!l4h_timer_mux_pending(&mux, foreign));
-	assert(!l4h_timer_mux_arm(&mux, foreign, 20, 1, 10));
-
-	assert(l4h_timer_mux_arm(&mux, foreign, 20, 2, 10));
+	assert(l4h_timer_mux_next(&mux) == 20);
 	assert(l4h_timer_mux_cancel(&mux, foreign, 1, 19) == L4H_TIMER_CANCEL_REJECTED);
 	assert(l4h_timer_mux_next(&mux) == 20);
 
@@ -163,6 +165,12 @@ static void test_repeated_ordering(void)
 		assert(l4h_timer_mux_arm(&mux, L4H_TIMER_LINUX, linux_due, generation, now));
 		assert(l4h_timer_mux_arm(&mux, L4H_TIMER_FOREIGN_A, foreign_due, generation, now));
 		assert(l4h_timer_mux_next(&mux) == (linux_due < foreign_due ? linux_due : foreign_due));
+		if (foreign_due < linux_due) {
+			assert(l4h_timer_mux_advance(&mux, foreign_due));
+			assert(l4h_timer_mux_pending(&mux, L4H_TIMER_FOREIGN_A) == generation);
+			assert(!l4h_timer_mux_pending(&mux, L4H_TIMER_LINUX));
+			assert(l4h_timer_mux_next(&mux) == linux_due);
+		}
 		assert(l4h_timer_mux_advance(&mux, linux_due));
 		assert(l4h_timer_mux_pending(&mux, L4H_TIMER_LINUX) == generation);
 		assert(l4h_timer_mux_ack(&mux, L4H_TIMER_LINUX, generation));

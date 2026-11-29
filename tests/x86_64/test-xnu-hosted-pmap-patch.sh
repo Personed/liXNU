@@ -606,16 +606,22 @@ for profile in hosted native; do
   "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/ro-zone-test.c" -o "$STAGE/ro-zone-test"
   "$STAGE/ro-zone-test"
 done
-python3 - "$PMAP_SOURCE" "$STAGE/debug-text-test.c" <<'PY'
+python3 - "$PMAP_SOURCE" "$SOURCE" "$STAGE/debug-text-test.c" <<'PY'
 import re
 import sys
 from pathlib import Path
 src = Path(sys.argv[1]).read_text()
 match = re.search(r'kern_return_t\npmap_test_text_corruption\(pmap_paddr_t pa\)\n\{.*?\n\}', src, re.S)
 assert match
+source = Path(sys.argv[2]).read_text()
+contains = re.search(r'boolean_t\nlinux_hosted_phys_contains\(uint64_t pa, uint64_t bytes\)\n\{.*?\n\}', source, re.S)
+assert contains
 fixture = r'''
 #include <assert.h>
 #include <stdint.h>
+#include "i386/linux_hosted_boot_memory.h"
+typedef int boolean_t;
+static struct linux_hosted_boot_memory linux_hosted_memory = { 0x400000, 0x800000 };
 typedef uint64_t pmap_paddr_t;
 typedef int kern_return_t;
 #define KERN_FAILURE 5
@@ -627,9 +633,8 @@ static int conversions, managed = 1;
 #define IS_MANAGED_PAGE(pai) ((void)(pai), managed)
 static void *physmap(uint64_t pa) { (void)pa; conversions++; return bytes; }
 #define PHYSMAP_PTOV(pa) physmap(pa)
-static int linux_hosted_phys_contains(uint64_t p, uint64_t n) { return p >= 0x400000 && p < 0x800000 && n && n <= 0x800000 - p; }
 '''
-fixture += match.group(0)
+fixture += contains.group(0) + '\n' + match.group(0)
 fixture += r'''
 int main(void) {
   assert(pmap_test_text_corruption(0x7ffffe) == KERN_SUCCESS);
@@ -650,12 +655,12 @@ int main(void) {
   return 0;
 }
 '''
-Path(sys.argv[2]).write_text(fixture)
+Path(sys.argv[3]).write_text(fixture)
 PY
 for profile in hosted native; do
   flags=()
   if [ "$profile" = hosted ]; then flags=(-DXNU_LINUX_HOSTED_PMAP=1); fi
-  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/debug-text-test.c" -o "$STAGE/debug-text-test"
+  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" -I"$STAGE/osfmk" "$STAGE/debug-text-test.c" -o "$STAGE/debug-text-test"
   "$STAGE/debug-text-test"
 done
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"

@@ -100,7 +100,7 @@ index d66e3f8..44ad514 100644
  
  	/* IdlePTD */
  	fillkpt(IdlePTD,
-@@ -722,6 +782,9 @@ vstart(vm_offset_t boot_args_start)
+@@ -722,6 +782,11 @@ vstart(vm_offset_t boot_args_start)
  		kernelBootArgs = (boot_args *)boot_args_start;
  		lphysfree = kernelBootArgs->kaddr + kernelBootArgs->ksize;
  		physfree = (void *)(uintptr_t)((lphysfree + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1));
@@ -108,7 +108,9 @@ index d66e3f8..44ad514 100644
 +		linux_hosted_validate_boot_memory(kernelBootArgs, boot_args_start);
 +#endif
  
++#if !defined(XNU_LINUX_HOSTED_PMAP)
  		pal_serial_init();
++#endif
  
 @@ -1172,6 +1235,14 @@ doublemap_init(uint8_t randL3)
  	unsigned long hdescsz = hdescseg->vmsize;
@@ -125,6 +127,48 @@ index d66e3f8..44ad514 100644
  
  	kernel_section_t *thdescsect = getsectbynamefromheader(&_mh_execute_header, "__HIB", "__text");
  	vm_offset_t thdescb = thdescsect->addr;
+diff --git a/osfmk/i386/pal_routines.c b/osfmk/i386/pal_routines.c
+--- a/osfmk/i386/pal_routines.c
++++ b/osfmk/i386/pal_routines.c
+@@ -75,6 +75,11 @@ int
+ pal_serial_init(void)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* No physical UART is owned by the hosted bootstrap. */
++	return 0;
++#else
+ 	return serial_init();
++#endif
+ }
+ 
+ void
+diff --git a/osfmk/kdp/kdp_udp.c b/osfmk/kdp/kdp_udp.c
+--- a/osfmk/kdp/kdp_udp.c
++++ b/osfmk/kdp/kdp_udp.c
+@@ -2185,6 +2185,11 @@ kdp_serial_setmode(boolean_t active)
+ 		return TRUE;
+ 	}
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* There is no host-owned serial KDP transport yet. */
++	return FALSE;
++#endif
++
+ 	if (!needs_serial_init) {
+ 		return TRUE;
+ 	}
+@@ -2294,6 +2299,11 @@ kdp_init(void)
+ 	}
+ #endif /* defined(__arm64__) */
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* Do not register a serial transport without a host-owned UART. */
++	return;
++#endif
++
+ 	kprintf("Initializing serial KDP\n");
+ 
+ 	kdp_register_callout(kdp_serial_callout, NULL);
 diff --git a/osfmk/i386/linux_hosted_boot_memory.h b/osfmk/i386/linux_hosted_boot_memory.h
 new file mode 100644
 index 0000000..7609246

@@ -6,7 +6,7 @@ This is a validation-only contract for copying a synthetic or inventoried BootKC
 - #281 materializes the synthetic collection in a userspace byte array and validates copy bytes, zero-fill, positions, and end markers. It has no physical allocation or real boot-memory writes.
 - #282 proves acquisition and release of Linux-owned aligned memory in disposable VMs and validates layout arithmetic for the returned base. It copies no BootKC bytes.
 
-The missing bridge is a transaction that copies bytes into the Linux-owned allocation under an explicit ownership and lifetime contract. This document defines that contract for the later disposable-VM harness. It does not implement that harness.
+The bridge is implemented and validated by `tests/x86_64/test-boot-reserve-staging-vm.sh`; `docs/x86_64-bounded-boot-reservation-probe.md` records that disposable-VM evidence. The harness copies bytes into the Linux-owned allocation under explicit ownership and lifetime rules. This remains synthetic validation-only evidence and does not authorize duplicate reimplementation, chained-fixup execution, entry/control work, real boot-table installation, XNU execution, production use, physical-host claims, or a stable ABI.
 
 ## Ownership and lifetime
 
@@ -112,4 +112,4 @@ A successful transaction must also have a bounded lifetime. After readback evide
 
 ## Explicit non-goals
 
-This contract does not execute XNU, apply chained fixups, create or install real boot page tables, validate segment permissions in real PTEs, establish a boot-time lease, validate physical Intel or AMD hardware, define a stable ABI, or authorize production use. It does not prove final ownership of memory used by a real XNU boot. It only defines how the next disposable-VM harness can bridge the userspace copy validation from #281 with the Linux-owned allocation evidence from #282 while preserving conservative claims.
+This contract does not execute XNU, apply chained fixups, create or install real boot page tables, validate segment permissions in real PTEs, establish a boot-time lease, validate physical Intel or AMD hardware, define a stable ABI, or authorize production use. It does not prove final ownership of memory used by a real XNU boot. It only records the validation-only contract satisfied by the existing disposable-VM harness `tests/x86_64/test-boot-reserve-staging-vm.sh`, whose evidence is documented in `docs/x86_64-bounded-boot-reservation-probe.md`, while preserving conservative claims.

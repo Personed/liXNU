@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Exercise the compile-time lease-backed FKI fallback in a disposable VM. */
+#include <linux/compiler.h>
 #include <linux/errno.h>
 #include <linux/io.h>
 #include <linux/lixnu_boot_reserve.h>
@@ -28,9 +29,9 @@ static int exercise_small(unsigned long size)
 		goto out;
 	}
 	data = region.va;
-	data[0] = 0x5a;
-	data[size - 1] = 0xa5;
-	if (data[0] != 0x5a || data[size - 1] != 0xa5)
+	WRITE_ONCE(data[0], 0x5a);
+	WRITE_ONCE(data[size - 1], 0xa5);
+	if (READ_ONCE(data[0]) != 0x5a || READ_ONCE(data[size - 1]) != 0xa5)
 		err = -EIO;
 out:
 	fki_contig_free(&region);
@@ -41,6 +42,7 @@ static int exercise_lease(void)
 {
 	struct lixnu_boot_lease lease;
 	struct fki_region region = {};
+	struct fki_region second = {};
 	unsigned char *data;
 	int err;
 
@@ -72,11 +74,18 @@ static int exercise_lease(void)
 		err = -EINVAL;
 		goto out;
 	}
+	err = fki_contig_alloc(SZ_128M, &second);
+	if (err != -EBUSY || second.va || second.pa || second.size || second.handle) {
+		if (!err)
+			fki_contig_free(&second);
+		err = -EINVAL;
+		goto out;
+	}
 	err = 0;
 	data = region.va;
-	data[0] = 0x5a;
-	data[SZ_128M - 1] = 0xa5;
-	if (data[0] != 0x5a || data[SZ_128M - 1] != 0xa5) {
+	WRITE_ONCE(data[0], 0x5a);
+	WRITE_ONCE(data[SZ_128M - 1], 0xa5);
+	if (READ_ONCE(data[0]) != 0x5a || READ_ONCE(data[SZ_128M - 1]) != 0xa5) {
 		err = -EIO;
 		goto out;
 	}

@@ -67,7 +67,7 @@ if [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
   "$stage/test-x86-boot-kc" --metadata > "$stage/metadata.txt"
   mkdir -p "$stage/rootfs/lib/firmware/lixnu" "$stage/rootfs/manifest-cases"
   install -m 0600 "$stage/collection.bin" "$stage/rootfs/lib/firmware/lixnu/bootkc-collection.bin"
-  for case_name in valid bad-version trailing zero-length moved-destination truncated; do
+  for case_name in valid bad-version trailing zero-length moved-destination overlap-destination overlap-source truncated; do
     python3 "$repo/tests/x86_64/build-bootkc-manifest.py" --metadata "$stage/metadata.txt"       --collection "$stage/collection.bin" --output "$stage/manifest-$case_name.bin" --mutate "$case_name" >/dev/null
     install -m 0600 "$stage/manifest-$case_name.bin" "$stage/rootfs/manifest-cases/$case_name"
   done
@@ -162,13 +162,17 @@ if [ -f /collection.sha256 ]; then
   test ! -e /sys/module/carveout_probe
   /bin/busybox rm /lib/firmware/lixnu/bootkc-collection.bin
   /bin/busybox mv /lib/firmware/lixnu/bootkc-collection.saved /lib/firmware/lixnu/bootkc-collection.bin
-  for case_name in bad-version trailing zero-length moved-destination truncated; do
+  for case_name in bad-version trailing zero-length moved-destination overlap-destination overlap-source truncated; do
     /bin/busybox cp "/manifest-cases/$case_name" /lib/firmware/lixnu/bootkc-manifest.bin
     case_sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
     if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=${case_sum%% *}" 2>&1); then
       echo "unexpected successful manifest staging with $case_name"
       exit 1
     fi
+    case "$error" in
+      *'Invalid argument'*) ;;
+      *) echo "$error"; exit 1 ;;
+    esac
     test ! -e /sys/module/carveout_probe
   done
   /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
@@ -177,8 +181,22 @@ if [ -f /collection.sha256 ]; then
       echo 'unexpected successful manifest staging with a short digest'
       exit 1
     fi
+    case "$error" in
+      *'Invalid argument'*) ;;
+      *) echo "$error"; exit 1 ;;
+    esac
     test ! -e /sys/module/carveout_probe
   done
+  zero_digest=0000000000000000000000000000000000000000000000000000000000000000
+  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=$zero_digest" 2>&1); then
+    echo 'unexpected successful manifest staging with a wrong digest'
+    exit 1
+  fi
+  case "$error" in
+    *'Invalid argument'*) ;;
+    *) echo "$error"; exit 1 ;;
+  esac
+  test ! -e /sys/module/carveout_probe
 fi
 if [ -f /staged.sha256 ]; then
   /bin/busybox mv /lib/firmware/lixnu/staged-bootkc.bin /lib/firmware/lixnu/staged-bootkc.saved

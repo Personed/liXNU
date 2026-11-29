@@ -50,6 +50,12 @@ class BuildBootKCManifestTest(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<Q", build("zero.bin", "zero-length"), 128 + 16)[0], 0)
             moved = build("moved.bin", "moved-destination")
             self.assertEqual(struct.unpack_from("<Q", moved, 128 + 32 + 8)[0], 0x101000)
+            overlap_dest = build("overlap-dest.bin", "overlap-destination")
+            self.assertEqual(struct.unpack_from("<Q", overlap_dest, 128 + 8)[0],
+                             struct.unpack_from("<Q", overlap_dest, 128 + 32 + 8)[0])
+            overlap_source = build("overlap-source.bin", "overlap-source")
+            self.assertEqual(struct.unpack_from("<Q", overlap_source, 128 + 24)[0],
+                             struct.unpack_from("<Q", overlap_source, 128 + 32 + 24)[0])
             self.assertEqual(len(build("short.bin", "truncated")), len(valid) - 1)
 
 

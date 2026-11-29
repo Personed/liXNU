@@ -22,7 +22,7 @@ These inputs are complementary. Passing any one of them does not relax the requi
 
 ## Exact boundary of the disposable CR3-switch probe
 
-The existing `tests/x86_64/cr3-switch` probe is narrow evidence that a test-owned copy of the active Linux root can be installed and restored exactly in one constrained disposable VM profile. Its positive profile requires QEMU TCG, one possible CPU, four-level paging with LA57/LAM/LASS-clear CR4, EFER.NX enabled, plain physical addresses, PCID disabled, kernel page-table isolation disabled, no memory-encryption CR3 bits, and preservation of every existing Linux mapping through the copied root. It uses an unused lower-half slot, test-owned table pages, a read-only supervisor-only non-global NX sentinel, `INVLPG`, disabled preemption/maskable interrupts, and exact CR3 readback/restoration for normal and cooperative-abort paths. A two-possible-CPU guest must refuse before any switch.
+The existing `tests/x86_64/cr3-switch` probe is narrow evidence that a test-owned copy of the active Linux root can be installed and restored exactly in one constrained disposable VM profile. Its positive profile requires QEMU TCG, one possible CPU, 4 KiB `PAGE_SIZE`, four-level paging with LA57/LAM/LASS-clear CR4, EFER.NX enabled, plain physical addresses, PCID disabled, kernel page-table isolation disabled, memory encryption absent, and preservation of every existing Linux mapping through the copied root. It uses an unused lower-half slot, test-owned table pages, a read-only supervisor-only non-global NX sentinel, `INVLPG`, disabled preemption/maskable interrupts, and exact CR3 readback/restoration for normal and cooperative-abort paths. A two-possible-CPU guest must refuse before any switch.
 
 The probe does not evidence foreign-root safety. It does not use XNU tables, remove or replace Linux mappings, compose KPTI user/kernel roots, exercise PCID, run on multiple CPUs, handle a fault/NMI/IRQ/machine check while the private root is active, tolerate concurrent page-table edits, prove TLB namespace separation, establish foreign execution shutdown, or validate physical Intel/AMD hardware. It is therefore an input to serialization/restoration design, not permission to install a boot table or enter foreign code.
 
@@ -39,6 +39,10 @@ No route is selected. The protected-mode route is faithful but control-invasive.
 ## Ownership obligations common to every strategy
 
 A future design must assign exact ownership and restoration for CR0, CR3 root/PCID, CR4 including LA57/PCIDE, EFER including LME/NXE, GDTR, IDTR, segment selectors/bases, RFLAGS/interrupt state, debug state, XCR0/XSAVE, FS/GS/KERNEL_GS bases, CPU identity, Linux task identity, and every early side effect pinned in the entry source. Host memory outside the owned reservation remains forbidden. Linux task and CPU identity remain host-owned.
+
+CPU identity and CPU execution ownership are distinct obligations. CPU identity is host-owned accounting: the design must pin the Linux CPU/task that starts a transaction and detect migration or reuse. CPU execution ownership or mediation is strategy-dependent. Protected-mode reproduction and direct anchor reuse would put foreign instructions in control of execution for at least the transition window, while a cooperative patched handoff might mediate that control under a reviewed ABI. The existing probes do not authorize any of those execution-ownership models.
+
+The source pin also names early side effects that rollback cannot ignore: `vstart_idt_init(TRUE)` installs boot IDT state, and XNU writes `EARLY_GSBASE_MAGIC` to `MSR_IA32_GS_BASE` before the memory guard. The memory guard is therefore not the first side effect. Each strategy must classify those effects as executed by unmodified XNU, reproduced by the host, replaced by a patch, or removed by the selected handoff, and rollback must reverse or reject every partial setup in the correct order.
 
 The physical reservation is temporarily transferred only under a bounded lease/ownership transaction with exact generation, scrub, release, or quarantine. Bootstrap page-table memory and low/high boot-stack contents would be foreign-controlled during any real execution while Linux retains backing. Lease generation prevents stale release only; it is not execution or TLB quiescence proof.
 
@@ -67,7 +71,7 @@ Before any lane implements entry or installation-adjacent behavior, the accepted
 3. a complete inventory of strategy-dependent entry code, low/high stacks, handoff metadata, bootstrap tables, aliases, and callback memory;
 4. paging mode and control-state policy for four-level versus LA57 operation, EFER.NXE, CR0.WP, CR4.PCIDE/LA57, memory type, table-write ordering, TLB invalidation, and PCID namespace;
 5. Linux/XNU address-space composition, including KPTI user/kernel transition mappings and high-memory conflicts;
-6. serialization around any future CR3 or control-register transition, CPU/hotplug exclusion, interrupt/NMI/machine-check policy, and rollback while Linux execution is or is not available;
+6. serialization around any future CR3 or control-register transition, CPU identity versus execution-ownership boundary, CPU/hotplug exclusion, interrupt/NMI/machine-check policy, and rollback while Linux execution is or is not available;
 7. production exception and syscall ownership design, including nested faults, fatal faults, GS/IDT/stack behavior, and no C callback while foreign state is active;
 8. shutdown, callback completion, foreign execution quiescence, alias removal, translation cleanup, host-state restoration, scrub, exact-generation release, or reboot-scoped quarantine;
 9. disposable-VM evidence separately for Intel and AMD profiles where the design claims CPU-specific coverage, without treating QEMU as physical acceptance.
@@ -79,7 +83,7 @@ No implementation may begin by assuming that the existing CR3 probe, boundary pr
 The implementation design must include non-vacuous negatives for at least:
 
 - stale lease generation, mutated BootKC bytes, wrong mapping permissions, missing low/high alias, unowned low memory, host memory outside the reservation, and incomplete construction;
-- mixed protected-mode/long-mode assumptions, wrong entry target, wrong `%edi`/boot-argument identity or upper bits, wrong boot-stack backing, missing handoff object, and wrong bootstrap-table rebase state;
+- mixed protected-mode/long-mode assumptions, wrong entry target, wrong `%edi`/boot-argument identity or upper bits, wrong boot-stack backing, missing handoff object, wrong bootstrap-table rebase state, and missing or misclassified rollback for `vstart_idt_init(TRUE)`/`EARLY_GSBASE_MAGIC`;
 - wrong paging depth or LA57 state, NX use with NXE disabled, CR0.WP mismatch, PCIDE/nonzero-PCID mismatch, wrong memory type, table mutation without serialization, incomplete TLB/PCID invalidation, and stale translations;
 - fault before installation, fault after possible foreign execution, nested fault, unexpected NMI/IRQ/machine check, concurrent CPU/hotplug activity, late callback, missing alias cleanup, and missing translation cleanup;
 - release before quiescence, scrub failure, stale-generation release, reuse after quarantine, partial rollback, wrong rollback ordering, and failure to restore host control state.

@@ -131,6 +131,10 @@ static void make_outer_commands(void)
 	put_u32(fixups + 12, FIXUPS_BYTES);
 	for (unsigned int i = 0; i < 16; i++)
 		collection[FIXUPS_FILEOFF + i] = 0xa0 + i;
+	collection[OUTER_TEXT_BYTES - 1] = 0x31;
+	collection[HIB_FILEOFF + HIB_BYTES - 1] = 0x32;
+	collection[KERNEL_FILEOFF + DATA_FILESIZE - 1] = 0x33;
+	collection[LINKEDIT_FILEOFF + LINKEDIT_BYTES - 1] = 0x34;
 }
 
 static void make_kernel_commands(int segment_first)

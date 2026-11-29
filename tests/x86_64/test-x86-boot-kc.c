@@ -35,9 +35,10 @@
 #define SEGMENT_COMMAND_BYTES 72U
 #define FILESET_ENTRY_BYTES 56U
 #define FIXUPS_COMMAND_BYTES 16U
-#define OTHER_COMMAND_BYTES 8U
+#define KERNEL_COMMAND_BYTES 4904U
+#define OTHER_COMMAND_BYTES (KERNEL_COMMAND_BYTES - SEGMENT_COMMAND_BYTES)
 
-static xnu_boot_u64 tables[6 * PAGE_ENTRIES];
+static xnu_boot_u64 tables[7 * PAGE_ENTRIES];
 /* Only the command pages are populated. The large extents mirror #222. */
 static unsigned char collection[FILESET_BYTES];
 
@@ -126,8 +127,8 @@ static void make_kernel_commands(int segment_first)
 	unsigned char *segment = commands;
 	unsigned char *other = commands + SEGMENT_COMMAND_BYTES;
 
-	put_header(header, 2, 2, SEGMENT_COMMAND_BYTES + OTHER_COMMAND_BYTES);
-	memset(commands, 0, SEGMENT_COMMAND_BYTES + OTHER_COMMAND_BYTES);
+	put_header(header, 2, 2, KERNEL_COMMAND_BYTES);
+	memset(commands, 0, KERNEL_COMMAND_BYTES);
 	if (!segment_first) {
 		other = commands;
 		segment = commands + OTHER_COMMAND_BYTES;
@@ -154,6 +155,8 @@ int main(void)
 	struct xnu_macho_x86_64_info observed_layout, changed;
 	struct xnu_x86_boot_args args;
 	xnu_boot_u64 *ptd = tables + 2 * PAGE_ENTRIES;
+	xnu_boot_u64 *pt = tables + 6 * PAGE_ENTRIES;
+	unsigned int kernel_page = (KERNEL_VA - OUTER_TEXT_VA) / PAGE_BYTES;
 	xnu_boot_u64 leaf;
 	unsigned int i;
 
@@ -208,6 +211,17 @@ int main(void)
 
 	leaf = ptd[OUTER_PA / LARGE_BYTES];
 	ptd[OUTER_PA / LARGE_BYTES] &= ~2ULL;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == -EPERM);
+
+	/* Use 4 KiB leaves to make only the second kernel-header page read-only. */
+	for (i = 0; i < PAGE_ENTRIES; i++)
+		pt[i] = (OUTER_PA + i * PAGE_BYTES) | 3;
+	ptd[OUTER_PA / LARGE_BYTES] = (TABLE_PA + 6 * PAGE_BYTES) | 3;
+	assert(xnu_x86_page_table_audit(&snapshot, OWNED_PA, OWNED_BYTES) == 0);
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == 0);
+	pt[kernel_page + 1] &= ~2ULL;
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&observed_layout, OUTER_TEXT_VA) == -EPERM);
 	ptd[OUTER_PA / LARGE_BYTES] = leaf;

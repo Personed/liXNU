@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import os
 import struct
 import subprocess
 import tempfile
@@ -60,6 +61,35 @@ def real_scale_fixture(tail_bytes=0):
 
 
 class BuildBootKCManifestTest(unittest.TestCase):
+    def test_output_cannot_replace_input_or_alias(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            collection = directory / "collection.bin"
+            metadata = directory / "metadata.txt"
+            collection.write_bytes(b"collection must survive")
+            metadata.write_text("metadata must survive")
+            hardlink = directory / "hardlink"
+            os.link(collection, hardlink)
+            symlink = directory / "symlink"
+            symlink.symlink_to(metadata)
+
+            for option, input_path, output in (
+                ("--metadata", metadata, collection),
+                ("--metadata", metadata, metadata),
+                ("--metadata", metadata, hardlink),
+                ("--metadata", metadata, symlink),
+                ("--inventory", metadata, metadata),
+            ):
+                with self.subTest(option=option, output=output):
+                    result = subprocess.run([
+                        "python3", TOOL, option, input_path,
+                        "--collection", collection, "--output", output,
+                    ], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("output must be different", result.stderr)
+                    self.assertEqual(collection.read_bytes(), b"collection must survive")
+                    self.assertEqual(metadata.read_text(), "metadata must survive")
+
     def test_valid_manifest_and_mutations(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)

@@ -268,8 +268,9 @@ from pathlib import Path
 phys, loose = (Path(path).read_text() for path in sys.argv[1:3])
 def guard(source, function):
     start = source.index(function)
-    begin = source.index("#if defined(XNU_LINUX_HOSTED_PMAP)", start)
-    end = source.index("#endif", begin) + len("#endif")
+    function_end = source.index("\n}", start)
+    begin = source.index("#if defined(XNU_LINUX_HOSTED_PMAP)", start, function_end)
+    end = source.index("#endif", begin, function_end) + len("#endif")
     return source[begin:end]
 read_guard = guard(loose, "ml_phys_read_data(")
 write_guard = guard(loose, "ml_phys_write_data(")

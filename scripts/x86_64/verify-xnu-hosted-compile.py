@@ -9,7 +9,9 @@ from pathlib import Path
 REQUIRED = {
     "osfmk/i386/i386_init.c",
     "osfmk/i386/pal_routines.c",
+    "osfmk/i386/phys.c",
     "osfmk/kdp/kdp_udp.c",
+    "osfmk/x86_64/loose_ends.c",
 }
 DEFINE_NAME = "XNU_LINUX_HOSTED_PMAP"
 

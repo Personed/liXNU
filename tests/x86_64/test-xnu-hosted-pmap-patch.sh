@@ -5,22 +5,24 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/osfmk/i386" "$STAGE/osfmk/kdp"
+mkdir -p "$STAGE/osfmk/i386" "$STAGE/osfmk/kdp" "$STAGE/osfmk/x86_64"
 PIN=ac9718fb1af618d5ce8678d0dc6e8a58f252216f
 SOURCE="$STAGE/osfmk/i386/i386_init.c"
 PAL="$STAGE/osfmk/i386/pal_routines.c"
 KDP="$STAGE/osfmk/kdp/kdp_udp.c"
 PMAP="$STAGE/osfmk/i386/pmap.h"
+PHYS="$STAGE/osfmk/i386/phys.c"
+LOOSE="$STAGE/osfmk/x86_64/loose_ends.c"
 PATCH="$REPO/scripts/x86_64/experimental-owned-pmap.patch"
 
 if [ "$#" -eq 0 ]; then
   curl --fail --silent --show-error --location --max-time 60 \
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/i386_init.c" \
     -o "$SOURCE"
-elif [ "$#" -ge 1 ] && [ "$#" -le 4 ]; then
+elif [ "$#" -ge 1 ] && [ "$#" -le 6 ]; then
   cp -- "$1" "$SOURCE"
 else
-  echo "usage: $0 [PINNED_I386_INIT_C [PINNED_PAL_ROUTINES_C [PINNED_KDP_UDP_C [PINNED_PMAP_H]]]]" >&2
+  echo "usage: $0 [INIT [PAL [KDP [PMAP [PHYS [LOOSE_ENDS]]]]]]" >&2
   exit 2
 fi
 if [ "$#" -ge 2 ]; then
@@ -37,12 +39,24 @@ else
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/kdp/kdp_udp.c" \
     -o "$KDP"
 fi
-if [ "$#" -eq 4 ]; then
+if [ "$#" -ge 4 ]; then
   cp -- "$4" "$PMAP"
 else
   curl --fail --silent --show-error --location --max-time 60 \
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/pmap.h" \
     -o "$PMAP"
+fi
+if [ "$#" -ge 5 ]; then
+  cp -- "$5" "$PHYS"
+else
+  curl --fail --silent --show-error --location --max-time 60 \
+    "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/phys.c" -o "$PHYS"
+fi
+if [ "$#" -ge 6 ]; then
+  cp -- "$6" "$LOOSE"
+else
+  curl --fail --silent --show-error --location --max-time 60 \
+    "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/x86_64/loose_ends.c" -o "$LOOSE"
 fi
 
 check_source() {
@@ -54,6 +68,8 @@ check_source
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -
 printf '%s  %s\n' 'a26bc6a8911fb64c4e0cec429fcf75b74a2918c5bc1de20fad627565a4152c1c' "$KDP" | sha256sum -c -
 printf '%s  %s\n' 'b20d8f8e277a40962d88b36e08046a3b3ba8fe04c0099fb4d3b79a63cb8e5b26' "$PMAP" | sha256sum -c -
+printf '%s  %s\n' 'de09bc0bacc45811786de43d2f54fc9a9cd5c95c667184ffa82eb65b06abc124' "$PHYS" | sha256sum -c -
+printf '%s  %s\n' '2ea7faa4962d5691b2b31e18bc7ed6e4543fc48a01c17625b12e9ad51a2c76fb' "$LOOSE" | sha256sum -c -
 git -C "$STAGE" init -q
 git -C "$STAGE" apply --whitespace=error "$PATCH"
 # Check the actual patched vstart call in both configurations.
@@ -198,7 +214,16 @@ struct linux_hosted_boot_memory linux_hosted_memory;
 static uint64_t physmap_base = 0x100000000ULL, physmap_max = 0x102000000ULL;
 static jmp_buf on_panic;
 #define __improbable(x) (x)
+#define NPHYSMAP 1ULL
+#define GB 0x40000000ULL
+#define FALSE 0
+typedef int boolean_t;
+typedef uint64_t addr64_t;
 static void panic(const char *format, ...) { (void)format; longjmp(on_panic, 1); }
+static boolean_t
+C
+  sed -n '/^physmap_enclosed(addr64_t a)$/,/^}$/p' "$PMAP"
+  cat <<'C'
 static void *
 C
   sed -n '/^PHYSMAP_PTOV_check(void \*paddr)$/,/^}$/p' "$PMAP"
@@ -209,13 +234,22 @@ int main(void)
   assert((uintptr_t)PHYSMAP_PTOV_check((void *)0x400000) == 0x100400000ULL);
   assert((uintptr_t)PHYSMAP_PTOV_check((void *)0x7fffff) == 0x1007fffffULL);
 #ifdef XNU_LINUX_HOSTED_PMAP
+  assert(physmap_enclosed(0x400000));
+  assert(!physmap_enclosed(0x3fffff));
+  assert(!physmap_enclosed(0x800000));
   if (!setjmp(on_panic)) { PHYSMAP_PTOV_check((void *)0x3fffff); assert(0); }
   if (!setjmp(on_panic)) { PHYSMAP_PTOV_check((void *)0x800000); assert(0); }
 #else
+  assert(physmap_enclosed(0x3fffff));
+  assert(physmap_enclosed(0x800000));
   assert((uintptr_t)PHYSMAP_PTOV_check((void *)0x3fffff) == 0x1003fffffULL);
   assert((uintptr_t)PHYSMAP_PTOV_check((void *)0x800000) == 0x100800000ULL);
 #endif
   if (!setjmp(on_panic)) { PHYSMAP_PTOV_check((void *)0x2000000); assert(0); }
+  physmap_max = physmap_base + 0x600000;
+  if (!setjmp(on_panic)) { PHYSMAP_PTOV_check((void *)0x600000); assert(0); }
+  assert(linux_hosted_boot_contains(&linux_hosted_memory, 0x7ffff8, 8));
+  assert(!linux_hosted_boot_contains(&linux_hosted_memory, 0x7ffff8, 9));
   return 0;
 }
 C
@@ -227,9 +261,68 @@ for profile in hosted native; do
     "${flags[@]}" -I"$STAGE/osfmk" "$STAGE/test-physmap.c" -o "$STAGE/test-physmap"
   "$STAGE/test-physmap"
 done
+python3 - "$PHYS" "$LOOSE" "$STAGE/range-guards.c" <<'PY'
+import sys
+from pathlib import Path
+
+phys, loose = (Path(path).read_text() for path in sys.argv[1:3])
+def guard(source, function):
+    start = source.index(function)
+    begin = source.index("#if defined(XNU_LINUX_HOSTED_PMAP)", start)
+    end = source.index("#endif", begin) + len("#endif")
+    return source[begin:end]
+read_guard = guard(loose, "ml_phys_read_data(")
+write_guard = guard(loose, "ml_phys_write_data(")
+assert read_guard == write_guard
+Path(sys.argv[3]).write_text("""
+#include <assert.h>
+#include <setjmp.h>
+#include <stdint.h>
+#include <i386/linux_hosted_boot_memory.h>
+#define EFAULT 14
+static struct linux_hosted_boot_memory linux_hosted_memory;
+static jmp_buf on_panic;
+static void panic(const char *s) { (void)s; longjmp(on_panic, 1); }
+static int copy_guard(uint64_t src64, uint64_t dst64, uint64_t bytes) {
+""" + guard(phys, "ml_copy_phys(") + """
+    return 99;
+}
+static int io_guard(uint64_t paddr, int size) {
+""" + read_guard + """
+    return 99;
+}
+int main(void) {
+    assert(linux_hosted_boot_memory_init(&linux_hosted_memory, 0x400000, 0x400000));
+#ifdef XNU_LINUX_HOSTED_PMAP
+    assert(copy_guard(0x400000, 0x7ffff8, 8) == 99);
+    assert(copy_guard(0x400000, 0x7ffff8, 9) == EFAULT);
+    assert(copy_guard(0x3fffff, 0x400000, 1) == EFAULT);
+    assert(copy_guard(UINT64_MAX, 0x400000, 2) == EFAULT);
+    assert(copy_guard(0, 0, 0) == 0);
+    assert(io_guard(0x7ffff8, 8) == 99);
+    if (!setjmp(on_panic)) { io_guard(0x7ffff8, 9); assert(0); }
+    if (!setjmp(on_panic)) { io_guard(0x400000, -1); assert(0); }
+#else
+    (void)panic;
+    assert(copy_guard(0x3fffff, 0x400000, 1) == 99);
+    assert(io_guard(0x7ffff8, 9) == 99);
+#endif
+    return 0;
+}
+""")
+PY
+for profile in hosted native; do
+  flags=()
+  if [ "$profile" = hosted ]; then flags=(-DXNU_LINUX_HOSTED_PMAP=1); fi
+  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes \
+    -Wno-unused-parameter "${flags[@]}" -I"$STAGE/osfmk" "$STAGE/range-guards.c" -o "$STAGE/range-guards"
+  "$STAGE/range-guards"
+done
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"
 check_source
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -
 printf '%s  %s\n' 'a26bc6a8911fb64c4e0cec429fcf75b74a2918c5bc1de20fad627565a4152c1c' "$KDP" | sha256sum -c -
 printf '%s  %s\n' 'b20d8f8e277a40962d88b36e08046a3b3ba8fe04c0099fb4d3b79a63cb8e5b26' "$PMAP" | sha256sum -c -
+printf '%s  %s\n' 'de09bc0bacc45811786de43d2f54fc9a9cd5c95c667184ffa82eb65b06abc124' "$PHYS" | sha256sum -c -
+printf '%s  %s\n' '2ea7faa4962d5691b2b31e18bc7ed6e4543fc48a01c17625b12e9ad51a2c76fb' "$LOOSE" | sha256sum -c -
 test ! -e "$STAGE/osfmk/i386/linux_hosted_boot_memory.h"

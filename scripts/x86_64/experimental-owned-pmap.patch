@@ -145,8 +145,8 @@ diff --git a/osfmk/i386/pal_routines.c b/osfmk/i386/pal_routines.c
 diff --git a/osfmk/i386/pmap.h b/osfmk/i386/pmap.h
 --- a/osfmk/i386/pmap.h
 +++ b/osfmk/i386/pmap.h
-@@ -511,6 +511,11 @@ physmap_enclosed(addr64_t a)
- 	return a < (NPHYSMAP * GB);
+@@ -505,9 +505,19 @@
+ 	}
  }
  
 +#if defined(XNU_LINUX_HOSTED_PMAP)
@@ -154,22 +154,31 @@ diff --git a/osfmk/i386/pmap.h b/osfmk/i386/pmap.h
 +extern struct linux_hosted_boot_memory linux_hosted_memory;
 +#endif
 +
- static  inline void *
+ static inline boolean_t
+ physmap_enclosed(addr64_t a)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!linux_hosted_boot_contains(&linux_hosted_memory, a, 1)) {
++		return FALSE;
++	}
++#endif
+ 	return a < (NPHYSMAP * GB);
+ }
+ 
+@@ -515,6 +525,13 @@
  PHYSMAP_PTOV_check(void *paddr)
  {
-@@ -517,5 +522,12 @@ PHYSMAP_PTOV_check(void *paddr)
  	uint64_t pvaddr = (uint64_t)paddr + physmap_base;
- 
++
 +#if defined(XNU_LINUX_HOSTED_PMAP)
 +	/* The physmap contains leaves only for the owned reservation. */
 +	if (!linux_hosted_boot_contains(&linux_hosted_memory, (uint64_t)paddr, 1)) {
 +		panic("PHYSMAP_PTOV outside hosted reservation");
 +	}
 +#endif
-+
+ 
  	if (__improbable(pvaddr >= physmap_max)) {
  		panic("PHYSMAP_PTOV bounds exceeded, 0x%qx, 0x%qx, 0x%qx",
- 		    pvaddr, physmap_base, physmap_max);
 diff --git a/osfmk/kdp/kdp_udp.c b/osfmk/kdp/kdp_udp.c
 --- a/osfmk/kdp/kdp_udp.c
 +++ b/osfmk/kdp/kdp_udp.c
@@ -267,3 +276,60 @@ index 0000000..7609246
 +}
 +
 +#endif /* _I386_LINUX_HOSTED_BOOT_MEMORY_H_ */
+diff --git a/osfmk/i386/phys.c b/osfmk/i386/phys.c
+--- a/osfmk/i386/phys.c
++++ b/osfmk/i386/phys.c
+@@ -57,6 +57,9 @@
+ #include <mach_ldebug.h>
+ 
+ #include <sys/kdebug.h>
++#if defined(XNU_LINUX_HOSTED_PMAP)
++#include <sys/errno.h>
++#endif
+ 
+ #include <mach/kern_return.h>
+ #include <mach/thread_status.h>
+@@ -213,6 +216,16 @@
+ {
+ 	void *src, *dst;
+ 	int err = 0;
++
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!bytes) {
++		return 0;
++	}
++	if (!linux_hosted_boot_contains(&linux_hosted_memory, src64, bytes) ||
++	    !linux_hosted_boot_contains(&linux_hosted_memory, dst64, bytes)) {
++		return EFAULT;
++	}
++#endif
+ 
+ 	mp_disable_preemption();
+ 	addr64_t debug_pa = 0;
+diff --git a/osfmk/x86_64/loose_ends.c b/osfmk/x86_64/loose_ends.c
+--- a/osfmk/x86_64/loose_ends.c
++++ b/osfmk/x86_64/loose_ends.c
+@@ -318,6 +318,11 @@
+ 	boolean_t istate = TRUE, timeread = FALSE;
+ 	uint64_t sabs = 0, eabs;
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (size <= 0 || !linux_hosted_boot_contains(&linux_hosted_memory, paddr, (uint64_t)size)) {
++		panic("physical access outside hosted reservation");
++	}
++#endif
+ 	if (__improbable(!physmap_enclosed(paddr))) {
+ 		panic("%s: 0x%llx out of bounds", __FUNCTION__, paddr);
+ 	}
+@@ -460,6 +465,11 @@
+ 	boolean_t istate = TRUE, timewrite = FALSE;
+ 	uint64_t sabs = 0, eabs;
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (size <= 0 || !linux_hosted_boot_contains(&linux_hosted_memory, paddr, (uint64_t)size)) {
++		panic("physical access outside hosted reservation");
++	}
++#endif
+ 	if (__improbable(!physmap_enclosed(paddr))) {
+ 		panic("%s: 0x%llx out of bounds", __FUNCTION__, paddr);
+ 	}

@@ -44,8 +44,11 @@ fdrt_user_spin:
 	jmp	1b
 2:
 fdrt_user_spin_end:
-	movq	$0x500000, %rbx		/* deliberately unmapped: VM fault */
-	movq	(%rbx), %rcx		/* zero page is mapped by the supervisor */
+	movq	$0x500000, %rbx		/* read-only zero page: write-protection fault */
+	movq	$1, %rcx
+	movq	%rcx, (%rbx)		/* supervisor restores write permission */
+	movq	(%rbx), %rcx		/* one only if the faulting write really reran */
+	decq	%rcx			/* zero only if both faulting write and load reran */
 	movq	%r15, %rdi		/* exit(saved getpid return value) */
 	addq	%rcx, %rdi		/* zero only if the faulting load really reran */
 	movq	$60, %rax

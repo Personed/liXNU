@@ -6,5 +6,6 @@
 
 #define BOOTKC_IMAGE_BYTES 0x4078000UL
 #define BOOTKC_IMAGE_OFFSET SZ_1M
+#define BOOTKC_RESERVATION_ALIGN SZ_2M
 
 int test_stage_bootkc(void *memory, u64 base, u64 bytes, bool *written);

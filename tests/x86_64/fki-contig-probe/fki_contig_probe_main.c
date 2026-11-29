@@ -21,6 +21,8 @@ module_param(manifest_sha256, charp, 0400);
 static int exercise_region(unsigned long requested, unsigned long expected)
 {
 	struct fki_region region = {};
+	const unsigned long alignment = expected < BOOTKC_RESERVATION_ALIGN ?
+		expected : BOOTKC_RESERVATION_ALIGN;
 	unsigned char *data = NULL;
 	unsigned long pinned = 0;
 	unsigned long i;
@@ -33,7 +35,7 @@ static int exercise_region(unsigned long requested, unsigned long expected)
 	if (err)
 		return err;
 	if (!region.va || !region.handle || region.size != expected ||
-	    !IS_ALIGNED(region.pa, expected) || region.pa >= SZ_4G ||
+	    !IS_ALIGNED(region.pa, alignment) || region.pa >= SZ_4G ||
 	    region.size > SZ_4G - region.pa || memchr_inv(region.va, 0, expected)) {
 		err = -EINVAL;
 		goto out;

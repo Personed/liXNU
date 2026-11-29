@@ -287,10 +287,41 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
     echo "unexpected number of FKI allocation and release events" >&2
     exit 1
   fi
-  # A retried module initialization may leave released allocations from the
-  # rejected attempt. Validate the contiguous final successful sequence.
+  # A retried module initialization may leave allocations from a rejected
+  # attempt. Every such prefix event still has to be a complete acquire/release
+  # pair using one of the sizes exercised by the probe.
   fki_start=$((${#fki_events[@]} - expected_fki_events))
+  for ((i = 0; i < fki_start; i += 2)); do
+    acquired=${fki_events[i]}
+    if [[ $acquired != acquired\ pa=*" bytes="* ]]; then
+      echo "malformed FKI prefix allocation $i" >&2
+      exit 1
+    fi
+    base=${acquired#acquired pa=}
+    base=${base% bytes=*}
+    size=${acquired##* bytes=}
+    allowed=0
+    for allowed_size in "${fki_sizes[@]}"; do
+      if [[ $size == "$allowed_size" ]]; then
+        allowed=1
+        break
+      fi
+    done
+    if (( ! allowed )); then
+      echo "unexpected FKI prefix allocation size $size" >&2
+      exit 1
+    fi
+    if [[ ${fki_events[i+1]} != "released pa=$base pages=$((size / 4096)) refcounts=verified" ]]; then
+      echo "incomplete FKI prefix allocation $i" >&2
+      exit 1
+    fi
+  done
+
+  # Validate the contiguous final successful sequence and retain its 128 MiB
+  # placements so the copy/manifest markers below are tied to those same
+  # allocations rather than merely appearing somewhere in the serial log.
   fki_events=("${fki_events[@]:$fki_start:$expected_fki_events}")
+  large_bases=()
   for i in "${!fki_sizes[@]}"; do
     acquired=${fki_events[i*2]}
     size=${fki_sizes[i]}
@@ -304,6 +335,9 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
       echo "missing FKI page-reference verification for allocation $i" >&2
       exit 1
     fi
+    if [[ $size == 134217728 ]]; then
+      large_bases+=("$base")
+    fi
   done
   if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
     mapfile -t fki_copies < <(sed -n 's/^.*LIXNU_FKI_BOOTKC copied pa=\([^ ]*\) bytes=67600384 omission=detected readback=matched$/\1/p' "$stage/serial.txt")
@@ -312,6 +346,11 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
       exit 1
     fi
     fki_copies=("${fki_copies[@]:$((${#fki_copies[@]} - 2)):2}")
+    if (( ${#large_bases[@]} != 2 )) || \
+      [[ ${fki_copies[0]} != "${large_bases[0]}" || ${fki_copies[1]} != "${large_bases[1]}" ]]; then
+      echo "FKI BootKC copies do not match the final 128 MiB allocations" >&2
+      exit 1
+    fi
     for base in "${fki_copies[@]}"; do
       "$stage/check-layout" "$base" 134217728
     done
@@ -322,6 +361,11 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
       exit 1
     fi
     fki_manifests=("${fki_manifests[@]:$((${#fki_manifests[@]} - 2)):2}")
+    if (( ${#large_bases[@]} != 2 )) || \
+      [[ ${fki_manifests[0]} != "${large_bases[0]}" || ${fki_manifests[1]} != "${large_bases[1]}" ]]; then
+      echo "FKI BootKC manifests do not match the final 128 MiB allocations" >&2
+      exit 1
+    fi
     for base in "${fki_manifests[@]}"; do
       "$stage/check-layout" "$base" 134217728
     done

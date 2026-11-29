@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Validate the bounded Linux-owned BootKC staging contract document."""
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+DOC = ROOT / "docs/x86_64-linux-owned-bootkc-staging-contract.md"
+
+
+def fail(message):
+    print(f"LINUX_OWNED_BOOTKC_STAGING_CONTRACT_FAIL {message}")
+    sys.exit(1)
+
+
+def main():
+    if not DOC.is_file():
+        fail("contract document is missing")
+    text = DOC.read_text()
+    for phrase in [
+        "validation-only contract",
+        "#278 plans physical placements",
+        "#281 materializes the synthetic collection",
+        "#282 proves acquisition and release",
+        "does not implement that harness",
+        "The allocation belongs to Linux for the entire staging transaction",
+        "userspace planners and test harnesses are clients, not owners",
+        "Userspace must not write the allocation through `/dev/mem`",
+        "validate alignment, physical bounds, DMA32 containment",
+        "every chunk must have a generation",
+        "misc-device interface with copy-in/copy-out operations",
+        "A misc-device interface is not required for this isolated proof",
+        "does not yet prove placement application, owner-generated zero-fill, a client-controlled placement protocol",
+        "zero bytes in the firmware image are copied input data",
+        "writes after close",
+        "Close writes** seals the generation without releasing the allocation",
+        "byte length, SHA-256, reservation base/size, slide",
+        "placement-plan version",
+        "planner-materialized image",
+        "poison the staging image range with a nonzero pattern",
+        "values known to differ from the corresponding source bytes",
+        "Close must reject incomplete byte coverage",
+        "every zero-fill range must be written explicitly",
+        "readback must compare copied bytes and zero-fill independently",
+        "nonzero end markers",
+        "truncated input, moved destinations, corrupted outer/kernel/fixup bytes",
+        "A refusal before any write must release the allocation",
+        "must not report a partial image as usable",
+        "keep it quarantined and must not open another transaction on it",
+        "Repeated success after a failure is required cleanup evidence",
+        "does not execute XNU, apply chained fixups, create or install real boot page tables",
+        "does not prove final ownership of memory used by a real XNU boot",
+    ]:
+        if phrase not in text:
+            fail(f"missing required contract phrase: {phrase!r}")
+
+    forbidden = [
+        "production-ready",
+        "stable ABI is defined",
+        "validates physical hardware",
+        "successfully executes XNU",
+    ]
+    if text.count("placement-plan version") < 2:
+        fail("placement-plan version is not required in both open and source identity")
+
+    for phrase in forbidden:
+        if phrase in text:
+            fail(f"overclaims support with phrase: {phrase!r}")
+
+    print("LINUX_OWNED_BOOTKC_STAGING_CONTRACT_PASS")
+    print("scope=docs-only,no-harness,no-xnu,no-fixups,no-real-pagetables,no-production")
+
+
+if __name__ == "__main__":
+    main()

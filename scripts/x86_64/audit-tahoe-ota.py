@@ -265,8 +265,8 @@ def inspect_fileset_entry(fileset):
 
 def inspect_entry_window(image, mapping, segments, window_bytes=ENTRY_WINDOW_BYTES):
     """Fingerprint a bounded file-backed window at a mapped thread RIP."""
-    if type(window_bytes) is not int or window_bytes <= 0:
-        raise AuditError("entry fingerprint window size must be positive")
+    if type(window_bytes) is not int or not 0 < window_bytes <= ENTRY_WINDOW_BYTES:
+        raise AuditError("entry fingerprint window size must be between 1 and 32 bytes")
     mapping_status = mapping.get("mapping_status") if isinstance(mapping, dict) else None
     result = {
         "mapping_status": mapping_status,

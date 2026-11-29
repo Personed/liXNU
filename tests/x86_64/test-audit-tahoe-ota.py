@@ -155,12 +155,23 @@ class OtaInventoryTests(unittest.TestCase):
         self.assertNotIn("data", result)
         self.assertNotIn("hex", result)
 
+        eof_mapping = {**mapping, "file_offset": "0x000000000000000d"}
+        eof_segments = [{**segments[0], "filesize": "0x0000000000000020"}]
+        eof_result = AUDIT["inspect_entry_window"](
+            image, eof_mapping, eof_segments, window_bytes=4,
+        )
+        self.assertEqual(eof_result["window_status"], "short")
+        self.assertEqual(eof_result["bytes"], 2)
+        self.assertEqual(eof_result["sha256"], hashlib.sha256(image[13:15]).hexdigest())
+
         unavailable = AUDIT["inspect_entry_window"](
             image, {"mapping_status": "unmapped"}, segments, window_bytes=4,
         )
         self.assertEqual(unavailable["window_status"], "mapping_unavailable")
         self.assertEqual(unavailable["mapping_status"], "unmapped")
         self.assertNotIn("sha256", unavailable)
+        with self.assertRaisesRegex(AUDIT["AuditError"], "between 1 and 32"):
+            AUDIT["inspect_entry_window"](image, mapping, segments, window_bytes=33)
 
     def test_pinned_entry_window_requirement_checks_mapping_extent_and_digest(self):
         valid = {"fileset_thread_entry_window": {

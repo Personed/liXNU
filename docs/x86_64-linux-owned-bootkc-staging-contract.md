@@ -1,0 +1,75 @@
+# Linux-owned BootKC staging copy contract
+
+This is a validation-only contract for copying a synthetic or inventoried BootKC image into pages that Linux allocated and still owns. It connects three bounded pieces of evidence without expanding their claims:
+
+- #278 plans physical placements and can rehearse copies in private userspace memory. Its addresses are a proposed layout, not owned memory.
+- #281 materializes the synthetic collection in a userspace byte array and validates copy bytes, zero-fill, positions, and end markers. It has no physical allocation or real boot-memory writes.
+- #282 proves acquisition and release of Linux-owned aligned memory in disposable VMs and validates layout arithmetic for the returned base. It copies no BootKC bytes.
+
+The missing bridge is a transaction that copies bytes into the Linux-owned allocation under an explicit ownership and lifetime contract. This document defines that contract for the later disposable-VM harness. It does not implement that harness.
+
+## Ownership and lifetime
+
+The allocation belongs to Linux for the entire staging transaction. Ownership here means only that Linux allocated the pages, the loader/test module holds the references needed to release them, and no other agent may reuse them while the transaction is live. It does not mean that the memory is already boot memory, that XNU owns it, or that ownership is safe for a production boot.
+
+One owner instance owns one allocation and one staging transaction. The owner must be the kernel test module or loader component that acquired the pages; userspace planners and test harnesses are clients, not owners. Only the owner may write through its kernel mapping. Userspace must not write the allocation through `/dev/mem`, a persistent physical alias, or a mapping whose lifetime escapes the transaction.
+
+The transaction lifetime is:
+
+1. **Acquire:** allocate pages with the profile-specific allocator and validate alignment, physical bounds, DMA32 containment, and the pinned BootKC layout for the actual base before any staging write.
+2. **Open:** bind the allocation to one source identity and one placement plan. Reject a second concurrent transaction rather than sharing or reusing the allocation.
+3. **Stage:** accept input bytes through the bounded input channel, write file-backed spans, and write explicit zero-fill.
+4. **Close writes:** close the generation to further mutation. Late writes or writes after close must fail without changing memory.
+5. **Validate:** read back the staged image and compare it with the source identity and plan.
+6. **Release:** after evidence capture, close the transaction exactly once and release or return the full allocation. After any refusal or initialization/copy/validation failure, the owner must fail closed and clean up before reporting the error.
+
+If cleanup or release cannot be proven, the owner must retain the allocation, keep the generation closed, mark the transaction failed, and prevent unloading or reuse rather than leaking references or exposing a partial image as valid. When release is possible there is no prior-content rollback obligation because the pages are exclusively owned test memory.
+
+## Input channel and identity
+
+The first harness should use a bounded test-only misc-device interface with copy-in/copy-out operations. This is deliberately narrower than a memory-mapping interface: file descriptor lifetime, module unload, aliases, and unmap ordering do not have to be invented before the copy bridge is validated. A production-like `/dev/mem` path is not acceptable evidence because it bypasses ownership and lifetime enforcement.
+
+The interface contract has four operation classes:
+
+- **Open** starts a generation and binds source length, source SHA-256, plan version, reservation base/size, slide, and a bounded placement table supplied by the client.
+- **Write** copies one bounded chunk from userspace into the allocation. Each chunk must belong to a file-backed range in the bound placement table; the owner rejects out-of-range spans, unknown generations, overlapping write commands, and writes after close.
+- **Zero-fill** asks the owner to zero an explicit range belonging to a planned zero-fill range. Relying on freshly allocated memory being zero is invalid.
+- **Readback** copies bytes out for userspace inspection after writes close. Readback does not mutate the transaction and is the evidence input for independent comparison.
+
+Variable-length chunks are an implementation detail, but every chunk must have a generation, destination offset or span identifier, and length. A partial copy is not a valid staged image, and an error anywhere invalidates the whole transaction.
+
+Before copying, the client and owner must agree on source identity: byte length, SHA-256, placement-plan version, reservation base/size, slide, and the exact synthetic collection or BootKC member being staged. The hash is an integrity/identity check for the test input, not a security or authenticity claim. For a real inventoried BootKC, the source must be a regular file whose size and hash match the planner inventory and must not change during staging. For the synthetic fixture, the harness must generate or transport the same single-source bytes parsed by the fixture rather than reconstructing independent constants. Recomputing the hash after staging catches a mutable or inconsistent source; a mismatch invalidates the transaction even if every copied byte happened to match.
+
+## Validation obligations
+
+The owner validates the allocation and placement commands before writes. The harness validates the contents after writes. Validation must not treat a successful copy system call as proof of correctness.
+
+Before staging:
+
+- the base must be nonzero, aligned to the required allocation boundary, inside DMA32, below the effective aperture used by the layout validator, and able to contain the full allocated extent without overflow;
+- the pinned layout validator must accept the synthetic boot metadata for the actual base and allocation size;
+- every placement must stay inside `kaddr..kaddr+ksize` and inside the owned extent, with no unplanned physical or file overlap;
+- the source length and hash must match the inventory or synthetic fixture identity.
+
+During and after staging:
+
+- before any planned bytes are written, the owner must poison the staging image range with a nonzero pattern so freshly allocated or accidentally zero memory cannot hide a missing zero-fill operation;
+- file-backed bytes must be copied to the planned destinations;
+- every zero-fill range must be written explicitly, even when freshly allocated memory is expected to be zero;
+- readback must compare copied bytes and zero-fill independently of the write path;
+- outer-header, embedded-kernel-header, and fixup-blob positions must match the planner/preflight interpretation validated in #277/#281;
+- nonzero end markers in `__TEXT`, `__HIB`, `__DATA`, and `__LINKEDIT` must survive readback so omissions in otherwise-zero source regions are detectable;
+- endpoint bytes or stronger first/last-page patterns must prove that the endpoints of the owned allocation remain writable and distinct;
+- dirty zero-fill, truncated input, moved destinations, corrupted outer/kernel/fixup bytes, spans outside the image, writes after close, and unexpected mutations after close must each fail at the layer that detects them.
+
+## Failure and cleanup behavior
+
+A refusal before any write must release the allocation before returning the error whenever release is possible. The harness must then perform a successful acquisition/release cycle to prove that refusal cleanup did not corrupt the allocator path.
+
+A failure after some bytes were written must not report a partial image as usable. The owner closes the generation immediately, rejects later writes, and releases the full allocation when release is possible. If the allocation must be retained because release or module-unload ordering failed, the owner must keep it quarantined and must not open another transaction on it.
+
+A successful transaction must also have a bounded lifetime. After readback evidence is captured, the owner closes the generation and releases or returns the full extent. Repeated success after a failure is required cleanup evidence, not an optional stress case.
+
+## Explicit non-goals
+
+This contract does not execute XNU, apply chained fixups, create or install real boot page tables, establish a boot-time lease, validate physical Intel or AMD hardware, define a stable ABI, or authorize production use. It does not prove final ownership of memory used by a real XNU boot. It only defines how the next disposable-VM harness can bridge the userspace copy validation from #281 with the Linux-owned allocation evidence from #282 while preserving conservative claims.

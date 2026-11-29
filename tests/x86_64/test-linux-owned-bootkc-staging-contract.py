@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Validate the bounded Linux-owned BootKC staging contract document."""
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+DOC = ROOT / "docs/x86_64-linux-owned-bootkc-staging-contract.md"
+
+
+def fail(message):
+    print(f"LINUX_OWNED_BOOTKC_STAGING_CONTRACT_FAIL {message}")
+    sys.exit(1)
+
+
+def main():
+    if not DOC.is_file():
+        fail("contract document is missing")
+    text = DOC.read_text()
+    for phrase in [
+        "validation-only contract",
+        "#278 plans physical placements",
+        "#281 materializes the synthetic collection",
+        "#282 proves acquisition and release",
+        "does not implement that harness",
+        "The allocation belongs to Linux for the entire staging transaction",
+        "userspace planners and test harnesses are clients, not owners",
+        "Userspace must not write the allocation through `/dev/mem`",
+        "validate alignment, physical bounds, DMA32 containment",
+        "every chunk must have a generation",
+        "misc-device interface with copy-in/copy-out operations",
+        "writes after close",
+        "byte length, SHA-256, placement-plan version",
+        "poison the staging image range with a nonzero pattern",
+        "every zero-fill range must be written explicitly",
+        "readback must compare copied bytes and zero-fill independently",
+        "nonzero end markers",
+        "truncated input, moved destinations, corrupted outer/kernel/fixup bytes",
+        "A refusal before any write must release the allocation",
+        "must not report a partial image as usable",
+        "Repeated success after a failure is required cleanup evidence",
+        "does not execute XNU, apply chained fixups, create or install real boot page tables",
+        "does not prove final ownership of memory used by a real XNU boot",
+    ]:
+        if phrase not in text:
+            fail(f"missing required contract phrase: {phrase!r}")
+
+    forbidden = [
+        "production-ready",
+        "stable ABI is defined",
+        "validates physical hardware",
+        "successfully executes XNU",
+    ]
+    for phrase in forbidden:
+        if phrase in text:
+            fail(f"overclaims support with phrase: {phrase!r}")
+
+    print("LINUX_OWNED_BOOTKC_STAGING_CONTRACT_PASS")
+    print("scope=docs-only,no-harness,no-xnu,no-fixups,no-real-pagetables,no-production")
+
+
+if __name__ == "__main__":
+    main()

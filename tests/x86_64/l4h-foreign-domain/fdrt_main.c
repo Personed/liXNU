@@ -437,6 +437,8 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 				err = fdrt_timer_event(s, gp, spin_start, spin_end, pending);
 				if (err < 0)
 					return err;
+				if (err > 0)
+					l4h_poll_events();
 				continue;
 			}
 			/* While the attributed probe or controlled timer is active, do not

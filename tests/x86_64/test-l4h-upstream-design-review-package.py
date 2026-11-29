@@ -163,10 +163,25 @@ def main():
 
     if text.count("```") % 2:
         fail("unbalanced fenced code blocks")
-    if "## Upstream-facing draft" not in text or "## LiXNU-local submission checklist" not in text:
-        fail("package lacks draft/checklist separation")
-    if text.index("## Upstream-facing draft") > text.index("## LiXNU-local submission checklist"):
-        fail("submission checklist appears before upstream-facing draft")
+    headings = [
+        "## Upstream-facing draft (copyable text)",
+        "## LiXNU-local submission readiness snapshot (2026-11-29)",
+        "## LiXNU-local submission checklist (not part of the upstream submission)",
+        "## LiXNU-local boundary",
+    ]
+    positions = []
+    for heading in headings:
+        if heading not in text:
+            fail(f"package missing structural heading: {heading}")
+        positions.append(text.index(heading))
+    if positions != sorted(positions):
+        fail("copyable draft, readiness snapshot, checklist, and boundary are out of order")
+    copyable = text[positions[0]:positions[1]]
+    need(copyable, "Design review request: dynamic foreign-domain VSpace/ASID leases", "copyable draft lost the upstream proposal title")
+    need(copyable, "### Minimum acceptance criteria before implementation", "copyable draft lost acceptance criteria")
+    for local in headings[1:]:
+        if local in copyable:
+            fail("local submission material is inside the copyable upstream draft")
 
     print("L4H_UPSTREAM_DESIGN_REVIEW_PACKAGE_PASS")
     print("scope=docs-only,upstream-facing-design-review,no-external-submission,no-implementation,no-xnu")

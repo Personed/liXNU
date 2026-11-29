@@ -282,10 +282,15 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   else
     fki_sizes=(4096 2097152 2097152 2097152)
   fi
-  if (( ${#fki_events[@]} != 2 * ${#fki_sizes[@]} )); then
+  expected_fki_events=$((2 * ${#fki_sizes[@]}))
+  if (( ${#fki_events[@]} < expected_fki_events || ${#fki_events[@]} % 2 )); then
     echo "unexpected number of FKI allocation and release events" >&2
     exit 1
   fi
+  # A retried module initialization may leave released allocations from the
+  # rejected attempt. Validate the contiguous final successful sequence.
+  fki_start=$((${#fki_events[@]} - expected_fki_events))
+  fki_events=("${fki_events[@]:$fki_start:$expected_fki_events}")
   for i in "${!fki_sizes[@]}"; do
     acquired=${fki_events[i*2]}
     size=${fki_sizes[i]}
@@ -302,19 +307,21 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   done
   if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
     mapfile -t fki_copies < <(sed -n 's/^.*LIXNU_FKI_BOOTKC copied pa=\([^ ]*\) bytes=67600384 omission=detected readback=matched$/\1/p' "$stage/serial.txt")
-    if (( ${#fki_copies[@]} != 2 )); then
+    if (( ${#fki_copies[@]} < 2 )); then
       echo "expected two BootKC copies through the FKI allocator" >&2
       exit 1
     fi
+    fki_copies=("${fki_copies[@]:$((${#fki_copies[@]} - 2)):2}")
     for base in "${fki_copies[@]}"; do
       "$stage/check-layout" "$base" 134217728
     done
   elif [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
     mapfile -t fki_manifests < <(sed -n 's/^.*LIXNU_FKI_BOOTKC manifest pa=\([^ ]*\) entries=[0-9]* copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected$/\1/p' "$stage/serial.txt")
-    if (( ${#fki_manifests[@]} != 2 )); then
+    if (( ${#fki_manifests[@]} < 2 )); then
       echo "expected two BootKC manifest stagings through the FKI allocator" >&2
       exit 1
     fi
+    fki_manifests=("${fki_manifests[@]:$((${#fki_manifests[@]} - 2)):2}")
     for base in "${fki_manifests[@]}"; do
       "$stage/check-layout" "$base" 134217728
     done

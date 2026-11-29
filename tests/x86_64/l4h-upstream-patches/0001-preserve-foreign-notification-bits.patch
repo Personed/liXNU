@@ -1,0 +1,26 @@
+diff --git a/guest/provider/events.c b/guest/provider/events.c
+index 5e797a9..9c46da9 100644
+--- a/guest/provider/events.c
++++ b/guest/provider/events.c
+@@ -57,7 +57,7 @@ int l4h_collect_events(int *timer, unsigned long *ipi, unsigned long *events)
+ {
+ 	struct l4h_vcpu *v = l4h_this_vcpu();
+ 	unsigned long long dl;
+-	unsigned long word;
++	unsigned long word, foreign;
+ 	unsigned int i;
+ 	int any = 0;
+ 
+@@ -70,6 +70,12 @@ int l4h_collect_events(int *timer, unsigned long *ipi, unsigned long *events)
+ 		seL4_Poll(v->ntfn, &badge);
+ 		word = badge;
+ 	}
++	/* Timer, IPI and event-page badges have Linux-owned state elsewhere.
++	 * Other badges are foreign to that state: keep them pending for their
++	 * owner instead of letting this generic drain erase them. */
++	foreign = word & ~(L4H_BADGE_TIMER | L4H_BADGE_IPI | L4H_BADGE_EVENT);
++	if (foreign)
++		__atomic_or_fetch(&v->ntfn_pending, foreign, __ATOMIC_RELEASE);
+ 
+ 	*timer = 0;
+ 	dl = v->timer_deadline;

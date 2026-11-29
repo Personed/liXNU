@@ -99,6 +99,7 @@ struct fdrt_state {
 	int signal_cpu;
 	volatile unsigned long *shared_words;
 	bool preempt_seen;
+	bool foreign_poll_tested;
 	bool timer_armed;
 	bool timer_seen;
 	unsigned long long timer_saved_deadline;
@@ -193,11 +194,10 @@ static int fdrt_signal_thread(void *data)
 		msleep(1);
 	while (!kthread_should_stop() && !READ_ONCE(s->shared_words[8]))
 		msleep(1);
-	while (!kthread_should_stop() && atomic_read(&s->signal_arm)) {
-		if (!atomic_xchg(&s->signal_sent, 1))
-			s->signal_cpu = l4h_this_vcpu_id();
+	if (!kthread_should_stop()) {
+		s->signal_cpu = l4h_this_vcpu_id();
+		atomic_set(&s->signal_sent, 1);
 		l4h_signal(s->foreign_signal);
-		msleep(1);
 	}
 	fdrt_kthread_wait_stop();
 	return 0;
@@ -403,6 +403,17 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 				continue;
 			}
 			if (pending & FDRT_SD_FOREIGN_BADGE) {
+				if (!s->foreign_poll_tested) {
+					l4h_poll_events();
+					pending = READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending);
+					if (!(pending & FDRT_SD_FOREIGN_BADGE)) {
+						pr_err("FDRT: FAIL foreign bit lost across generic poll pending=%lx\n", pending);
+						return -EIO;
+					}
+					s->foreign_poll_tested = true;
+					pr_info("FDRT: foreign bit preserved across generic poll cpu=%d pending=%lx foreign=%lx\n",
+						s->cpu, pending, (unsigned long)FDRT_SD_FOREIGN_BADGE);
+				}
 				if (!s->preempt_seen) {
 					if (!atomic_read(&s->signal_sent) ||
 					    s->signal_cpu == s->cpu || s->signal_cpu < 0 ||
@@ -849,16 +860,12 @@ static int fdrt_md_signaler(void *data)
 			if (!atomic_xchg(&d->signal_sent, 1))
 				pr_info("FDRT: md foreign probe signal sent cpu=%d target=%d badge=%llx\n",
 					d->signal_cpu, d->cpu, FDRT_MD_FOREIGN_BADGE(d->id));
-			/* The attributed bit is idempotent.  Retransmit it while armed so a
-			 * foreign bit consumed by the shared notification path cannot make a
-			 * controlled probe vanish; repetition cannot be mistaken for Linux IPI. */
+			/* The experimental provider overlay preserves foreign bits across
+			 * generic collection, so the controlled probe is one-shot. */
 			l4h_signal(s->foreign_signal);
 			d->sig_result = 0;
-			msleep(1);
-			continue;
-		}
-		if (atomic_read(&d->signal_sent))
 			break;
+		}
 		msleep(1);
 	}
 	if (d->sig_result)

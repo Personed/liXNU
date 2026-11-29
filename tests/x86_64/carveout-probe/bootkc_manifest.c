@@ -30,7 +30,7 @@ static u32 manifest_u32(const u8 *p)
 	return value;
 }
 
-static bool range_overlaps(u64 a, u64 alen, u64 b, u64 blen)
+static bool bootkc_ranges_overlap(u64 a, u64 alen, u64 b, u64 blen)
 {
 	return a < b + blen && b < a + alen;
 }
@@ -129,6 +129,7 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 	err = request_firmware_direct(&manifest, "lixnu/bootkc-manifest.bin", NULL);
 	if (err)
 		goto out;
+	err = -EINVAL;
 	if (manifest->size < MANIFEST_HEADER_SIZE)
 		goto out;
 	if (memcmp(manifest->data, "LIXNUBM1", 8))
@@ -194,10 +195,10 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 			u64 other_length = manifest_u64(other + 16);
 			u64 other_source = manifest_u64(other + 24);
 
-			if (range_overlaps(destination, length, other_destination, other_length))
+			if (bootkc_ranges_overlap(destination, length, other_destination, other_length))
 				goto out;
 			if (manifest_u32(entry) == MANIFEST_COPY && manifest_u32(other) == MANIFEST_COPY &&
-			    range_overlaps(source_offset, length, other_source, other_length))
+			    bootkc_ranges_overlap(source_offset, length, other_source, other_length))
 				goto out;
 		}
 	}

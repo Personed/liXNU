@@ -20,7 +20,13 @@
 
 /* Synthetic outer header placement. Inner and fixup offsets come from #222. */
 #define OUTER_TEXT_VA (HIGH_ALIAS + 0x00200000ULL)
+#define OUTER_TEXT_BYTES 4096ULL
 #define OUTER_PA (OWNED_PA + 0x00200000ULL)
+#define HIB_VA (HIGH_ALIAS + 0x00100000ULL)
+#define HIB_FILEOFF 0x1000ULL
+#define HIB_BYTES 4096ULL
+#define DATA_VMSIZE 0xa00000ULL
+#define DATA_FILESIZE 0x9ff128ULL
 #define FIXUPS_PA (OWNED_PA + 0x0416b928ULL)
 #define FLAT_COPY_PA (OUTER_PA + 0x0406b928ULL)
 
@@ -114,9 +120,9 @@ static void make_outer_commands(void)
 	put_u64(entry + 16, KERNEL_FILEOFF);
 	put_u32(entry + 24, 32);
 	memcpy(entry + 32, "com.apple.kernel", sizeof("com.apple.kernel"));
-	put_segment(text, "__TEXT", OUTER_TEXT_VA, 4096, 0, 4096);
-	put_segment(hib, "__HIB", HIGH_ALIAS + 0x100000ULL, 4096, 4096, 4096);
-	put_segment(data, "__DATA", KERNEL_VA, 0xa00000, KERNEL_FILEOFF, 0x9ff128);
+	put_segment(text, "__TEXT", OUTER_TEXT_VA, OUTER_TEXT_BYTES, 0, OUTER_TEXT_BYTES);
+	put_segment(hib, "__HIB", HIB_VA, HIB_BYTES, HIB_FILEOFF, HIB_BYTES);
+	put_segment(data, "__DATA", KERNEL_VA, DATA_VMSIZE, KERNEL_FILEOFF, DATA_FILESIZE);
 	put_segment(linkedit, "__LINKEDIT", LINKEDIT_VA, LINKEDIT_BYTES,
 		    LINKEDIT_FILEOFF, LINKEDIT_BYTES);
 	put_u32(fixups, 0x80000034); /* LC_DYLD_CHAINED_FIXUPS */
@@ -165,6 +171,28 @@ int main(int argc, char **argv)
 	xnu_boot_u64 leaf;
 	unsigned int i;
 
+	if (argc == 2 && !strcmp(argv[1], "--metadata")) {
+		printf("fileset_bytes=%llx\n", (unsigned long long)FILESET_BYTES);
+		printf("load_command_bytes=%llx\n", (unsigned long long)(FILESET_ENTRY_BYTES +
+		       4 * SEGMENT_COMMAND_BYTES + FIXUPS_COMMAND_BYTES));
+		printf("text_unslid=%llx\n", (unsigned long long)(OUTER_TEXT_VA - HIGH_ALIAS));
+		printf("text_fileoff=0\n");
+		printf("text_bytes=%llx\n", (unsigned long long)OUTER_TEXT_BYTES);
+		printf("hib_unslid=%llx\n", (unsigned long long)(HIB_VA - HIGH_ALIAS));
+		printf("hib_fileoff=%llx\n", (unsigned long long)HIB_FILEOFF);
+		printf("hib_bytes=%llx\n", (unsigned long long)HIB_BYTES);
+		printf("data_unslid=%llx\n", (unsigned long long)(KERNEL_VA - HIGH_ALIAS));
+		printf("data_fileoff=%llx\n", (unsigned long long)KERNEL_FILEOFF);
+		printf("data_vmsize=%llx\n", (unsigned long long)DATA_VMSIZE);
+		printf("data_filesize=%llx\n", (unsigned long long)DATA_FILESIZE);
+		printf("linkedit_unslid=%llx\n", (unsigned long long)(LINKEDIT_VA - HIGH_ALIAS));
+		printf("linkedit_fileoff=%llx\n", (unsigned long long)LINKEDIT_FILEOFF);
+		printf("linkedit_bytes=%llx\n", (unsigned long long)LINKEDIT_BYTES);
+		printf("fixups_fileoff=%llx\n", (unsigned long long)FIXUPS_FILEOFF);
+		printf("fixups_bytes=%llx\n", (unsigned long long)FIXUPS_BYTES);
+		return 0;
+	}
+
 	tables[0] = (TABLE_PA + PAGE_BYTES) | 3;
 	tables[511] = tables[0];
 	for (i = 0; i < 4; i++)
@@ -190,6 +218,16 @@ int main(int argc, char **argv)
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&observed_layout, OUTER_TEXT_VA) == -EOPNOTSUPP);
 	args.Revision = 1;
+	if (argc == 5) {
+		int err = xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+						       &observed_layout, OUTER_TEXT_VA);
+
+		printf("preflight_result=%d\n", err);
+		if (err)
+			return err == -ERANGE ? 34 : 1;
+		puts("xnu x86 fileset bootstrap placement fixture passed");
+		return 0;
+	}
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&observed_layout, OUTER_TEXT_VA) == 0);
 	args.KC_hdrs_vaddr = 0;

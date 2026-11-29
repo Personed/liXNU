@@ -340,14 +340,14 @@ int main(int argc, char **argv)
 	prepare_err = xnu_x86_boot_kc_prepare(&prepared, &args, wanted_header,
 					     wanted_slide, &layout, &snapshot,
 					     &observed_layout, OUTER_TEXT_VA);
+	if (argc == 5 || argc == 8)
+		printf("revision1_prepare_result=%d\n", prepare_err);
 	if (prepare_err && (argc == 5 || argc == 8)) {
 		printf("preflight_result=%d\n", prepare_err);
 		return prepare_err == -ERANGE ? 34 : 1;
 	}
 	assert(prepare_err == 0);
 	args = prepared;
-	if (argc == 5 || argc == 8)
-		puts("revision1_prepare_result=0");
 	if (argc == 5 || argc == 8) {
 		int err = xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 						       &observed_layout, OUTER_TEXT_VA);

@@ -76,6 +76,35 @@ case " $(/bin/busybox cat /proc/cmdline) " in
   *' probe_vendor=AuthenticAMD '*) /bin/busybox grep -q AuthenticAMD /proc/cpuinfo ;;
 esac
 
+if /bin/busybox grep -q 'expect_zero_init_quarantine=1' /proc/cmdline; then
+  expected_whole=$(/bin/busybox cat /expected-staged.sha256)
+  actual_whole=$(/bin/busybox sha256sum /lib/firmware/lixnu/staged-bootkc.bin)
+  test "${actual_whole%% *}" = "$expected_whole"
+  echo 'LIXNU_BOOT_STAGE zero_init_case name=readback-failure'
+  if error=$(/bin/busybox insmod /boot_stage.ko stage_whole=1 zero_init_fail=1 "whole_sha256=$expected_whole" 2>&1); then
+    echo 'unexpected success after zero-initialization readback failure'
+    exit 1
+  fi
+  case "$error" in
+    *'Input/output error'*|*'Device or resource busy'*) ;;
+    *) echo "$error"; exit 1 ;;
+  esac
+  test ! -e /sys/module/lixnu_boot_stage_test
+  echo 'LIXNU_BOOT_STAGE zero_init_reuse_case name=after-quarantine'
+  if error=$(/bin/busybox insmod /boot_stage.ko stage_whole=1 "whole_sha256=$expected_whole" 2>&1); then
+    echo 'unexpected reuse after zero-initialization quarantine'
+    exit 1
+  fi
+  case "$error" in
+    *'Device or resource busy'*) ;;
+    *) echo "$error"; exit 1 ;;
+  esac
+  test ! -e /sys/module/lixnu_boot_stage_test
+  echo LIXNU_BOOT_STAGE_VM_PASS
+  /bin/busybox poweroff -f
+  exit 1
+fi
+
 /bin/busybox insmod /boot_stage.ko small_control=1
 /bin/busybox rmmod lixnu_boot_stage_test
 echo 'LIXNU_BOOT_STAGE unload_ordered mode=small_control'
@@ -221,6 +250,7 @@ run_case() {
 valid='lixnu_reserve=0x08000000:0x200000:0x3e800000'
 run_case valid_intel valid "$valid probe_vendor=GenuineIntel" Haswell
 run_case valid_amd valid "$valid probe_vendor=AuthenticAMD" qemu64
+run_case zero_init_quarantine_intel zero_init_quarantine "$valid probe_vendor=GenuineIntel expect_zero_init_quarantine=1" Haswell
 run_case absent lease_failed 'expect_lease_error=1'
 run_case undersized validation_failed 'expect_validation_error=1 lixnu_reserve=0x04000000:0x200000:0x3e800000'
 run_case unavailable lease_failed 'expect_lease_error=1 lixnu_reserve=0x1000:0x1000:0x2000'

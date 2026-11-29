@@ -20,6 +20,8 @@ static bool small_control;
 module_param(small_control, bool, 0400);
 static bool stage_whole;
 module_param(stage_whole, bool, 0400);
+static bool zero_init_fail;
+module_param(zero_init_fail, bool, 0400);
 static bool stage_manifest;
 module_param(stage_manifest, bool, 0400);
 static bool manifest_fail_dirty;
@@ -157,8 +159,12 @@ static int staging_init(void)
 		goto release;
 	}
 	memset(mapping, 0, lease.size);
+	if (zero_init_fail)
+		((u8 *)mapping)[lease.size - 1] = 1;
 	if (memchr_inv(mapping, 0, lease.size)) {
 		err = -EIO;
+		pr_info("LIXNU_BOOT_STAGE zero_init_failed pa=%#llx generation=%llu error=%d\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation, err);
 		quarantine_reason = "zero-init";
 		goto unmap;
 	}
@@ -242,6 +248,7 @@ static int __init lixnu_boot_stage_test_init(void)
 	unsigned int modes = small_control + stage_whole + stage_manifest + stage_pte;
 
 	if (modes != 1 || ((pte_fail_after_write || pte_fail_scrub) && !stage_pte) ||
+	    (zero_init_fail && !stage_whole) ||
 	    (manifest_fail_dirty && !stage_manifest) ||
 	    (stage_manifest && !manifest_sha256) ||
 	    ((stage_whole || stage_pte) && !whole_sha256))

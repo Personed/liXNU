@@ -6,9 +6,11 @@ import re
 import sys
 from pathlib import Path
 
-FIELD_RE = re.compile(r"LIXNU_BOOT_STAGE (lease_acquired|layout_validated|zero_init|staged|stage_failed|refusal_checked|scrubbed|lease_released|validation_failed|lease_failed|small_control|alignment_negative|scrub_failed|lease_quarantined)\b(.*)")
+FIELD_RE = re.compile(r"LIXNU_BOOT_STAGE (lease_acquired|layout_validated|zero_init|zero_init_failed|staged|stage_failed|refusal_checked|scrubbed|lease_released|validation_failed|lease_failed|small_control|alignment_negative|scrub_failed|lease_quarantined)\b(.*)")
 NEGATIVE_RE = re.compile(r"LIXNU_BOOT_STAGE negative_case name=([a-z0-9-]+)")
 PTE_REUSE_RE = re.compile(r"LIXNU_BOOT_STAGE pte_reuse_case name=after-quarantine")
+ZERO_INIT_CASE_RE = re.compile(r"LIXNU_BOOT_STAGE zero_init_case name=readback-failure")
+ZERO_INIT_REUSE_RE = re.compile(r"LIXNU_BOOT_STAGE zero_init_reuse_case name=after-quarantine")
 PTE_RE = re.compile(r"LIXNU_BOOT_PTE (placement_validated|placement_negative|stale_generation|cleanup_fault|audit_pass|mappings_pass|byte_identity|mapping_negative|audit_negative|mutation_checked)\b(.*)")
 EXPECTED_PLACEMENT_NEGATIVES = [
     "boot-args", "memory-map", "handoff", "copy", "bootkc-image", "bootstrap", "outside-region",
@@ -46,7 +48,7 @@ def fail(message):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
-    parser.add_argument("mode", choices=["valid", "lease_failed", "validation_failed"])
+    parser.add_argument("mode", choices=["valid", "lease_failed", "validation_failed", "zero_init_quarantine"])
     args = parser.parse_args()
     events = []
     small = []
@@ -54,6 +56,8 @@ def main():
     unload_markers = []
     pte_events = []
     pte_reuse_marker = None
+    zero_init_cases = []
+    zero_init_reuse = []
     alignment_negative = False
     for index, line in enumerate(args.log.read_text(errors="replace").splitlines()):
         match = FIELD_RE.search(line)
@@ -72,6 +76,10 @@ def main():
             negative_markers.append((index, marker.group(1)))
         if PTE_REUSE_RE.search(line):
             pte_reuse_marker = index
+        if ZERO_INIT_CASE_RE.search(line):
+            zero_init_cases.append(index)
+        if ZERO_INIT_REUSE_RE.search(line):
+            zero_init_reuse.append(index)
         pte = PTE_RE.search(line)
         if pte:
             pte_events.append((index, pte.group(1), fields(pte.group(2))))
@@ -96,6 +104,27 @@ def main():
                 fail("validation failure is not tied to the acquired lease")
             if release.get("pa") != lease.get("pa") or release.get("generation") != lease.get("generation"):
                 fail("release after validation failure does not match generation")
+        return
+
+    if args.mode == "zero_init_quarantine":
+        kinds = [kind for _, kind, _ in events]
+        if kinds[:4] != ["lease_acquired", "layout_validated", "zero_init_failed", "lease_quarantined"]:
+            fail(f"unexpected zero-initialization quarantine sequence {kinds}")
+        pa = events[0][2].get("pa")
+        generation = events[0][2].get("generation")
+        if not pa or not generation or any(data.get("pa") != pa or data.get("generation") != generation
+                                          for _, _, data in events[:4]):
+            fail("zero-initialization failure and quarantine must identify the acquired lease")
+        if events[2][2].get("error") != "-5" or events[3][2].get("reason") != "zero-init":
+            fail("quarantine must follow an initial zero readback failure")
+        if not (len(zero_init_cases) == len(zero_init_reuse) == 1
+                and zero_init_cases[0] < events[0][0] < events[3][0] < zero_init_reuse[0]):
+            fail("missing ordered zero-initialization failure and explicit reuse attempt markers")
+        if any(kind != "lease_failed" or data.get("error") != "-16" for _, kind, data in events[4:]):
+            fail("unexpected event after zero-initialization quarantine")
+        if not any(index > zero_init_reuse[0] for index, _, _ in events[4:]):
+            fail("missing -EBUSY after the explicit zero-initialization quarantine reuse attempt")
+        print(f"BOOT_RESERVE_ZERO_INIT_QUARANTINE pa={pa} generation={generation} reuse=busy")
         return
 
     if len(small) != 1 or small[0].get("result") != "pass":

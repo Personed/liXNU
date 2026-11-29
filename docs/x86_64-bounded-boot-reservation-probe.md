@@ -73,6 +73,9 @@ scrubbing before release. Failed zeroing or scrub verification retains the
 lease. A verified whole-image fixture is first submitted with a different
 SHA-256 and then with its correct digest. The serial validator requires the
 refusal readback, release of the same generation, and a successful retry.
+An independent Intel virtual CPU boot injects a dirty byte before the initial
+zero readback and requires quarantine of that generation and `-EBUSY` on an
+explicit retry. The existing PTE scrub-failure checks run separately.
 
 To repeat with a disposable, unmodified upstream source checkout:
 

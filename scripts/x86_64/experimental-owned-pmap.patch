@@ -383,3 +383,19 @@ diff --git a/osfmk/x86_64/loose_ends.c b/osfmk/x86_64/loose_ends.c
  	if (__improbable(!physmap_enclosed(paddr))) {
  		panic("%s: 0x%llx out of bounds", __FUNCTION__, paddr);
  	}
+diff --git a/osfmk/x86_64/copyio.c b/osfmk/x86_64/copyio.c
+--- a/osfmk/x86_64/copyio.c
++++ b/osfmk/x86_64/copyio.c
+@@ -397,6 +397,12 @@
+ 	user_addr_t vaddr;
+ 	int         ctype;
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* Validate before the copyout shim or either physical conversion. */
++	if (!linux_hosted_phys_contains((which & cppvPsnk) ? sink : source, csize)) {
++		return EFAULT;
++	}
++#endif
+ 	if (which & cppvPsnk) {
+ 		paddr  = (char *)sink;
+ 		vaddr  = (user_addr_t)source;

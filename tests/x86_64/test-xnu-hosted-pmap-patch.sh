@@ -13,6 +13,7 @@ KDP="$STAGE/osfmk/kdp/kdp_udp.c"
 PMAP="$STAGE/osfmk/i386/pmap.h"
 PHYS="$STAGE/osfmk/i386/phys.c"
 LOOSE="$STAGE/osfmk/x86_64/loose_ends.c"
+COPYIO="$STAGE/osfmk/x86_64/copyio.c"
 PATCH="$REPO/scripts/x86_64/experimental-owned-pmap.patch"
 
 if [ "$#" -eq 0 ]; then
@@ -70,6 +71,9 @@ printf '%s  %s\n' 'a26bc6a8911fb64c4e0cec429fcf75b74a2918c5bc1de20fad627565a4152
 printf '%s  %s\n' 'b20d8f8e277a40962d88b36e08046a3b3ba8fe04c0099fb4d3b79a63cb8e5b26' "$PMAP" | sha256sum -c -
 printf '%s  %s\n' 'de09bc0bacc45811786de43d2f54fc9a9cd5c95c667184ffa82eb65b06abc124' "$PHYS" | sha256sum -c -
 printf '%s  %s\n' '2ea7faa4962d5691b2b31e18bc7ed6e4543fc48a01c17625b12e9ad51a2c76fb' "$LOOSE" | sha256sum -c -
+curl --fail --silent --show-error --location --max-time 60 \
+  "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/x86_64/copyio.c" -o "$COPYIO"
+printf '%s  %s\n' '0dedccfa7994a6903c59817ba32a565cbcf0c97425b7df6ab8100f3d4bd3c821' "$COPYIO" | sha256sum -c -
 git -C "$STAGE" init -q
 git -C "$STAGE" apply --whitespace=error "$PATCH"
 # Check the actual patched vstart call in both configurations.
@@ -358,6 +362,59 @@ for profile in hosted native; do
     -Wno-unused-parameter "${flags[@]}" -I"$STAGE/osfmk" "$STAGE/range-guards.c" -o "$STAGE/range-guards"
   "$STAGE/range-guards"
 done
+python3 - "$COPYIO" "$STAGE/copyio-test.c" <<'PY'
+import re
+import sys
+from pathlib import Path
+src = Path(sys.argv[1]).read_text()
+match = re.search(r'static int\ncopyio_phys\(addr64_t source, addr64_t sink, vm_size_t csize, int which\)\n\{.*?\n\}', src, re.S)
+assert match
+fixture = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <errno.h>
+typedef uint64_t addr64_t;
+typedef uint64_t user_addr_t;
+typedef uint64_t vm_size_t;
+#define cppvPsnk 1
+#define cppvKmap 2
+#define COPYINPHYS 3
+#define COPYOUTPHYS 4
+static int conversions, shims, copies;
+static int linux_hosted_phys_contains(uint64_t p, uint64_t n) { return p >= 0x400000 && p < 0x800000 && n <= 0x800000 - p; }
+static void *convert(uint64_t p) { conversions++; return (void *)(uintptr_t)p; }
+#define PHYSMAP_PTOV(x) convert(x)
+#define CALL_COPYOUT_SHIM_PHYS(p, s, n) do { (void)(p); shims++; } while (0);
+static int copyio(int type, user_addr_t u, char *p, vm_size_t n, void *l, int flags) { (void)type; (void)u; (void)p; (void)n; (void)l; (void)flags; copies++; return 42; }
+'''
+fixture += match.group(0)
+fixture += r'''
+int main(void) {
+#ifdef XNU_LINUX_HOSTED_PMAP
+  assert(copyio_phys(0x900000, 0x7ffff8, 8, cppvPsnk) == 42);
+  assert(copyio_phys(0x7ffff8, 0x900000, 8, 0) == 42);
+  assert(conversions == 1 && shims == 1 && copies == 2);
+  assert(copyio_phys(0x900000, 0x7ffff8, 9, cppvPsnk) == EFAULT);
+  assert(copyio_phys(0x7ffff8, 0x900000, 9, 0) == EFAULT);
+  assert(copyio_phys(UINT64_MAX, 0x900000, 2, 0) == EFAULT);
+  assert(conversions == 1 && shims == 1 && copies == 2);
+#else
+  (void)linux_hosted_phys_contains;
+  assert(copyio_phys(0x7ffff8, 0x900000, 9, 0) == 42);
+  assert(conversions == 1 && shims == 1 && copies == 1);
+#endif
+  return 0;
+}
+'''
+Path(sys.argv[2]).write_text(fixture)
+PY
+for profile in hosted native; do
+  flags=()
+  if [ "$profile" = hosted ]; then flags=(-DXNU_LINUX_HOSTED_PMAP=1); fi
+  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/copyio-test.c" -o "$STAGE/copyio-test"
+  "$STAGE/copyio-test"
+done
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"
 check_source
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -
@@ -366,3 +423,5 @@ printf '%s  %s\n' 'b20d8f8e277a40962d88b36e08046a3b3ba8fe04c0099fb4d3b79a63cb8e5
 printf '%s  %s\n' 'de09bc0bacc45811786de43d2f54fc9a9cd5c95c667184ffa82eb65b06abc124' "$PHYS" | sha256sum -c -
 printf '%s  %s\n' '2ea7faa4962d5691b2b31e18bc7ed6e4543fc48a01c17625b12e9ad51a2c76fb' "$LOOSE" | sha256sum -c -
 test ! -e "$STAGE/osfmk/i386/linux_hosted_boot_memory.h"
+
+printf '%s  %s\n' '0dedccfa7994a6903c59817ba32a565cbcf0c97425b7df6ab8100f3d4bd3c821' "$COPYIO" | sha256sum -c -

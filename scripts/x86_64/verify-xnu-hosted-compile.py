@@ -12,6 +12,7 @@ REQUIRED = {
     "osfmk/i386/phys.c",
     "osfmk/kdp/kdp_udp.c",
     "osfmk/x86_64/loose_ends.c",
+    "osfmk/x86_64/copyio.c",
 }
 DEFINE_NAME = "XNU_LINUX_HOSTED_PMAP"
 

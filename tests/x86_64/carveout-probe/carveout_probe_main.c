@@ -8,10 +8,9 @@
 #include <linux/topology.h>
 #include <linux/sizes.h>
 #include <asm/io.h>
+#include "bootkc_manifest.h"
 #include "x86_64_boot_layout.h"
 
-#define BOOTKC_IMAGE_BYTES 0x4078000UL
-#define BOOTKC_IMAGE_OFFSET SZ_1M
 
 static unsigned long bytes = SZ_2M;
 module_param(bytes, ulong, 0400);
@@ -19,6 +18,10 @@ static unsigned long max_base = 0x3a400000;
 module_param(max_base, ulong, 0400);
 static bool stage_bootkc;
 module_param(stage_bootkc, bool, 0400);
+static bool stage_manifest;
+module_param(stage_manifest, bool, 0400);
+static char *manifest_sha256;
+module_param(manifest_sha256, charp, 0400);
 
 static u8 *memory;
 static phys_addr_t base;
@@ -107,8 +110,8 @@ static int stage_bootkc_image(void)
 		err = -EIO;
 		goto out;
 	}
-	pr_info("LIXNU_BOOTKC staged base=%#llx image_bytes=%lu readback=matched omission=detected corruption=detected\n",
-		(unsigned long long)base, BOOTKC_IMAGE_BYTES);
+	pr_info("LIXNU_BOOTKC staged base=%#llx image_bytes=%llu readback=matched omission=detected corruption=detected\n",
+		(unsigned long long)base, (unsigned long long)BOOTKC_IMAGE_BYTES);
 out:
 	release_firmware(firmware);
 	return err;
@@ -163,14 +166,19 @@ static int __init carveout_probe_init(void)
 		release_owned_pages();
 		return -EIO;
 	}
-	if (stage_bootkc) {
+	if (stage_bootkc && stage_manifest)
+		err = -EINVAL;
+	else if (stage_bootkc)
 		err = stage_bootkc_image();
-		if (err) {
-			pr_info("LIXNU_CARVEOUT stage_failed base=%#llx bytes=%lu error=%d\n",
-				(unsigned long long)base, bytes, err);
-			release_owned_pages();
-			return err;
-		}
+	else if (stage_manifest)
+		err = test_stage_bootkc_manifest(memory, base, bytes, &image_written, manifest_sha256);
+	else
+		err = 0;
+	if (err) {
+		pr_info("LIXNU_CARVEOUT stage_failed base=%#llx bytes=%lu error=%d\n",
+			(unsigned long long)base, bytes, err);
+		release_owned_pages();
+		return err;
 	}
 	pr_info("LIXNU_CARVEOUT acquired base=%#llx bytes=%lu\n",
 		(unsigned long long)base, bytes);

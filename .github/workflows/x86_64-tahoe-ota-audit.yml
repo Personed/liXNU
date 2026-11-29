@@ -11,6 +11,7 @@ on:
       - "tests/x86_64/test-fileset-metadata.py"
       - "tests/x86_64/test-plan-bootkc-stage.py"
       - "tests/x86_64/test-carveout-vm.sh"
+      - "tests/x86_64/build-bootkc-manifest.py"
       - "tests/x86_64/carveout-probe/**"
       - "xnu-ko/x86_64_boot_args.*"
       - "xnu-ko/x86_64_boot_layout.*"
@@ -119,3 +120,4 @@ jobs:
           staged_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["copy_rehearsal"]["staged_sha256"])' "$work/staging-plan.json")
           BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \
             tests/x86_64/test-carveout-vm.sh "$KDIR" full
+          BOOTKC_MANIFEST=1 tests/x86_64/test-carveout-vm.sh "$KDIR" full

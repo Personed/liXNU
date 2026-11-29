@@ -67,3 +67,20 @@ clears the image before release, and retries after missing and truncated input.
 The image already contains the planner's zero-filled bytes. The guest proof
 checks those copied bytes and does not independently perform per-segment
 zero-fill or apply fixups.
+
+`BOOTKC_MANIFEST=1 tests/x86_64/test-carveout-vm.sh KDIR full` extends the
+same disposable VM with the firmware+manifest placement-aware profile defined
+in `docs/x86_64-linux-owned-bootkc-staging-contract.md`. The host builds the
+synthetic collection from the fixture's single source bytes and a versioned
+binary manifest whose destinations are offsets relative to the staged image.
+The guest verifies both digests before module load. The module validates the
+manifest format and digest, allocation-independent rebasing to the acquired
+base, source SHA-256, bounds and overlaps, poisons copy destinations with
+source-complement bytes, applies copy and explicit zero-fill entries, reads
+back every planned byte, checks outer/kernel/fixup positions and nonzero end
+markers, detects an omitted final byte and injected corruption, scrubs the
+image, and releases the allocation. Missing/truncated input and malformed,
+zero-length, trailing, moved, or truncated manifests must release the
+allocation before later successful retries. This is still synthetic module
+validation: it does not execute XNU, apply fixups, install real page tables,
+or establish a stable interface or hardware support.

@@ -25,6 +25,24 @@ int xnu_x86_boot_kc_validate(
 	xnu_boot_u64 outer_text_vmaddr);
 
 /*
+ * Prepare a separate revision-1 candidate from revision-0 core fields and
+ * validate the header/fixup mappings above. Caller must supply distinct,
+ * input/output objects that are disjoint from each other and all other input
+ * objects; revision-1-only input fields must be
+ * zero. On a validation failure after copying,
+ * the candidate is zeroed; argument failures before copying leave it untouched.
+ * A successful candidate is still not bootable without the remaining checks.
+ */
+int xnu_x86_boot_kc_prepare(
+	struct xnu_x86_boot_args *out,
+	const struct xnu_x86_boot_args *base,
+	xnu_boot_u64 header_pa, xnu_boot_u64 slide,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr);
+
+/*
  * Validate the outer LC_UNIXTHREAD entry against all outer segment records
  * and the supplied page-table snapshot. The caller must provide the complete
  * outer segment list, bind it and fileset metadata to the same immutable

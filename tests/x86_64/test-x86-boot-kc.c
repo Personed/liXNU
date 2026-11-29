@@ -195,7 +195,8 @@ int main(int argc, char **argv)
 	struct xnu_macho_x86_64_info observed_layout, changed;
 	struct xnu_macho_x86_64_segment outer[8] = { 0 }, changed_outer[8] = { 0 };
 	unsigned int outer_count = 0;
-	struct xnu_x86_boot_args args;
+	struct xnu_x86_boot_args args, prepared, zero = { 0 };
+	union { struct xnu_x86_boot_args aligned; unsigned char bytes[sizeof(args) + 8]; } overlap;
 	unsigned char expected_fixup_bytes[16];
 	xnu_boot_u64 *ptd = tables + 2 * PAGE_ENTRIES;
 	xnu_boot_u64 *pt = tables + 6 * PAGE_ENTRIES;
@@ -242,6 +243,38 @@ int main(int argc, char **argv)
 	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &observed_layout) == 0);
 	assert(xnu_macho_x86_64_inspect_outer_segments(collection, sizeof(collection),
 						       outer, 8, &outer_count) == 0);
+
+	/* Revision 1 is published only after the supplied mappings validate. */
+	memset(&prepared, 0xa5, sizeof(prepared));
+	assert(xnu_x86_boot_kc_prepare(&prepared, &args, OUTER_PA, OWNED_PA,
+				       &layout, &snapshot, &observed_layout,
+				       OUTER_TEXT_VA) == 0);
+	assert(args.Revision == 0 && args.KC_hdrs_vaddr == 0);
+	assert(prepared.Revision == 1 && prepared.KC_hdrs_vaddr == OUTER_PA &&
+	       prepared.kslide == OWNED_PA);
+	assert(xnu_x86_boot_kc_prepare(&args, &args, OUTER_PA, OWNED_PA,
+				       &layout, &snapshot, &observed_layout,
+				       OUTER_TEXT_VA) == -EINVAL);
+	memcpy(&overlap.aligned, &args, sizeof(args));
+	assert(xnu_x86_boot_kc_prepare((struct xnu_x86_boot_args *)(void *)(overlap.bytes + 8),
+				       &overlap.aligned, OUTER_PA, OWNED_PA, &layout,
+				       &snapshot, &observed_layout, OUTER_TEXT_VA) == -EINVAL);
+	assert(memcmp(&overlap.aligned, &args, sizeof(args)) == 0);
+	memset(&prepared, 0xa5, sizeof(prepared));
+	assert(xnu_x86_boot_kc_prepare(&prepared, &args, OUTER_PA + PAGE_BYTES,
+				       OWNED_PA, &layout, &snapshot, &observed_layout,
+				       OUTER_TEXT_VA) == -ERANGE);
+	assert(memcmp(&prepared, &zero, sizeof(prepared)) == 0);
+	memset(&prepared, 0xa5, sizeof(prepared));
+	assert(xnu_x86_boot_kc_prepare(&prepared, &args, OUTER_PA, 1ULL << 32,
+				       &layout, &snapshot, &observed_layout,
+				       OUTER_TEXT_VA) == -ERANGE);
+	assert(prepared.Version == 0xa5a5);
+	args.arvRootHashStart = 1;
+	assert(xnu_x86_boot_kc_prepare(&prepared, &args, OUTER_PA, OWNED_PA,
+				       &layout, &snapshot, &observed_layout,
+				       OUTER_TEXT_VA) == -EOPNOTSUPP);
+	args.arvRootHashStart = 0;
 
 	if (argc == 3 && !strcmp(argv[1], "--dump-collection")) {
 		FILE *out = fopen(argv[2], "wb");

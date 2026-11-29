@@ -1,0 +1,153 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+index f791898..7199729 100644
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -63,6 +63,7 @@ obj-y			+= probe_roms.o
+ obj-$(CONFIG_X86_32)	+= sys_ia32.o
+ obj-$(CONFIG_IA32_EMULATION)	+= sys_ia32.o signal_32.o
+ obj-$(CONFIG_X86_64)	+= sys_x86_64.o
++obj-$(CONFIG_X86_64)	+= lixnu_boot_reserve.o
+ obj-$(CONFIG_X86_ESPFIX64)	+= espfix_64.o
+ obj-$(CONFIG_SYSFS)	+= ksysfs.o
+ obj-y			+= bootflag.o e820.o
+diff --git a/arch/x86/kernel/lixnu_boot_reserve.c b/arch/x86/kernel/lixnu_boot_reserve.c
+new file mode 100644
+index 0000000..57561c9
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_boot_reserve.c
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Experimental bounded early reservation for the liXNU x86 bootstrap. */
++#include <linux/errno.h>
++#include <linux/export.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/lixnu_boot_reserve.h>
++#include <linux/log2.h>
++#include <linux/memblock.h>
++#include <linux/mutex.h>
++#include <linux/sizes.h>
++#include <linux/string.h>
++
++static DEFINE_MUTEX(lixnu_reserve_lock);
++static phys_addr_t lixnu_reserve_start;
++static phys_addr_t lixnu_reserve_size;
++static u64 lixnu_reserve_generation;
++static bool lixnu_reserve_held;
++static bool __initdata lixnu_reserve_seen;
++
++/* Called by parse_args after setup_arch and before the buddy allocator starts. */
++static int __init lixnu_reserve_setup(char *arg)
++{
++	char *cursor = arg, *size_text, *align_text, *limit_text;
++	unsigned long long size, align, limit;
++	phys_addr_t start;
++
++	if (lixnu_reserve_seen) {
++		pr_warn("liXNU: duplicate boot reservation ignored\n");
++		return 1;
++	}
++	lixnu_reserve_seen = true;
++	if (!arg)
++		goto invalid;
++	size_text = strsep(&cursor, ":");
++	align_text = strsep(&cursor, ":");
++	limit_text = strsep(&cursor, ":");
++	if (!size_text || !align_text || !limit_text || cursor ||
++	    kstrtoull(size_text, 0, &size) || kstrtoull(align_text, 0, &align) ||
++	    kstrtoull(limit_text, 0, &limit) || !size ||
++	    (size & (PAGE_SIZE - 1)) || align < PAGE_SIZE ||
++	    !is_power_of_2(align) || limit > SZ_4G ||
++	    (limit & (PAGE_SIZE - 1)) || limit <= PAGE_SIZE ||
++	    align >= limit || size > limit - align)
++		goto invalid;
++	start = memblock_phys_alloc_range(size, align, PAGE_SIZE, limit);
++	if (!start) {
++		pr_warn("liXNU: bounded boot reservation unavailable\n");
++		return 1;
++	}
++	if ((start & (align - 1)) || start >= limit || size > limit - start ||
++	    !memblock_is_region_memory(start, size) ||
++	    !memblock_is_region_reserved(start, size)) {
++		memblock_phys_free(start, size);
++		pr_err("liXNU: invalid memblock reservation\n");
++		return 1;
++	}
++	lixnu_reserve_start = start;
++	lixnu_reserve_size = size;
++	pr_info("liXNU: bounded boot reservation base=%pa size=%pa\n",
++		&lixnu_reserve_start, &lixnu_reserve_size);
++	return 1;
++invalid:
++	pr_warn("liXNU: invalid boot reservation parameters\n");
++	return 1;
++}
++__setup("lixnu_reserve=", lixnu_reserve_setup);
++
++int lixnu_boot_reserve_acquire(struct lixnu_boot_lease *lease)
++{
++	int ret = 0;
++
++	if (!lease)
++		return -EINVAL;
++	mutex_lock(&lixnu_reserve_lock);
++	if (!lixnu_reserve_size)
++		ret = -ENODEV;
++	else if (lixnu_reserve_held)
++		ret = -EBUSY;
++	else if (lixnu_reserve_generation == U64_MAX)
++		ret = -EOVERFLOW;
++	else {
++		lixnu_reserve_generation++;
++		lixnu_reserve_held = true;
++		*lease = (struct lixnu_boot_lease) {
++			.start = lixnu_reserve_start,
++			.size = lixnu_reserve_size,
++			.generation = lixnu_reserve_generation,
++		};
++	}
++	mutex_unlock(&lixnu_reserve_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(lixnu_boot_reserve_acquire);
++
++int lixnu_boot_reserve_release(const struct lixnu_boot_lease *lease)
++{
++	int ret = 0;
++
++	if (!lease)
++		return -EINVAL;
++	mutex_lock(&lixnu_reserve_lock);
++	if (!lixnu_reserve_held || lease->start != lixnu_reserve_start ||
++	    lease->size != lixnu_reserve_size ||
++	    lease->generation != lixnu_reserve_generation)
++		ret = -ESTALE;
++	else
++		lixnu_reserve_held = false;
++	mutex_unlock(&lixnu_reserve_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(lixnu_boot_reserve_release);
+diff --git a/include/linux/lixnu_boot_reserve.h b/include/linux/lixnu_boot_reserve.h
+new file mode 100644
+index 0000000..78ca3cb
+--- /dev/null
++++ b/include/linux/lixnu_boot_reserve.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_LIXNU_BOOT_RESERVE_H
++#define _LINUX_LIXNU_BOOT_RESERVE_H
++
++#include <linux/types.h>
++
++/* Opaque generation must accompany the original extent on release. */
++struct lixnu_boot_lease {
++	phys_addr_t start;
++	phys_addr_t size;
++	u64 generation;
++};
++
++int lixnu_boot_reserve_acquire(struct lixnu_boot_lease *lease);
++int lixnu_boot_reserve_release(const struct lixnu_boot_lease *lease);
++
++#endif

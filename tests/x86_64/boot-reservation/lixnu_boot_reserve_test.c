@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Disposable-VM integration test for the built-in bounded reservation. */
+#include <linux/errno.h>
+#include <linux/completion.h>
+#include <linux/io.h>
+#include <linux/kthread.h>
+#include <linux/lixnu_boot_reserve.h>
+#include <linux/mm.h>
+#include <linux/module.h>
+#include <linux/sizes.h>
+#include <linux/string.h>
+
+static bool expect_absent;
+module_param(expect_absent, bool, 0400);
+
+struct reserve_attempt {
+	struct completion *start;
+	struct completion done;
+	struct lixnu_boot_lease lease;
+	int result;
+};
+
+static int reserve_attempt_thread(void *data)
+{
+	struct reserve_attempt *attempt = data;
+
+	wait_for_completion(attempt->start);
+	attempt->result = lixnu_boot_reserve_acquire(&attempt->lease);
+	complete(&attempt->done);
+	return 0;
+}
+
+static int test_concurrent_leases(void)
+{
+	struct reserve_attempt attempts[8];
+	DECLARE_COMPLETION_ONSTACK(start);
+	unsigned int count = 0, acquired = 0, busy = 0, i;
+	int ret = 0;
+
+	for (i = 0; i < ARRAY_SIZE(attempts); i++) {
+		struct task_struct *task;
+
+		attempts[i].start = &start;
+		init_completion(&attempts[i].done);
+		task = kthread_run(reserve_attempt_thread, &attempts[i], "lixnu-reserve-%u", i);
+		if (IS_ERR(task)) {
+			ret = PTR_ERR(task);
+			break;
+		}
+		count++;
+	}
+	complete_all(&start);
+	for (i = 0; i < count; i++) {
+		wait_for_completion(&attempts[i].done);
+		if (!attempts[i].result)
+			acquired++;
+		else if (attempts[i].result == -EBUSY)
+			busy++;
+		else
+			ret = -EINVAL;
+	}
+	if (count != ARRAY_SIZE(attempts) || acquired != 1 || busy != count - 1)
+		ret = -EINVAL;
+	for (i = 0; i < count; i++)
+		if (!attempts[i].result && lixnu_boot_reserve_release(&attempts[i].lease))
+			ret = -EINVAL;
+	return ret;
+}
+
+static int __init lixnu_reserve_test_init(void)
+{
+	struct lixnu_boot_lease first, second, invalid;
+	unsigned long pfn, end_pfn;
+	void *mapping;
+	int ret;
+
+	ret = lixnu_boot_reserve_acquire(&first);
+	if (expect_absent) {
+		if (ret != -ENODEV)
+			return -EINVAL;
+		pr_info("LIXNU_BOOT_RESERVE_ABSENT_PASS\n");
+		return 0;
+	}
+	if (ret)
+		return ret;
+	if (first.start < PAGE_SIZE || first.start % SZ_2M ||
+	    first.size != SZ_128M || first.start > 0x3e800000ULL - first.size ||
+	    !first.generation) {
+		ret = -ERANGE;
+		goto release_first;
+	}
+	ret = lixnu_boot_reserve_acquire(&second);
+	if (ret != -EBUSY) {
+		ret = -EINVAL;
+		goto release_first;
+	}
+	invalid = first;
+	invalid.generation++;
+	if (lixnu_boot_reserve_release(&invalid) != -ESTALE ||
+	    lixnu_boot_reserve_acquire(&second) != -EBUSY) {
+		ret = -EINVAL;
+		goto release_first;
+	}
+	invalid = first;
+	invalid.size -= PAGE_SIZE;
+	if (lixnu_boot_reserve_release(&invalid) != -ESTALE ||
+	    lixnu_boot_reserve_acquire(&second) != -EBUSY) {
+		ret = -EINVAL;
+		goto release_first;
+	}
+	end_pfn = (first.start + first.size) >> PAGE_SHIFT;
+	for (pfn = first.start >> PAGE_SHIFT; pfn < end_pfn; pfn++) {
+		if (!pfn_valid(pfn) || !PageReserved(pfn_to_page(pfn))) {
+			ret = -EFAULT;
+			goto release_first;
+		}
+	}
+	mapping = memremap(first.start, first.size, MEMREMAP_WB);
+	if (!mapping) {
+		ret = -ENOMEM;
+		goto release_first;
+	}
+	memset(mapping, 0xa5, first.size);
+	if (memchr_inv(mapping, 0xa5, first.size))
+		ret = -EIO;
+	else
+		ret = 0;
+	memset(mapping, 0, first.size);
+	memunmap(mapping);
+	if (ret)
+		goto release_first;
+	ret = lixnu_boot_reserve_release(&first);
+	if (ret)
+		return ret;
+	if (lixnu_boot_reserve_release(&first) != -ESTALE)
+		return -EINVAL;
+	ret = lixnu_boot_reserve_acquire(&second);
+	if (ret)
+		return ret;
+	if (second.start != first.start || second.size != first.size ||
+	    second.generation == first.generation ||
+	    lixnu_boot_reserve_release(&first) != -ESTALE) {
+		lixnu_boot_reserve_release(&second);
+		return -EINVAL;
+	}
+	mapping = memremap(second.start, second.size, MEMREMAP_WB);
+	if (!mapping) {
+		lixnu_boot_reserve_release(&second);
+		return -ENOMEM;
+	}
+	ret = memchr_inv(mapping, 0, second.size) ? -EIO : 0;
+	memunmap(mapping);
+	if (ret) {
+		lixnu_boot_reserve_release(&second);
+		return ret;
+	}
+	ret = lixnu_boot_reserve_release(&second);
+	if (ret)
+		return ret;
+	ret = test_concurrent_leases();
+	if (ret)
+		return ret;
+	pr_info("LIXNU_BOOT_RESERVE_PASS base=%#llx bytes=%llu pages=%lu exclusive=verified concurrent=verified stale=refused\n",
+		(unsigned long long)first.start, (unsigned long long)first.size,
+		(unsigned long)(first.size >> PAGE_SHIFT));
+	return 0;
+release_first:
+	lixnu_boot_reserve_release(&first);
+	return ret;
+}
+
+static void __exit lixnu_reserve_test_exit(void) { }
+module_init(lixnu_reserve_test_init);
+module_exit(lixnu_reserve_test_exit);
+MODULE_LICENSE("GPL");

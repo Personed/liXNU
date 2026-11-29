@@ -1,0 +1,73 @@
+# Experimental bounded x86 boot reservation
+
+The Debian 13 kernel headers inspected in `x86_64-bootstrap-reservation.md`
+do not export the page-search wrapper needed for a large runtime allocation.
+This experiment tests a different mechanism: an explicitly patched Linux
+kernel reserves a bounded region before Linux hands free memory to the buddy
+allocator. It does not change the distributed FKI modules or enable XNU.
+
+`patches/linux/x86_64/0001-bounded-boot-reservation.patch` targets **upstream
+Linux 6.12**, not a Debian package. The disposable test build verifies the
+source archive and the early-boot and memblock files on which the patch relies.
+Porting it to a distribution kernel requires a separate source audit and test.
+
+## Reservation and lease
+
+The optional `lixnu_reserve=SIZE:ALIGN:LIMIT` kernel argument uses decimal or
+`0x` hexadecimal bytes. `LIMIT` is an exclusive physical upper bound. Size and
+limit must be page-aligned, alignment must be a power of two at least one page,
+and the limit must be at most 4 GiB. Invalid, duplicate, or unsatisfiable
+requests never fall back to an unbounded reservation. Only the first argument
+is considered. With no valid reservation, acquisition returns `-ENODEV`.
+
+The pinned Linux startup calls the handler after `setup_arch()` has populated
+memblock and before the buddy allocator starts. The handler asks memblock for a
+nonzero range strictly below the limit and checks the result's bounds,
+alignment, and reserved state. The region stays reserved until reboot.
+
+A GPL-exported built-in provider grants at most one lease at a time. Its mutex
+serializes acquisition and release. A lease carries the physical extent and a
+monotonic generation: an active lease blocks other acquisition, while an old
+or altered lease cannot release the current one. The generation is an
+ownership token, not a security boundary against other kernel code. Returning
+a lease does not return the reserved pages to Linux. A consumer must remove
+its mappings, scrub any sensitive contents, and prove quiescence before
+returning the lease; this provider cannot independently establish those
+conditions. A leaked lease remains unavailable until reboot.
+
+For the tested 80 MiB BootKC layout, a sample 128 MiB reservation is:
+
+```
+lixnu_reserve=0x08000000:0x200000:0x3e800000
+```
+
+The ceiling is a conservative limit for the pinned default `NKPT=500` profile,
+not a substitute for validating the actual artifact and returned address with
+the boot-layout validator. A future FKI integration must do that validation
+before writing or exposing the memory.
+
+## Disposable VM validation
+
+The workflow `x86_64 bounded boot reservation` downloads the pinned upstream
+source, builds a small patched x86_64 Linux kernel, and boots disposable QEMU
+guests with Intel and AMD virtual CPU identities. The GPL test module verifies all pages in the 128 MiB extent remain
+reserved, writes and reads the full extent, scrubs it, checks exclusive and
+concurrent acquisition, rejects modified and stale leases, and reacquires the
+same extent with a new generation. Separate boots exercise missing arguments,
+duplicate arguments, invalid alignment and ceiling, and an unavailable range.
+Each successful guest unloads the probe and powers off.
+
+To repeat with a disposable, unmodified upstream source checkout:
+
+```sh
+bash tests/x86_64/build-boot-reserve-test-kernel.sh /tmp/linux-6.12 /tmp/linux-build
+bash tests/x86_64/test-boot-reserve-vm.sh /tmp/linux-build \
+  /tmp/linux-build/arch/x86/boot/bzImage "$(command -v busybox)"
+```
+
+The build script **modifies the supplied Linux source tree**; use a disposable
+copy. It needs Linux kernel build dependencies, and the VM test needs QEMU,
+static BusyBox, `cpio`, and `gzip`. This is evidence for the tested upstream
+kernel and virtual CPU profiles only. It does not test a distribution kernel, an actual
+XNU boot, FKI integration, memory encryption, physical Intel or AMD hosts, or
+safe release after XNU execution.

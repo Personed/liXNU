@@ -194,6 +194,17 @@ Coalescing and ordering rules:
 - reprogramming must always preserve the earliest Linux deadline, so foreign activity cannot delay dom0/Linux timekeeping;
 - long-running drift/ordering behavior is a validation requirement, not an implementation detail.
 
+### Reference fixtures
+
+Run `tests/x86_64/test-l4h-timer-mux.sh` for a userspace model of one vCPU
+with fixed Linux, provider-wait, and two foreign clients. Serialized operations
+sample one simulated, non-wrapping TSC. A client must cancel its armed
+generation or acknowledge its pending expiry before arming a new generation.
+Fixtures check the earliest programmed deadline, owner-specific expiry at
+equal deadlines, cancellation at the deadline, and delayed or stale wakes.
+Provider synchronization, notification delivery, and clock drift require
+separate L4H runtime validation.
+
 ## Minimum experimental subset versus production requirements
 
 For a first more robust experimental mediation lane, the minimum upstream surface is narrower than full production:

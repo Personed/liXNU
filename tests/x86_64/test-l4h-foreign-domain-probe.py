@@ -296,10 +296,19 @@ def main() -> None:
         "fdrt_lease_map_frame(struct fdrt_state *s, const struct fdrt_lease_handle *h",
         "fdrt_lease_protect_frame(struct fdrt_state *s, const struct fdrt_lease_handle *h",
         "fdrt_lease_unmap_frame(struct fdrt_state *s, const struct fdrt_lease_handle *h",
-        "if (s->shared_flush_seen)", "if (s->timer_seen)", "err = -ETIMEDOUT",
         "struct l4h_uctx *uctx", "s->lease.uctx = u", "!u->tcb || !u->reply || !u->fault_ep",
     ]:
         need(runtime, phrase, f"lease lifecycle integration missing {phrase}")
+    timer_body = runtime.split("static int fdrt_timer_event", 1)[1].split("static int fdrt_run_loop", 1)[0]
+    if "s->timer_seen = true;\n\tif (s->shared_flush_seen)\n\t\tWRITE_ONCE(s->shared_words[0], 1UL);" not in timer_body:
+        fail("timer release marker is not conditional on write-flush evidence")
+    flush_release = "s->shared_flush_seen = true;\n\t\t\tif (s->timer_seen)\n\t\t\t\tWRITE_ONCE(s->shared_words[0], 1UL);"
+    if flush_release not in runtime:
+        fail("write-flush completion does not release a timer-ready spin")
+    cleanup_body = runtime.split("static int fdrt_md_cleanup(struct fdrt_md_domain *d)", 1)[1].split("static int fdrt_md_cleanup_pair", 1)[0]
+    timeout_result = "if (!wait_for_completion_timeout(&d->cleanup_done, FDRT_MD_TIMEOUT))\n\t\terr = -ETIMEDOUT;\n\telse\n\t\terr = d->cleanup_result;"
+    if timeout_result not in cleanup_body:
+        fail("cleanup timeout is not preserved over late cleanup success")
     sd_signal = runtime.split("static int fdrt_signal_thread", 1)[1].split("static const int fdrt_pt_level_obj", 1)[0]
     if "l4h_signal(s->foreign_signal)" not in sd_signal or "L4H_VCPU_IPI" in sd_signal:
         fail("single-domain probe does not use the attributed foreign notification cap")

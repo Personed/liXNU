@@ -461,3 +461,41 @@ diff --git a/osfmk/x86_64/copyio.c b/osfmk/x86_64/copyio.c
  	while (size) {
  		if (bothphys) {
  			lop = (unsigned int)(PAGE_SIZE - (snk64 & (PAGE_SIZE - 1)));            /* Assume sink smallest */
+diff --git a/osfmk/x86_64/pmap.c b/osfmk/x86_64/pmap.c
+--- a/osfmk/x86_64/pmap.c
++++ b/osfmk/x86_64/pmap.c
+@@ -422,6 +422,11 @@
+ 	}
+ 
+ 	pmap_ro_zone_validate_element(zid, va, offset, new_data, new_data_size);
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!linux_hosted_phys_contains(pa, new_data_size)) {
++		panic("RO zone copy outside hosted reservation");
++	}
++#endif
+ 	/* Write through Physical Aperture */
+ 	memcpy((void*)phystokv(pa), (void*)new_data, new_data_size);
+ }
+@@ -438,6 +443,11 @@
+ 	vm_size_t value_size = op & 0xf;
+ 
+ 	pmap_ro_zone_validate_element_dst(zid, va, offset, value_size);
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (value_size && !linux_hosted_phys_contains(pa, value_size)) {
++		panic("RO zone atomic write outside hosted reservation");
++	}
++#endif
+ 	/* Write through Physical Aperture */
+ 	return __zalloc_ro_mut_atomic(phystokv(pa), op, value);
+ }
+@@ -451,5 +461,10 @@
+ {
+ 	const pmap_paddr_t pa = kvtophys(va + offset);
+ 	pmap_ro_zone_validate_element(zid, va, offset, 0, size);
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (size && !linux_hosted_phys_contains(pa, size)) {
++		panic("RO zone zero outside hosted reservation");
++	}
++#endif
+ 	bzero((void*)phystokv(pa), size);
+ }

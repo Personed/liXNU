@@ -14,16 +14,17 @@ PMAP="$STAGE/osfmk/i386/pmap.h"
 PHYS="$STAGE/osfmk/i386/phys.c"
 LOOSE="$STAGE/osfmk/x86_64/loose_ends.c"
 COPYIO="$STAGE/osfmk/x86_64/copyio.c"
+PMAP_SOURCE="$STAGE/osfmk/x86_64/pmap.c"
 PATCH="$REPO/scripts/x86_64/experimental-owned-pmap.patch"
 
 if [ "$#" -eq 0 ]; then
   curl --fail --silent --show-error --location --max-time 60 \
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/i386_init.c" \
     -o "$SOURCE"
-elif [ "$#" -ge 1 ] && [ "$#" -le 7 ]; then
+elif [ "$#" -ge 1 ] && [ "$#" -le 8 ]; then
   cp -- "$1" "$SOURCE"
 else
-  echo "usage: $0 [INIT [PAL [KDP [PMAP [PHYS [LOOSE_ENDS [COPYIO]]]]]]]" >&2
+  echo "usage: $0 [INIT [PAL [KDP [PMAP [PHYS [LOOSE_ENDS [COPYIO [PMAP_SOURCE]]]]]]]]" >&2
   exit 2
 fi
 if [ "$#" -ge 2 ]; then
@@ -78,6 +79,13 @@ else
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/x86_64/copyio.c" -o "$COPYIO"
 fi
 printf '%s  %s\n' '0dedccfa7994a6903c59817ba32a565cbcf0c97425b7df6ab8100f3d4bd3c821' "$COPYIO" | sha256sum -c -
+if [ "$#" -ge 8 ]; then
+  cp -- "$8" "$PMAP_SOURCE"
+else
+  curl --fail --silent --show-error --location --max-time 60 \
+    "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/x86_64/pmap.c" -o "$PMAP_SOURCE"
+fi
+printf '%s  %s\n' '17d2d399da6ae5b67df6a7e93ec09addb9dae040bc8f548a1a1cab6afc6763ca' "$PMAP_SOURCE" | sha256sum -c -
 git -C "$STAGE" init -q
 git -C "$STAGE" apply --whitespace=error "$PATCH"
 # Check the actual patched vstart call in both configurations.
@@ -530,6 +538,72 @@ for profile in hosted native; do
   "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/cache-flush-test.c" -o "$STAGE/cache-flush-test"
   "$STAGE/cache-flush-test"
 done
+python3 - "$PMAP_SOURCE" "$STAGE/ro-zone-test.c" <<'PY'
+import re
+import sys
+from pathlib import Path
+src = Path(sys.argv[1]).read_text()
+functions = []
+for ret, name in (("void", "pmap_ro_zone_memcpy"), ("uint64_t", "pmap_ro_zone_atomic_op"), ("void", "pmap_ro_zone_bzero")):
+    match = re.search(r'\b' + ret + r'\n' + name + r'\(.*?\n\}', src, re.S)
+    assert match
+    functions.append(match.group(0))
+fixture = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <setjmp.h>
+typedef uint64_t vm_offset_t;
+typedef uint64_t vm_size_t;
+typedef uint64_t pmap_paddr_t;
+typedef unsigned int zone_id_t;
+typedef unsigned int zro_atomic_op_t;
+static int writes;
+static jmp_buf failure;
+#define panic(...) longjmp(failure, 1)
+static int linux_hosted_phys_contains(uint64_t p, uint64_t n) { return p >= 0x400000 && p < 0x800000 && n && n <= 0x800000 - p; }
+static uint64_t kvtophys(uint64_t va) { return va; }
+static uint64_t phystokv(uint64_t pa) { return pa; }
+static void pmap_ro_zone_validate_element(zone_id_t z, vm_offset_t v, vm_offset_t o, vm_offset_t d, vm_size_t n) { (void)z; (void)v; (void)o; (void)d; (void)n; }
+static void pmap_ro_zone_validate_element_dst(zone_id_t z, vm_offset_t v, vm_offset_t o, vm_size_t n) { (void)z; (void)v; (void)o; (void)n; }
+static void *test_memcpy(void *d, const void *s, vm_size_t n) { (void)s; (void)n; writes++; return d; }
+#define memcpy(d, s, n) test_memcpy(d, s, n)
+static void test_bzero(void *d, vm_size_t n) { (void)d; (void)n; writes++; }
+#define bzero(d, n) test_bzero(d, n)
+static uint64_t __zalloc_ro_mut_atomic(uint64_t p, zro_atomic_op_t op, uint64_t v) { (void)p; (void)op; writes++; return v; }
+'''
+fixture += '\n'.join(functions)
+fixture += r'''
+int main(void) {
+  pmap_ro_zone_memcpy(1, 0x7ffff8, 0, 1, 8);
+  assert(pmap_ro_zone_atomic_op(1, 0x7ffff8, 0, 8, 123) == 123);
+  pmap_ro_zone_bzero(1, 0x7ffff8, 0, 8);
+  assert(writes == 3);
+#ifdef XNU_LINUX_HOSTED_PMAP
+  if (!setjmp(failure)) { pmap_ro_zone_memcpy(1, 0x7ffff8, 0, 1, 9); assert(0); }
+  if (!setjmp(failure)) { pmap_ro_zone_atomic_op(1, 0x7ffff8, 0, 9, 123); assert(0); }
+  if (!setjmp(failure)) { pmap_ro_zone_bzero(1, 0x7ffff8, 0, 9); assert(0); }
+  if (!setjmp(failure)) { pmap_ro_zone_bzero(1, UINT64_MAX, 0, 2); assert(0); }
+  assert(writes == 3);
+  pmap_ro_zone_memcpy(1, 0, 0, 1, 0);
+  assert(writes == 3);
+#else
+  (void)failure;
+  (void)linux_hosted_phys_contains;
+  pmap_ro_zone_bzero(1, 0x7ffff8, 0, 9);
+  assert(writes == 4);
+#endif
+  return 0;
+}
+'''
+Path(sys.argv[2]).write_text(fixture)
+PY
+for profile in hosted native; do
+  flags=()
+  if [ "$profile" = hosted ]; then flags=(-DXNU_LINUX_HOSTED_PMAP=1); fi
+  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/ro-zone-test.c" -o "$STAGE/ro-zone-test"
+  "$STAGE/ro-zone-test"
+done
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"
 check_source
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -
@@ -540,3 +614,5 @@ printf '%s  %s\n' '2ea7faa4962d5691b2b31e18bc7ed6e4543fc48a01c17625b12e9ad51a2c7
 test ! -e "$STAGE/osfmk/i386/linux_hosted_boot_memory.h"
 
 printf '%s  %s\n' '0dedccfa7994a6903c59817ba32a565cbcf0c97425b7df6ab8100f3d4bd3c821' "$COPYIO" | sha256sum -c -
+
+printf '%s  %s\n' '17d2d399da6ae5b67df6a7e93ec09addb9dae040bc8f548a1a1cab6afc6763ca' "$PMAP_SOURCE" | sha256sum -c -

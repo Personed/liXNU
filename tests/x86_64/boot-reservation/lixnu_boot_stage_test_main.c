@@ -22,6 +22,8 @@ static bool stage_whole;
 module_param(stage_whole, bool, 0400);
 static bool stage_manifest;
 module_param(stage_manifest, bool, 0400);
+static bool manifest_fail_dirty;
+module_param(manifest_fail_dirty, bool, 0400);
 static bool stage_pte;
 module_param(stage_pte, bool, 0400);
 static bool pte_fail_after_write;
@@ -101,7 +103,8 @@ static int staging_init(void)
 {
 	struct lixnu_boot_lease lease, concurrent, stale;
 	const char *mode = stage_whole ? "whole" : stage_pte ? "pte" : "manifest";
-	bool written = false, mapped = false, quarantined = false;
+	const char *quarantine_reason = NULL;
+	bool written = false, refusal_dirty = false;
 	u32 entries = 0;
 	void *mapping;
 	int err, scrub_err = 0, release_err;
@@ -153,10 +156,10 @@ static int staging_init(void)
 		err = -ENOMEM;
 		goto release;
 	}
-	mapped = true;
 	memset(mapping, 0, lease.size);
 	if (memchr_inv(mapping, 0, lease.size)) {
 		err = -EIO;
+		quarantine_reason = "zero-init";
 		goto unmap;
 	}
 	pr_info("LIXNU_BOOT_STAGE zero_init pa=%#llx generation=%llu state=zeroed\n",
@@ -174,22 +177,29 @@ static int staging_init(void)
 		err = test_stage_bootkc_manifest(mapping, lease.start, lease.size, &written,
 						 manifest_sha256, &entries);
 	}
+	if (!written) {
+		/* Model a stray write the staging routine failed to report. */
+		if (err && manifest_fail_dirty)
+			((u8 *)mapping)[lease.size - 1] = 1;
+		refusal_dirty = memchr_inv(mapping, 0, lease.size) != NULL;
+		if (refusal_dirty || !err)
+			err = -EIO;
+	}
 	if (err) {
 		pr_info("LIXNU_BOOT_STAGE stage_failed pa=%#llx generation=%llu mode=%s error=%d written=%u\n",
 			(unsigned long long)lease.start, (unsigned long long)lease.generation,
 			mode, err, written);
-	} else if (!written) {
-		err = -EIO;
-		pr_info("LIXNU_BOOT_STAGE stage_failed pa=%#llx generation=%llu mode=%s error=%d written=0\n",
-			(unsigned long long)lease.start, (unsigned long long)lease.generation,
-			mode, err);
 	} else {
 		pr_info("LIXNU_BOOT_STAGE staged pa=%#llx generation=%llu mode=%s entries=%u\n",
 			(unsigned long long)lease.start, (unsigned long long)lease.generation,
 			mode, entries);
 	}
 
-	if (written) {
+	if (!written)
+		pr_info("LIXNU_BOOT_STAGE refusal_checked pa=%#llx generation=%llu state=%s\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation,
+			refusal_dirty ? "dirty" : "unchanged");
+	if (written || refusal_dirty) {
 		memset(mapping, 0, lease.size);
 		if (pte_fail_scrub)
 			((u8 *)mapping)[lease.size - 1] = 1;
@@ -197,7 +207,7 @@ static int staging_init(void)
 		if (scrub_err) {
 			pr_info("LIXNU_BOOT_STAGE scrub_failed pa=%#llx generation=%llu error=%d\n",
 				(unsigned long long)lease.start, (unsigned long long)lease.generation, scrub_err);
-			quarantined = true;
+			quarantine_reason = "scrub";
 		} else {
 			pr_info("LIXNU_BOOT_STAGE scrubbed pa=%#llx generation=%llu\n",
 				(unsigned long long)lease.start, (unsigned long long)lease.generation);
@@ -206,12 +216,12 @@ static int staging_init(void)
 			err = scrub_err;
 	}
 unmap:
-	if (mapped)
-		memunmap(mapping);
+	memunmap(mapping);
 release:
-	if (quarantined) {
-		pr_info("LIXNU_BOOT_STAGE lease_quarantined pa=%#llx generation=%llu reason=scrub\n",
-			(unsigned long long)lease.start, (unsigned long long)lease.generation);
+	if (quarantine_reason) {
+		pr_info("LIXNU_BOOT_STAGE lease_quarantined pa=%#llx generation=%llu reason=%s\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation,
+			quarantine_reason);
 		return err;
 	}
 	release_err = lixnu_boot_reserve_release(&lease);
@@ -232,6 +242,7 @@ static int __init lixnu_boot_stage_test_init(void)
 	unsigned int modes = small_control + stage_whole + stage_manifest + stage_pte;
 
 	if (modes != 1 || ((pte_fail_after_write || pte_fail_scrub) && !stage_pte) ||
+	    (manifest_fail_dirty && !stage_manifest) ||
 	    (stage_manifest && !manifest_sha256) ||
 	    ((stage_whole || stage_pte) && !whole_sha256))
 		return -EINVAL;

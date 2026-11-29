@@ -66,6 +66,14 @@ Each successful guest unloads the probe and powers off.
 
 A second disposable-VM harness, `tests/x86_64/test-boot-reserve-staging-vm.sh`, validates the lease-backed staging contract without changing the generic FKI allocator. Its separate test module acquires the lease, proves concurrent acquisition is rejected and stale release is refused, validates the 128 MiB extent and 2 MiB BootKC alignment, always performs and verifies complete initial zeroing, stages the digest-bound synthetic whole image and firmware+manifest inputs, validates malformed/overlap/digest negatives before writes, scrubs the full extent, releases the exact generation, and only then unloads. Small 4 KiB/2 MiB allocation controls continue through `alloc_pages_exact` and do not consume the lease. Host-side validation ties every successful or rejected transaction to the same physical address and generation. The harness boots absent, undersized, and unavailable reservation profiles as fail-closed negatives and uses a deterministic synthetic misaligned lease to prove consumer-side 2 MiB alignment refusal. This is still synthetic staging evidence only: it does not integrate `fki_contig_alloc`, execute XNU, apply fixups, install real page tables, or validate physical hardware.
 
+The staging probe rereads the full extent before releasing a refusal that
+reported no writes. A synthetic dirty byte at the end of the lease verifies
+that an unreported write changes the failure to `-EIO` and requires verified
+scrubbing before release. Failed zeroing or scrub verification retains the
+lease. A verified whole-image fixture is first submitted with a different
+SHA-256 and then with its correct digest. The serial validator requires the
+refusal readback, release of the same generation, and a successful retry.
+
 To repeat with a disposable, unmodified upstream source checkout:
 
 ```sh

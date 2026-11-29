@@ -82,6 +82,22 @@ echo 'LIXNU_BOOT_STAGE unload_ordered mode=small_control'
 expected_whole=$(/bin/busybox cat /expected-staged.sha256)
 actual_whole=$(/bin/busybox sha256sum /lib/firmware/lixnu/staged-bootkc.bin)
 test "${actual_whole%% *}" = "$expected_whole"
+different_digest() {
+  case "$1" in
+    0*) printf '1%s\n' "${1#?}" ;;
+    *) printf '0%s\n' "${1#?}" ;;
+  esac
+}
+echo 'LIXNU_BOOT_STAGE negative_case name=whole-digest-wrong'
+if error=$(/bin/busybox insmod /boot_stage.ko stage_whole=1 "whole_sha256=$(different_digest "$expected_whole")" 2>&1); then
+  echo 'unexpected successful whole-image staging with a wrong digest'
+  exit 1
+fi
+case "$error" in
+  *'Invalid argument'*) ;;
+  *) echo "$error"; exit 1 ;;
+esac
+test ! -e /sys/module/lixnu_boot_stage_test
 /bin/busybox insmod /boot_stage.ko stage_whole=1 "whole_sha256=$expected_whole"
 /bin/busybox rmmod lixnu_boot_stage_test
 echo 'LIXNU_BOOT_STAGE unload_ordered mode=whole'
@@ -122,11 +138,13 @@ for case_name in bad-version overlap-destination overlap-source truncated; do
   test ! -e /sys/module/lixnu_boot_stage_test
 done
 /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
+sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
+wrong_manifest_digest=$(different_digest "${sum%% *}")
 for digest_name in digest-empty digest-short digest-wrong; do
   case "$digest_name" in
     digest-empty) digest= ;;
     digest-short) digest=abc ;;
-    *) digest=0000000000000000000000000000000000000000000000000000000000000000 ;;
+    *) digest=$wrong_manifest_digest ;;
   esac
   echo "LIXNU_BOOT_STAGE negative_case name=$digest_name"
   if error=$(/bin/busybox insmod /boot_stage.ko stage_manifest=1 "manifest_sha256=$digest" 2>&1); then
@@ -139,6 +157,16 @@ for digest_name in digest-empty digest-short digest-wrong; do
   esac
   test ! -e /sys/module/lixnu_boot_stage_test
 done
+echo 'LIXNU_BOOT_STAGE negative_case name=dirty-refusal'
+if error=$(/bin/busybox insmod /boot_stage.ko stage_manifest=1 manifest_fail_dirty=1 "manifest_sha256=$wrong_manifest_digest" 2>&1); then
+  echo 'unexpected successful staging with an injected dirty refusal'
+  exit 1
+fi
+case "$error" in
+  *'Input/output error'*) ;;
+  *) echo "$error"; exit 1 ;;
+esac
+test ! -e /sys/module/lixnu_boot_stage_test
 run_manifest_positive
 echo 'LIXNU_BOOT_STAGE pte_cleanup_case name=scrub-verify-after-table-write'
 if error=$(/bin/busybox insmod /boot_stage.ko stage_pte=1 pte_fail_after_write=1 pte_fail_scrub=1 "whole_sha256=$expected_whole" 2>&1); then

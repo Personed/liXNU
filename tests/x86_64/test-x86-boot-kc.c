@@ -366,6 +366,12 @@ int main(int argc, char **argv)
 		fixup_offset = FIXUPS_PA - args.kaddr;
 		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
 						     image, args.ksize, scratch, 8) == 0);
+		args.KC_hdrs_vaddr += PAGE_BYTES;
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == -ENOEXEC);
+		args.KC_hdrs_vaddr -= PAGE_BYTES;
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, OUTER_TEXT_BYTES,
+						     image, args.ksize, scratch, 8) == -ENOEXEC);
 		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
 						     image, args.ksize, scratch, 3) == -EOPNOTSUPP);
 		assert(xnu_x86_boot_kc_verify_staged(&args, image, args.ksize,

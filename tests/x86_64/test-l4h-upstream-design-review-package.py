@@ -24,12 +24,28 @@ def main():
     text = DOC.read_text()
     required = [
         "docs-only upstream-facing package",
+        "Package status: draft for design review, revision 1, dated 2026-11-29",
+        "Recommended destination, based on the 2026-11-29 readiness snapshot below: a **new GitHub design issue**",
+        "GitHub Discussions was observed disabled on that date",
+        "## Upstream-facing draft (copyable text)",
+        "Draft for design review, revision 1, 2026-11-29",
+        "reported an M1 proof of concept in which source-built aarch64 XNU code executed inside a stock Linux kernel",
+        "`completed` in #200/#201 is only the GitHub issue state",
+        "liXNU, the downstream Linux-hosted XNU compatibility project",
+        "design decisions in separate follow-up areas",
+        "test-harness controller",
+        "## LiXNU-local submission readiness snapshot (2026-11-29)",
+        "default `main` still resolves to pinned commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`",
+        "GitHub Issues are enabled and GitHub Discussions are disabled",
+        "no `CONTRIBUTING`, issue-template directory, or pull-request template was observed",
+        "must be revalidated immediately before any public submission",
+        "## LiXNU-local submission checklist (not part of the upstream submission)",
+        "new GitHub design issue preferred from the 2026-11-29 snapshot",
         "69c0a8d24d2c0e6d830ff515b79f71c28baac9a9",
         "authorizes no external submission",
         "no implementation upstream",
         "no stable ABI",
         "request-for-design-review draft",
-        "Recommended destination: a GitHub design issue or discussion in `losfair/l4h`",
         "Relationship to existing upstream design issues",
         "https://github.com/losfair/l4h/issues/200",
         "https://github.com/losfair/l4h/issues/201",
@@ -37,10 +53,12 @@ def main():
         "Design: macOS (vma2) guests on aarch64 l4h without EL2",
         "Design: XNU as a rump kernel inside Linux",
         "Design: pluggable network drivers outside the TCB",
-        "contextual and stylistic, not a claim",
+        "The relationship is therefore contextual and stylistic",
         "should not be posted as an implementation PR",
         "Upstream-facing draft",
-        "Design review request: dynamic foreign-domain VSpace/ASID leases",
+        "Design: dynamic foreign-domain VSpace/ASID leases",
+        "Evidence and review posture",
+        "design-first: decide ownership, transport, state, capacity, and rollback semantics",
         "Problem and objective",
         "finite set of process VSpaces",
         "must not become a production mechanism",
@@ -128,7 +146,7 @@ def main():
         "LiXNU-local submission checklist",
         "revalidate the exact titles, open/closed state, URLs, and continued relevance",
         "coordinator approval of the exact upstream-facing text",
-        "choose one channel: GitHub design issue preferred",
+        "choose or reconfirm one channel",
         "obtain separate explicit approval before posting publicly",
         "does not authorize external submission",
     ]
@@ -147,10 +165,43 @@ def main():
 
     if text.count("```") % 2:
         fail("unbalanced fenced code blocks")
-    if "## Upstream-facing draft" not in text or "## LiXNU-local submission checklist" not in text:
-        fail("package lacks draft/checklist separation")
-    if text.index("## Upstream-facing draft") > text.index("## LiXNU-local submission checklist"):
-        fail("submission checklist appears before upstream-facing draft")
+    headings = [
+        "## Upstream-facing draft (copyable text)",
+        "## LiXNU-local submission readiness snapshot (2026-11-29)",
+        "## LiXNU-local submission checklist (not part of the upstream submission)",
+        "## LiXNU-local boundary",
+    ]
+    lines = text.splitlines(keepends=True)
+    line_offsets = []
+    offset = 0
+    for line in lines:
+        line_offsets.append(offset)
+        offset += len(line)
+    positions = []
+    for heading in headings:
+        matches = [n for n, line in enumerate(lines) if line.rstrip("\n") == heading]
+        if len(matches) != 1:
+            fail(f"structural heading must appear exactly once ({len(matches)} occurrences): {heading}")
+        positions.append(line_offsets[matches[0]])
+    if positions != sorted(positions):
+        fail("copyable draft, readiness snapshot, checklist, and boundary are out of order")
+    copyable = text[positions[0]:positions[1]]
+    need(copyable, "Design: dynamic foreign-domain VSpace/ASID leases", "copyable draft lost the upstream proposal title")
+    need(copyable, "### Minimum acceptance criteria before implementation", "copyable draft lost acceptance criteria")
+    for local in headings[1:]:
+        if local in copyable:
+            fail("local submission material is inside the copyable upstream draft")
+    for phrase in [
+        "finite borrowed Linux process VSpaces are not dynamic production capacity",
+        "does not provide production inactive-domain wakeup",
+        "not a production multi-context scheduler",
+        "not a production hostcall ABI",
+        "not proof of every late-fault race",
+        "not production concurrent scheduling",
+        "not foreign timer multiplexing",
+        "no XNU execution, stable ABI, production readiness, or physical-host support is established",
+    ]:
+        need(copyable, phrase, f"copyable upstream draft missing limitation: {phrase}")
 
     print("L4H_UPSTREAM_DESIGN_REVIEW_PACKAGE_PASS")
     print("scope=docs-only,upstream-facing-design-review,no-external-submission,no-implementation,no-xnu")

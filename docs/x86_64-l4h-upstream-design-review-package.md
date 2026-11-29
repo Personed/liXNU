@@ -2,31 +2,35 @@
 
 ## Status and scope
 
-This is a docs-only upstream-facing package prepared for future design review in `losfair/l4h`. It is derived from liXNU `main` after the validation-only execution-ownership hardening lane and pinned upstream evidence at `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`.
+This is a docs-only upstream-facing package prepared for future design review in `losfair/l4h`. Package status: draft for design review, revision 1, dated 2026-11-29. It is derived from liXNU `main` after the validation-only execution-ownership hardening lane and pinned upstream evidence at `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`.
 
 This package authorizes no external submission, no implementation upstream, no provider/host/kernel change, no stable ABI, no XNU execution, no production use, and no physical Intel/AMD support claim. It is a request-for-design-review draft, not a patch series and not a request to merge implementation. Publication outside liXNU requires separate explicit coordination after the checklist below is complete.
 
-Recommended destination: a GitHub design issue or discussion in `losfair/l4h`, modeled after existing upstream design issues such as the pluggable-network design issue. A draft pull request containing only a design document is a secondary option if upstream maintainers prefer document review in PR form. The package should not be posted as an implementation PR.
+Recommended destination, based on the 2026-11-29 readiness snapshot below: a **new GitHub design issue** in `losfair/l4h`, modeled after existing upstream design issues such as the pluggable-network design issue. GitHub Discussions was observed disabled on that date. A draft pull request containing only a design document is a secondary option only if upstream maintainers prefer document review in PR form. The package should not be posted as an implementation PR.
 
 ## How to use this package
 
-The section titled **Upstream-facing draft** is intended to be copied into the future upstream issue/discussion/design document with only formatting adjustments. It is self-contained: upstream reviewers should not need to read liXNU pull-request history to understand the request. The liXNU-local notes after that section are not part of the upstream submission.
+The section titled **Upstream-facing draft (copyable text)** is intended to be copied into the future upstream design issue or maintainer-preferred design document with only formatting adjustments. It is self-contained: upstream reviewers should not need to read liXNU pull-request history to understand the request. Everything from **LiXNU-local submission readiness snapshot** onward is local coordination material and is not part of the upstream submission.
 
-## Upstream-facing draft
+## Upstream-facing draft (copyable text)
 
 ### Title
 
-Design review request: dynamic foreign-domain VSpace/ASID leases and ownership boundaries
+Design: dynamic foreign-domain VSpace/ASID leases and ownership boundaries
 
 ### Status
 
-Draft for design review. No implementation is included or requested. The numeric operation assignments, public ABI status, revocation mode, and root-capability exposure are intentionally unresolved pending upstream feedback.
+Draft for design review, revision 1, 2026-11-29. No implementation is included or requested. The numeric operation assignments, public ABI status, revocation mode, and root-capability exposure are intentionally unresolved pending upstream feedback.
+
+### Evidence and review posture
+
+No upstream implementation exists in this request. Downstream validation-only experiments exercise bounded mechanics and are summarized below, but they are not production evidence and are not a substitute for upstream design acceptance. The requested review posture is design-first: decide ownership, transport, state, capacity, and rollback semantics before any implementation.
 
 ### Problem and objective
 
 L4H currently gives a Linux guest a finite set of process VSpaces for normal Linux execution. Downstream experiments can borrow those VSpaces for bounded synthetic foreign domains, but that finite pool is not dynamic foreign-domain capacity and must not become a production mechanism. The design goal is an upstream-owned host/vmmgr interface that can create, inspect, revoke, and release independent ASID-bearing foreign-domain VSpace leases without delegating ASID-pool ownership or raw host authority to the guest.
 
-The immediate question is narrow: whether upstream wants a dynamic VSpace/ASID lease interface, and if so which transport, state machine, revocation semantics, capacity accounting, and capability-exposure model it should use. Scheduling, notifications, fault endpoints, and timer multiplexing are dependencies and later design lanes; they are not being bundled into one diffuse implementation request.
+The immediate question is narrow: whether upstream wants a dynamic VSpace/ASID lease interface, and if so which transport, state machine, revocation semantics, capacity accounting, and capability-exposure model it should use. Scheduling, notifications, fault endpoints, and timer multiplexing are dependencies and later design topics; they are not being bundled into one diffuse implementation request.
 
 ### Non-goals of this request
 
@@ -44,11 +48,11 @@ This request does not ask upstream to:
 
 This request is adjacent to, but does not reopen, three existing upstream design discussions:
 
-- [`losfair/l4h#200`](https://github.com/losfair/l4h/issues/200), “Design: macOS (vma2) guests on aarch64 l4h without EL2 — unmodified XNU at EL0 with a trap-and-emulate monitor”, explored unmodified aarch64 XNU execution under a monitor and is now closed as completed. This request does not claim that design, x86_64 XNU execution, or macOS support.
-- [`losfair/l4h#201`](https://github.com/losfair/l4h/issues/201), “Design: XNU as a rump kernel inside Linux — a macOS personality for arm64 Linux (and l4h guests)”, explored source-built XNU code hosted by Linux on aarch64 and is now closed as completed. This request is not a continuation or acceptance claim for that design; it asks only about x86_64 foreign-domain resource ownership primitives that a Linux guest/provider would need if upstream chooses to support that class of mediated execution.
-- [`losfair/l4h#134`](https://github.com/losfair/l4h/issues/134), “Design: pluggable network drivers outside the TCB (Ethernet + PCIe Wi-Fi)”, is technically unrelated but is the exact upstream style precedent used here: a statused draft, narrow problem statement, explicit progress/evidence boundaries, numbered design decisions, and review before implementation.
+- [`losfair/l4h#200`](https://github.com/losfair/l4h/issues/200), “Design: macOS (vma2) guests on aarch64 l4h without EL2 — unmodified XNU at EL0 with a trap-and-emulate monitor”, explored unmodified aarch64 XNU execution under a monitor. The issue is closed with GitHub state `completed`; that state is not an upstream endorsement of every part of the design. This request does not claim that design, x86_64 XNU execution, or macOS support.
+- [`losfair/l4h#201`](https://github.com/losfair/l4h/issues/201), “Design: XNU as a rump kernel inside Linux — a macOS personality for arm64 Linux (and l4h guests)”, reported an M1 proof of concept in which source-built aarch64 XNU code executed inside a stock Linux kernel. The issue is closed with GitHub state `completed`; that state is not an upstream endorsement, does not imply x86_64 support, and does not validate this proposal. This request is not a continuation or acceptance claim for that design; it asks only about x86_64 foreign-domain resource ownership primitives that a Linux guest/provider would need if upstream chooses to support that class of mediated execution.
+- [`losfair/l4h#134`](https://github.com/losfair/l4h/issues/134), “Design: pluggable network drivers outside the TCB (Ethernet + PCIe Wi-Fi)”, is technically unrelated but is the exact upstream style precedent used here: a draft with explicit status/revision, a narrow problem statement, explicit progress/evidence boundaries, numbered design decisions, and review before implementation.
 
-The relationship is therefore contextual and stylistic, not a claim that upstream accepted this x86_64 VSpace/ASID proposal or any XNU production path.
+The relationship is therefore contextual and stylistic. In particular, `completed` in #200/#201 is only the GitHub issue state observed at preparation time, not evidence that upstream endorses this x86_64 VSpace/ASID proposal or any XNU production path.
 
 ### Pinned transport facts that shape the proposal
 
@@ -289,7 +293,7 @@ Upstream feedback is specifically requested on these decisions:
 
 ### Execution/event/fault/timer dependencies, deliberately separated
 
-The VSpace/ASID lease interface is not sufficient for production foreign-domain execution. The future provider also needs design decisions in separate lanes:
+The VSpace/ASID lease interface is not sufficient for production foreign-domain execution. The future provider also needs design decisions in separate follow-up areas:
 
 - **Scheduling ownership**: provider-mediated TCB/scheduling-context/vCPU binding, priority/budget policy, activation/deactivation, migration or explicit no-migration, and rollback when scheduling objects remain attached.
 - **Foreign-event ownership**: attributed badges/bits, distinction from Linux scheduler IPIs, queue/overflow/loss semantics, inactive-domain wakeup, cross-vCPU interruption, cleanup/drain, and capacity ownership.
@@ -300,14 +304,14 @@ These dependencies constrain the lease lifecycle because memory revoke/release m
 
 ### Downstream validation-only evidence and limitations
 
-A downstream liXNU harness has validated bounded mechanics using the pinned upstream tree and currently exported primitives. This evidence is validation-only and does not prove production ownership.
+liXNU, the downstream Linux-hosted XNU compatibility project that produced this validation harness, has validated bounded mechanics using the pinned upstream tree and currently exported primitives. This evidence is validation-only and does not prove production ownership.
 
 Validated mechanics include:
 
 - bounded borrowed-VSpace lease lifecycle, memory operations, inspection, generation/token negatives, repeated create/destroy, capacity exhaustion/recovery, and two independent domains;
 - repairable page-fault handling with post-fault markers and fatal exception behavior that does not stop Linux;
 - preempted cancellation, rollback injection, concurrency across independent domains, cross-vCPU foreign preemption, and foreign-event ownership negatives;
-- aggregate activation rollback and multi-context quorum in a harness coordinator;
+- aggregate activation rollback and multi-context quorum in a test-harness controller;
 - inactive foreign-event retention/coalescing and exactly-once later owner collection in the finite harness representation;
 - cancellation/destroy ordering while a synthetic hostcall callback still uses domain memory;
 - cancellation/destroy with an outstanding controlled fatal fault after preemption;
@@ -339,7 +343,7 @@ Before implementation starts, upstream review should provide at least:
 6. capacity/accounting rules proving the Linux per-vCPU reserve and per-guest quotas;
 7. rollback ownership for every partial failure;
 8. experimental/stable ABI status, with experimental as the default;
-9. confirmation of how lease operations interact with future scheduling/event/fault/timer ownership lanes.
+9. confirmation of how lease operations interact with future scheduling/event/fault/timer ownership areas.
 
 ### Required evidence for any later implementation
 
@@ -358,7 +362,20 @@ A future implementation should not be accepted without pinned QEMU/L4H evidence 
 - late fault after preemption/cancel/destroy and timer/notification crossing the same preemption window as dependency-boundary evidence;
 - rollback partial failure with no module-visible leak.
 
-## LiXNU-local submission checklist
+## LiXNU-local submission readiness snapshot (2026-11-29)
+
+This dated snapshot is local coordination material, not part of the copyable upstream draft. Public read-only checks on 2026-11-29 found:
+
+- `losfair/l4h` is not archived and its default branch is `main`;
+- default `main` still resolves to pinned commit `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9` (`Bump FL4 to afdfbe2757af (#271)`, committed 2026-11-27);
+- GitHub Issues are enabled and GitHub Discussions are disabled;
+- `.github` was observed to contain `workflows` only; no `CONTRIBUTING`, issue-template directory, or pull-request template was observed;
+- upstream issue #134 is an open design issue and the closest format precedent; #200 and #201 are closed with GitHub state `completed`, which is not design endorsement;
+- the upstream-facing draft is approximately 25 KiB; final composer preview and any GitHub body-length validation must still be checked before submission.
+
+These facts are time-sensitive. They must be revalidated immediately before any public submission, and the channel decision must be updated if upstream enables Discussions, adds templates/guidance, changes default branch, or moves beyond the pinned commit.
+
+## LiXNU-local submission checklist (not part of the upstream submission)
 
 Complete this checklist before any external submission:
 
@@ -366,7 +383,7 @@ Complete this checklist before any external submission:
 - [ ] verify current upstream `losfair/l4h` default branch and whether the pinned commit/design assumptions changed;
 - [ ] check upstream contribution guidance, issue templates, and existing design-issue conventions;
 - [ ] revalidate the exact titles, open/closed state, URLs, and continued relevance of upstream issues #200, #201, and #134 immediately before submission;
-- [ ] choose one channel: GitHub design issue preferred, upstream discussion if enabled, or docs-only draft PR only if maintainers prefer that form;
+- [ ] choose or reconfirm one channel: new GitHub design issue preferred from the 2026-11-29 snapshot, upstream discussion only if enabled later, or docs-only draft PR only if maintainers prefer that form;
 - [ ] replace or annotate the pinned commit if upstream asks for a newer baseline;
 - [ ] remove liXNU-internal shorthand that is not needed by upstream reviewers;
 - [ ] include a concise link/reference list to downstream validation artifacts without presenting them as production evidence;

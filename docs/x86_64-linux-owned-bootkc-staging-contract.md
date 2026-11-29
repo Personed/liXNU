@@ -19,7 +19,7 @@ The transaction lifetime is:
 1. **Acquire:** allocate pages with the profile-specific allocator and validate alignment, physical bounds, DMA32 containment, and the pinned BootKC layout for the actual base before any staging write.
 2. **Open:** bind the allocation to one source identity and, for placement-aware staging, one placement plan. Reject a second concurrent transaction rather than sharing or reusing the allocation.
 3. **Stage:** ingest input bytes through the bounded input profile and produce the staged image required by that profile.
-4. **Close input:** end mutation before validation. In the firmware-direct profile this is the module-internal end of copying; in the client-driven profile the owner closes the generation and late writes or writes after close must fail without changing memory.
+4. **Close input:** end mutation before validation. In the firmware-direct and firmware+manifest profiles this is the module-internal end of copying; in the client-driven profile the owner closes the generation and late writes or writes after close must fail without changing memory.
 5. **Validate:** read back the staged image and compare it with the source identity and, when applicable, plan.
 6. **Release:** after evidence capture, close the transaction exactly once and release or return the full allocation. After any refusal or initialization/copy/validation failure, the owner must fail closed and clean up before reporting the error.
 
@@ -27,13 +27,19 @@ If cleanup or release cannot be proven, the owner must retain the allocation, ke
 
 ## Input channel profiles and identity
 
-Two input profiles must remain distinct.
+Three input profiles must remain distinct.
 
 ### Isolated firmware-direct copy proof
 
 The initial proof may use `request_firmware_direct` inside a disposable VM. In that profile the image is generated and verified outside the guest, supplied as one firmware blob, and copied inside the kernel owner without an open device, mmap, or concurrent userspace writer. A misc-device interface is not required for this isolated proof because userspace has no live access to the transaction after module load.
 
 The firmware-direct proof is narrower than the full staging contract: the owner must hold the firmware reference for the copy lifetime, validate the allocation/reservation before copying, poison the image range, copy the exact firmware bytes, compare readback before release, and fail closed on refusal or copy mismatch. It proves Linux-owned memory copy/readback for one immutable input blob. Because the firmware image is already materialized, its zero bytes are input data rather than proof that the owner generated zero-fill. It does not yet prove placement application, owner-generated zero-fill, a client-controlled placement protocol, or concurrent-access lifetime rules.
+
+### Firmware+manifest placement-aware staging
+
+A later placement-aware harness may use a firmware+manifest placement-aware profile without becoming client-driven only when all mutable inputs are supplied as immutable firmware blobs before the transaction begins: the exact synthetic collection or BootKC member plus a bounded placement manifest generated from the planner output. Userspace does not write chunks or placement commands while the transaction is live, so this profile does not require a misc-device interface. It also must not be treated as the whole-image firmware-direct proof, because the owner applies placements and generates zero-fill rather than copying an already materialized image.
+
+The manifest is test input, not a production ABI. It must have a fixed-size versioned header and bounded entries, and it must bind source length, source SHA-256, placement-plan version, reservation base/size, and slide. Before any write the owner must reject unknown manifest versions, truncated entries, unknown operation types, unaligned or overflowing ranges, placements outside the image or owned extent, file ranges outside the source, and unplanned physical or file overlap. Every entry must describe exactly one copy or zero-fill operation in destination-address order or another deterministic order that lets the owner prove coverage. The owner must track copy and zero-fill coverage with a coverage bitmap or equivalent complete-range accounting and must close input only after every planned range is complete. This profile does not become a client-controlled placement protocol because there is no live userspace mutation after module initialization starts.
 
 ### Client-driven placement staging
 

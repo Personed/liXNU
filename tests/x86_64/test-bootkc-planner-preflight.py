@@ -117,11 +117,6 @@ class PlannerPreflightConsistencyTest(unittest.TestCase):
                   hex(boot["kaddr"]), hex(boot["ksize"])]
         completed = subprocess.run([str(self.binary), *values], text=True, capture_output=True)
         self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
-        wrong = values.copy()
-        wrong[0] = hex(boot["kslide"] + 0x1000)
-        failed = subprocess.run([str(self.binary), *wrong], text=True, capture_output=True)
-        self.assertEqual(failed.returncode, 34, failed.stderr + failed.stdout)
-        self.assertIn("preflight_result=-34", failed.stdout)
 
     def test_independent_planner_negative_cases(self):
         cases = []
@@ -163,11 +158,15 @@ class PlannerPreflightConsistencyTest(unittest.TestCase):
 
     def test_wrong_slide_breaks_preflight_consistency(self):
         result = PLAN(inventory(self.metadata), SLIDE, SLIDE, RESERVE)
-        wrong = dict(result["boot_args_fields"])
-        wrong["kslide"] = SLIDE + 0x1000
-        self.assertNotEqual(wrong["kaddr"], IMAGE_BASE + wrong["kslide"])
-        self.assertNotEqual((wrong["kaddr"], wrong["kslide"]),
-                            (result["boot_args_fields"]["kaddr"], result["boot_args_fields"]["kslide"]))
+        boot = result["boot_args_fields"]
+        values = [hex(boot["kslide"]), hex(boot["KC_hdrs_vaddr"]),
+                  hex(boot["kaddr"]), hex(boot["ksize"])]
+        wrong = values.copy()
+        wrong[0] = hex(boot["kslide"] + 0x1000)
+        self.assertNotEqual(wrong, values)
+        failed = subprocess.run([str(self.binary), *wrong], text=True, capture_output=True)
+        self.assertEqual(failed.returncode, 34, failed.stderr + failed.stdout)
+        self.assertIn("preflight_result=-34", failed.stdout)
 
 
 if __name__ == "__main__":

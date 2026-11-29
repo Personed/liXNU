@@ -22,7 +22,12 @@ def main():
         "#278 plans physical placements",
         "#281 materializes the synthetic collection",
         "#282 proves acquisition and release",
-        "does not implement that harness",
+        "The bridge is implemented and validated by `tests/x86_64/test-boot-reserve-staging-vm.sh`",
+        "`docs/x86_64-bounded-boot-reservation-probe.md` records that disposable-VM evidence",
+        "does not authorize duplicate reimplementation, chained-fixup execution, entry/control work",
+        "real boot-table installation, XNU execution, production use, physical-host claims, or a stable ABI",
+        "validation-only contract satisfied by the existing disposable-VM harness",
+        "whose evidence is documented in `docs/x86_64-bounded-boot-reservation-probe.md`",
         "The allocation belongs to Linux for the entire staging transaction",
         "userspace planners and test harnesses are clients, not owners",
         "Userspace must not write the allocation through `/dev/mem`",
@@ -75,6 +80,10 @@ def main():
             fail(f"missing required contract phrase: {phrase!r}")
 
     forbidden = [
+        "missing bridge",
+        "later disposable-VM harness",
+        "does not implement that harness",
+        "next disposable-VM harness",
         "production-ready",
         "stable ABI is defined",
         "validates physical hardware",
@@ -88,7 +97,7 @@ def main():
             fail(f"overclaims support with phrase: {phrase!r}")
 
     print("LINUX_OWNED_BOOTKC_STAGING_CONTRACT_PASS")
-    print("scope=docs-only,no-harness,no-xnu,no-fixups,no-real-pagetables,no-production")
+    print("scope=docs-only,existing-validation-harness,no-duplicate-harness,no-xnu,no-fixups,no-real-pagetables,no-production")
 
 
 if __name__ == "__main__":

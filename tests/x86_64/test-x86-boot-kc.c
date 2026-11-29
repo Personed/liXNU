@@ -43,6 +43,7 @@
 #define SEGMENT_COMMAND_BYTES 72U
 #define FILESET_ENTRY_BYTES 56U
 #define FIXUPS_COMMAND_BYTES 16U
+#define THREAD_COMMAND_BYTES 184U
 #define KERNEL_COMMAND_BYTES 4904U
 #define OTHER_COMMAND_BYTES (KERNEL_COMMAND_BYTES - SEGMENT_COMMAND_BYTES)
 
@@ -112,9 +113,10 @@ static void make_outer_commands(void)
 	unsigned char *data = hib + SEGMENT_COMMAND_BYTES;
 	unsigned char *linkedit = data + SEGMENT_COMMAND_BYTES;
 	unsigned char *fixups = linkedit + SEGMENT_COMMAND_BYTES;
+	unsigned char *thread = fixups + FIXUPS_COMMAND_BYTES;
 
-	put_header(collection, 12, 6, FILESET_ENTRY_BYTES +
-		   4 * SEGMENT_COMMAND_BYTES + FIXUPS_COMMAND_BYTES);
+	put_header(collection, 12, 7, FILESET_ENTRY_BYTES +
+		   4 * SEGMENT_COMMAND_BYTES + FIXUPS_COMMAND_BYTES + THREAD_COMMAND_BYTES);
 	put_u32(entry, 0x80000035); /* LC_FILESET_ENTRY */
 	put_u32(entry + 4, FILESET_ENTRY_BYTES);
 	put_u64(entry + 8, KERNEL_VA);
@@ -123,6 +125,8 @@ static void make_outer_commands(void)
 	memcpy(entry + 32, "com.apple.kernel", sizeof("com.apple.kernel"));
 	put_segment(text, "__TEXT", OUTER_TEXT_VA, OUTER_TEXT_BYTES, 0, OUTER_TEXT_BYTES);
 	put_segment(hib, "__HIB", HIB_VA, HIB_BYTES, HIB_FILEOFF, HIB_BYTES);
+	put_u32(hib + 56, 7);
+	put_u32(hib + 60, 5);
 	put_segment(data, "__DATA", KERNEL_VA, DATA_VMSIZE, KERNEL_FILEOFF, DATA_FILESIZE);
 	put_segment(linkedit, "__LINKEDIT", LINKEDIT_VA, LINKEDIT_BYTES,
 		    LINKEDIT_FILEOFF, LINKEDIT_BYTES);
@@ -130,6 +134,11 @@ static void make_outer_commands(void)
 	put_u32(fixups + 4, FIXUPS_COMMAND_BYTES);
 	put_u32(fixups + 8, FIXUPS_FILEOFF);
 	put_u32(fixups + 12, FIXUPS_BYTES);
+	put_u32(thread, 5); /* LC_UNIXTHREAD */
+	put_u32(thread + 4, THREAD_COMMAND_BYTES);
+	put_u32(thread + 8, 4); /* x86_THREAD_STATE64 */
+	put_u32(thread + 12, 42);
+	put_u64(thread + 16 + 16 * 8, HIB_VA);
 	for (unsigned int i = 0; i < 16; i++)
 		collection[FIXUPS_FILEOFF + i] = 0xa0 + i;
 	collection[OUTER_TEXT_BYTES - 1] = 0x31;
@@ -184,6 +193,8 @@ int main(int argc, char **argv)
 		.physical_memory_size = OWNED_BYTES,
 	};
 	struct xnu_macho_x86_64_info observed_layout, changed;
+	struct xnu_macho_x86_64_segment outer[8] = { 0 }, changed_outer[8] = { 0 };
+	unsigned int outer_count = 0;
 	struct xnu_x86_boot_args args;
 	unsigned char expected_fixup_bytes[16];
 	xnu_boot_u64 *ptd = tables + 2 * PAGE_ENTRIES;
@@ -229,6 +240,8 @@ int main(int argc, char **argv)
 	memcpy(expected_fixup_bytes, collection + FIXUPS_FILEOFF,
 	       sizeof(expected_fixup_bytes));
 	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &observed_layout) == 0);
+	assert(xnu_macho_x86_64_inspect_outer_segments(collection, sizeof(collection),
+						       outer, 8, &outer_count) == 0);
 
 	if (argc == 3 && !strcmp(argv[1], "--dump-collection")) {
 		FILE *out = fopen(argv[2], "wb");
@@ -319,6 +332,60 @@ int main(int argc, char **argv)
 	}
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&observed_layout, OUTER_TEXT_VA) == 0);
+	assert(observed_layout.fileset_thread_state64_status ==
+	       XNU_MACHO_X86_64_THREAD_STATE_VALID);
+	assert(observed_layout.fileset_thread_rip == HIB_VA);
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
+					       OUTER_TEXT_VA, outer, outer_count,
+					       sizeof(collection)) == 0);
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
+					       OUTER_TEXT_VA, NULL, outer_count,
+					       sizeof(collection)) == -EINVAL);
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
+					       OUTER_TEXT_VA, outer,
+					       XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS + 1,
+					       sizeof(collection)) == -EINVAL);
+	changed = observed_layout;
+	changed.fileset_thread_state64_status = XNU_MACHO_X86_64_THREAD_STATE_ABSENT;
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &changed,
+					       OUTER_TEXT_VA, outer, outer_count,
+					       sizeof(collection)) == -EOPNOTSUPP);
+	changed = observed_layout;
+	changed.fileset_thread_rip = HIB_VA + HIB_BYTES;
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &changed,
+					       OUTER_TEXT_VA, outer, outer_count,
+					       sizeof(collection)) == -ENOEXEC);
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[1].initprot = 3;
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
+					       OUTER_TEXT_VA, changed_outer, outer_count,
+					       sizeof(collection)) == -ENOEXEC);
+	changed_outer[1].initprot = 5;
+	changed_outer[1].maxprot = 3;
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
+					       OUTER_TEXT_VA, changed_outer, outer_count,
+					       sizeof(collection)) == -ENOEXEC);
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[1].filesize = 0;
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
+					       OUTER_TEXT_VA, changed_outer, outer_count,
+					       sizeof(collection)) == -ENOEXEC);
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[outer_count] = changed_outer[1];
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
+					       OUTER_TEXT_VA, changed_outer, outer_count + 1,
+					       sizeof(collection)) == -ENOEXEC);
+	leaf = ptd[(OWNED_PA + 0x100000) / LARGE_BYTES];
+	ptd[(OWNED_PA + 0x100000) / LARGE_BYTES] |= 1ULL << 63;
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
+					       OUTER_TEXT_VA, outer, outer_count,
+					       sizeof(collection)) == -EPERM);
+	ptd[(OWNED_PA + 0x100000) / LARGE_BYTES] = leaf;
+	ptd[(OWNED_PA + 0x100000) / LARGE_BYTES] = (OWNED_PA + LARGE_BYTES) | 0x83;
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
+					       OUTER_TEXT_VA, outer, outer_count,
+					       sizeof(collection)) == -ERANGE);
+	ptd[(OWNED_PA + 0x100000) / LARGE_BYTES] = leaf;
 	args.KC_hdrs_vaddr = 0;
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&observed_layout, OUTER_TEXT_VA) == -ERANGE);

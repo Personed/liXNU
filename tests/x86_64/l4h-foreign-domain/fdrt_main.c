@@ -651,7 +651,7 @@ static int fdrt_md_setup(struct fdrt_md_domain *d, enum fdrt_md_inject inject)
 		return -ENOMEM;
 	err = l4h_cnode_mint(s->foreign_signal, 64,
 				     L4H_SLOT_VCPU(d->cpu) + L4H_VCPU_NTFN, L4H_ROOT_DEPTH,
-				     L4H_RIGHTS_ALL, FDRT_MD_FOREIGN_BADGE(d->id));
+				     L4H_RIGHT_WRITE, FDRT_MD_FOREIGN_BADGE(d->id));
 	if (err)
 		return -EIO;
 	s->slot_filled[s->nr_slots - 1] = true;
@@ -680,6 +680,57 @@ static void fdrt_md_noise_fn(void *data)
 	struct fdrt_md_domain *d = data;
 
 	atomic_inc(&d->noise_runs);
+}
+
+struct fdrt_md_noise_drain_job {
+	struct fdrt_md_domain *d;
+	struct completion done;
+};
+
+static int fdrt_md_noise_drain_thread(void *data)
+{
+	struct fdrt_md_noise_drain_job *job = data;
+	struct fdrt_md_domain *d = job->d;
+
+	for (int i = 0; i < 500; i++) {
+		l4h_poll_events();
+		if (!atomic_read(&d->noise_arm) || atomic_read(&d->noise_runs))
+			break;
+		msleep(1);
+	}
+	complete(&job->done);
+	return 0;
+}
+
+/* smp_call_function_single(..., wait=0) carries a pointer to the domain
+ * until the target vCPU dequeues and runs the callback.  Do not let cleanup
+ * reuse/free that memory before the callback has observably executed, even
+ * when the probe itself failed before its normal successful event drain. */
+static int fdrt_md_noise_drain(struct fdrt_md_domain *d)
+{
+	struct fdrt_md_noise_drain_job job;
+	struct task_struct *t;
+
+	if (!atomic_read(&d->noise_arm) || atomic_read(&d->noise_runs))
+		return 0;
+	init_completion(&job.done);
+	job.d = d;
+	t = kthread_create(fdrt_md_noise_drain_thread, &job, "fdrt_md_drain%d", d->id);
+	if (IS_ERR(t))
+		return PTR_ERR(t);
+	kthread_bind(t, d->cpu);
+	wake_up_process(t);
+	if (!wait_for_completion_timeout(&job.done, msecs_to_jiffies(700))) {
+		kthread_stop(t);
+		pr_err("FDRT: FAIL md Linux IPI callback drain timeout cpu=%d\n", d->cpu);
+		return -ETIMEDOUT;
+	}
+	kthread_stop(t);
+	if (!atomic_read(&d->noise_runs)) {
+		pr_err("FDRT: FAIL md Linux IPI callback undelivered cpu=%d\n", d->cpu);
+		return -EIO;
+	}
+	return 0;
 }
 
 static int fdrt_md_runner(void *data)
@@ -894,7 +945,7 @@ static int fdrt_md_wait_signaler(struct fdrt_md_domain *d)
 
 static int fdrt_md_preempt_once(struct fdrt_md_domain *d, int origin_cpu)
 {
-	int err, sigerr;
+	int err, sigerr, drain_err;
 
 	err = fdrt_md_start_runner(d, FDRT_MD_RUN_PREEMPT);
 	if (!err)
@@ -910,10 +961,9 @@ static int fdrt_md_preempt_once(struct fdrt_md_domain *d, int origin_cpu)
 		if (d->runner)
 			fdrt_md_wait_runner(d);
 	}
-	if (!err && atomic_read(&d->noise_arm) && !atomic_read(&d->noise_runs)) {
-		pr_err("FDRT: FAIL md deferred Linux IPI did not execute\n");
-		err = -EIO;
-	}
+	drain_err = fdrt_md_noise_drain(d);
+	if (!err)
+		err = drain_err;
 	return err;
 }
 
@@ -1342,6 +1392,12 @@ static int fdrt_md_concurrency_validation(struct fdrt_md_domain *a,
 	if (!err)
 		err = err2;
 	err2 = fdrt_md_wait_runner(b);
+	if (!err)
+		err = err2;
+	err2 = fdrt_md_noise_drain(a);
+	if (!err)
+		err = err2;
+	err2 = fdrt_md_noise_drain(b);
 	if (!err)
 		err = err2;
 	if (!err && (a->preempts != 1 || b->preempts != 1)) {

@@ -105,7 +105,7 @@ def compile_check() -> None:
         api = (
             "#pragma once\n#include <stdbool.h>\n#include <limits.h>\n"
             "enum { L4H_OBJ_UNTYPED = 0, L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_NOTIFICATION = 3, L4H_OBJ_CNODE = 4, L4H_OBJ_SCHED_CONTEXT = 5, L4H_OBJ_REPLY = 6, L4H_OBJ_FRAME = 7, L4H_OBJ_PT = 8, L4H_OBJ_PD = 9, L4H_OBJ_PDPT = 10 };\n"
-            "enum { L4H_RIGHTS_ALL = 15 };\n"
+            "enum { L4H_RIGHTS_ALL = 15, L4H_RIGHT_WRITE = 1 };\n"
             "enum { L4H_ERR_FAILED_LOOKUP = 6, L4H_ERR_DELETE_FIRST = 8 };\n"
             "enum { L4H_PROT_READ = 1, L4H_PROT_WRITE = 2, L4H_PROT_EXEC = 4 };\n"
             "enum { L4H_NR_PT_LEVELS = 3 };\n"
@@ -192,6 +192,7 @@ def main() -> None:
         if obj_values.get(name) != expected:
             fail(f"pinned {name} is {obj_values.get(name)}, expected {expected}")
     need(guest_h, "#define L4H_RIGHTS_ALL		15", "pinned L4H_RIGHTS_ALL is not 15")
+    need(guest_h, "#define L4H_RIGHT_WRITE		1", "pinned L4H_RIGHT_WRITE is not 1")
     for phrase in [
         "#define L4H_SLOT_VCPU_BASE      64", "#define L4H_VCPU_STRIDE         8",
         "#define L4H_VCPU_EP             1", "#define L4H_VCPU_IPI            5",
@@ -288,6 +289,7 @@ def main() -> None:
         "multi-domain preempted cancel PASS", "reverse = cycle & 1", "l4h_vcpus[d->cpu].sc_owner",
         "FDRT_MD_FOREIGN_BADGE_SHIFT 32", "L4H_VCPU_NTFN", "s->foreign_signal",
         "l4h_signal(s->foreign_signal)", "md linux IPI deferred", "fdrt_md_noise_fn", "smp_call_function_single",
+        "fdrt_md_noise_drain", "L4H_RIGHT_WRITE",
     ]:
         need(runtime, phrase, f"multi-domain probe missing {phrase}")
     md_cleanup = runtime.split("static int fdrt_md_cleanup_thread", 1)[1].split("static void fdrt_md_cleanup", 1)[0]
@@ -318,6 +320,9 @@ def main() -> None:
     need(harness, "L4H_DOM0_VCPUS=3", "real harness does not provision a control vCPU plus two foreign dom0 vCPUs")
     need(harness, "grep -aq \"FDRT: FAIL\"", "real harness does not reject probe failure markers")
     need(harness, "rm -f build/qemu.log", "real harness does not remove stale QEMU evidence")
+    need(harness, "init runtime complete|FAIL runtime insmod", "real harness does not stop at a terminal init marker")
+    init = (ROOT / "tests/x86_64/l4h-foreign-domain/init-fdrt").read_text()
+    need(init, "FDRT: init runtime complete", "dom0 init lacks terminal runtime completion marker")
     need(user_asm, "addq\t%rcx, %rdi", "user probe does not prove the faulting load resumed")
     need(user_asm, "movq\t$1, 8(%r13)", "user probe does not write the spinning rendezvous")
     need(user_asm, "fdrt_user_spin_end:", "user probe does not delimit the spin loop")
@@ -344,7 +349,7 @@ def main() -> None:
     validator_source = pathlib.Path(__file__).read_text()
     need(validator_source, "L4H_OBJ_TCB = 1, L4H_OBJ_ENDPOINT = 2, L4H_OBJ_NOTIFICATION = 3", "stub object constants differ from pin")
     need(probe, "L4H_OBJ_ENDPOINT", "probe endpoint constant reference missing")
-    print("constants=pin-match L4H_OBJ_TCB=1 L4H_OBJ_ENDPOINT=2 L4H_OBJ_REPLY=6 L4H_RIGHTS_ALL=15")
+    print("constants=pin-match L4H_OBJ_TCB=1 L4H_OBJ_ENDPOINT=2 L4H_OBJ_REPLY=6 L4H_RIGHTS_ALL=15 L4H_RIGHT_WRITE=1")
     print(f"L4H_FOREIGN_DOMAIN_PROBE_PASS pin={PIN}")
     print("gaps=independent-vspace-ownership,scheduling-priority,production-cross-vcpu-ipi-semantics,shared-timer-ownership,stable-machine-abi,production-concurrent-fki,xnu,production,physical-host")
 

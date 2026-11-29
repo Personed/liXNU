@@ -12,5 +12,9 @@ else
     echo "FDRT: FAIL SDK"
 fi
 insmod /bin/l4h_fdprobe.ko || echo "FDRT: FAIL capability insmod"
-insmod /bin/l4h_fdruntime.ko || echo "FDRT: FAIL runtime insmod"
+if insmod /bin/l4h_fdruntime.ko; then
+    echo "FDRT: init runtime complete"
+else
+    echo "FDRT: FAIL runtime insmod"
+fi
 poweroff -f

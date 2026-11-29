@@ -11,6 +11,7 @@
 #include <linux/string.h>
 #include "bootkc_stage.h"
 #include "bootkc_manifest.h"
+#include "bootkc_pte.h"
 
 #define RESERVE_BYTES SZ_128M
 #define RESERVE_LIMIT 0x3e800000ULL
@@ -21,6 +22,12 @@ static bool stage_whole;
 module_param(stage_whole, bool, 0400);
 static bool stage_manifest;
 module_param(stage_manifest, bool, 0400);
+static bool stage_pte;
+module_param(stage_pte, bool, 0400);
+static bool pte_fail_after_write;
+module_param(pte_fail_after_write, bool, 0400);
+static bool pte_fail_scrub;
+module_param(pte_fail_scrub, bool, 0400);
 static char *whole_sha256;
 module_param(whole_sha256, charp, 0400);
 static char *manifest_sha256;
@@ -93,8 +100,8 @@ out:
 static int staging_init(void)
 {
 	struct lixnu_boot_lease lease, concurrent, stale;
-	const char *mode = stage_whole ? "whole" : "manifest";
-	bool written = false, mapped = false;
+	const char *mode = stage_whole ? "whole" : stage_pte ? "pte" : "manifest";
+	bool written = false, mapped = false, quarantined = false;
 	u32 entries = 0;
 	void *mapping;
 	int err, scrub_err = 0, release_err;
@@ -120,6 +127,9 @@ static int staging_init(void)
 		err = -EINVAL;
 		goto release;
 	}
+	if (stage_pte)
+		pr_info("LIXNU_BOOT_PTE stale_generation pa=%#llx generation=%llu result=refused\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation);
 	err = validate_lease(&lease);
 	if (!err)
 		err = bootkc_validate_pinned_layout(lease.start, lease.size);
@@ -130,6 +140,14 @@ static int staging_init(void)
 	}
 	pr_info("LIXNU_BOOT_STAGE layout_validated pa=%#llx generation=%llu\n",
 		(unsigned long long)lease.start, (unsigned long long)lease.generation);
+	if (stage_pte) {
+		err = bootkc_pte_validate_placement(lease.start, lease.size, lease.generation);
+		if (err) {
+			pr_info("LIXNU_BOOT_STAGE validation_failed pa=%#llx generation=%llu error=%d\n",
+				(unsigned long long)lease.start, (unsigned long long)lease.generation, err);
+			goto release;
+		}
+	}
 	mapping = memremap(lease.start, lease.size, MEMREMAP_WB);
 	if (!mapping) {
 		err = -ENOMEM;
@@ -144,12 +162,18 @@ static int staging_init(void)
 	pr_info("LIXNU_BOOT_STAGE zero_init pa=%#llx generation=%llu state=zeroed\n",
 		(unsigned long long)lease.start, (unsigned long long)lease.generation);
 
-	if (stage_whole)
+	if (stage_whole) {
 		err = test_stage_bootkc_digest(mapping, lease.start, lease.size, &written,
 						   whole_sha256);
-	else
+	} else if (stage_pte) {
+		written = true;
+		err = test_validate_bootkc_ptes(mapping, lease.start, lease.size,
+					      lease.generation, whole_sha256,
+					      pte_fail_after_write);
+	} else {
 		err = test_stage_bootkc_manifest(mapping, lease.start, lease.size, &written,
 						 manifest_sha256, &entries);
+	}
 	if (err) {
 		pr_info("LIXNU_BOOT_STAGE stage_failed pa=%#llx generation=%llu mode=%s error=%d written=%u\n",
 			(unsigned long long)lease.start, (unsigned long long)lease.generation,
@@ -167,10 +191,17 @@ static int staging_init(void)
 
 	if (written) {
 		memset(mapping, 0, lease.size);
+		if (pte_fail_scrub)
+			((u8 *)mapping)[lease.size - 1] = 1;
 		scrub_err = memchr_inv(mapping, 0, lease.size) ? -EIO : 0;
-		if (!scrub_err)
+		if (scrub_err) {
+			pr_info("LIXNU_BOOT_STAGE scrub_failed pa=%#llx generation=%llu error=%d\n",
+				(unsigned long long)lease.start, (unsigned long long)lease.generation, scrub_err);
+			quarantined = true;
+		} else {
 			pr_info("LIXNU_BOOT_STAGE scrubbed pa=%#llx generation=%llu\n",
 				(unsigned long long)lease.start, (unsigned long long)lease.generation);
+		}
 		if (!err)
 			err = scrub_err;
 	}
@@ -178,6 +209,11 @@ unmap:
 	if (mapped)
 		memunmap(mapping);
 release:
+	if (quarantined) {
+		pr_info("LIXNU_BOOT_STAGE lease_quarantined pa=%#llx generation=%llu reason=scrub\n",
+			(unsigned long long)lease.start, (unsigned long long)lease.generation);
+		return err;
+	}
 	release_err = lixnu_boot_reserve_release(&lease);
 	if (release_err)
 		pr_info("LIXNU_BOOT_STAGE lease_release_failed pa=%#llx generation=%llu error=%d\n",
@@ -193,10 +229,11 @@ release:
 
 static int __init lixnu_boot_stage_test_init(void)
 {
-	unsigned int modes = small_control + stage_whole + stage_manifest;
+	unsigned int modes = small_control + stage_whole + stage_manifest + stage_pte;
 
-	if (modes != 1 || (stage_manifest && !manifest_sha256) ||
-	    (stage_whole && !whole_sha256))
+	if (modes != 1 || ((pte_fail_after_write || pte_fail_scrub) && !stage_pte) ||
+	    (stage_manifest && !manifest_sha256) ||
+	    ((stage_whole || stage_pte) && !whole_sha256))
 		return -EINVAL;
 	if (small_control)
 		return small_allocation_control();

@@ -22,7 +22,7 @@ def main():
         "tests/x86_64/test-x86-boot-kc.c",
         "xnu-ko/x86_64_boot_ptd.c",
         "xnu-ko/x86_64_page_table_audit.c",
-        "does not implement that validation",
+        "does not implement or authorize boot-table installation",
         "not installed in CR3",
         "not evidence that XNU or any foreign kernel can execute",
         "must place the table bytes and described leaves inside the actual owned or leased physical extent",
@@ -96,7 +96,7 @@ def main():
             fail(f"overclaims support with phrase: {phrase!r}")
 
     print("SYNTHETIC_PTE_CONTRACT_PASS")
-    print("scope=contract-validation-only,no-cr3,no-xnu,no-production")
+    print("scope=vm-validation-only,no-cr3,no-xnu,no-production")
 
 
 if __name__ == "__main__":

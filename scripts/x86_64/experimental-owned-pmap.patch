@@ -345,7 +345,7 @@ diff --git a/osfmk/x86_64/loose_ends.c b/osfmk/x86_64/loose_ends.c
  	void * arg)
  {
 +#if defined(XNU_LINUX_HOSTED_PMAP)
-+	if (!linux_hosted_boot_contains(&linux_hosted_memory, dst64, bytes)) {
++	if (!linux_hosted_boot_contains(&linux_hosted_memory, dst64, bytes ? bytes : 1)) {
 +		panic("physical callback outside hosted reservation");
 +	}
 +#endif

@@ -319,14 +319,16 @@ int main(void) {
     zero_guard(0x7ffff8, 8);
     bulk_guard(0x400000, 0x7ffff8, 8);
     callback_guard(0x7ffff8, 8);
-    assert(calls == 3);
+    callback_guard(0x400000, 0);
+    assert(calls == 4);
     if (!setjmp(on_panic)) { zero_guard(0x7ffff8, 9); assert(0); }
     if (!setjmp(on_panic)) { bulk_guard(0x7ffff8, 0x400000, 9); assert(0); }
     if (!setjmp(on_panic)) { callback_guard(0x7ffff8, 9); assert(0); }
-    assert(calls == 3);
+    if (!setjmp(on_panic)) { callback_guard(0x800000, 0); assert(0); }
+    assert(calls == 4);
     zero_guard(0, 0);
     bulk_guard(0, 0, 0);
-    assert(calls == 3);
+    assert(calls == 4);
 #else
     (void)panic;
     assert(copy_guard(0x3fffff, 0x400000, 1) == 99);

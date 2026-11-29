@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: APSL-2.0
+#include "x86_64_boot_kc.h"
+#include "x86_64_boot_ptd.h"
+#include "x86_64_pte_placement.h"
+
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define HIGH_ALIAS 0xffffff8000000000ULL
+#define PAGE_BYTES 4096ULL
+#define PAGE_ENTRIES 512U
+#define LARGE_BYTES XNU_X86_BOOT_PTD_LEAF_BYTES
+#define OWNED_PA 0x02000000ULL
+#define OWNED_BYTES 0x05000000ULL
+#define IMAGE_PA (OWNED_PA + 0x100000ULL)
+#define IMAGE_BYTES 0x04300000ULL
+#define TABLE_PA (OWNED_PA + 0x10000ULL)
+
+/* Synthetic outer header placement. Inner and fixup offsets come from #222. */
+#define OUTER_TEXT_VA (HIGH_ALIAS + 0x00200000ULL)
+#define OUTER_TEXT_BYTES 4096ULL
+#define OUTER_PA (OWNED_PA + 0x00200000ULL)
+#define HIB_VA (HIGH_ALIAS + 0x00100000ULL)
+#define HIB_FILEOFF 0x1000ULL
+#define HIB_BYTES 4096ULL
+#define DATA_VMSIZE 0xa00000ULL
+#define DATA_FILESIZE 0x9ff128ULL
+#define FIXUPS_PA (OWNED_PA + 0x0416b928ULL)
+#define FLAT_COPY_PA (OUTER_PA + 0x0406b928ULL)
+
+#define FILESET_BYTES 0x04078000U
+#define KERNEL_VA (HIGH_ALIAS + 0x002e8000ULL)
+#define KERNEL_FILEOFF 0x000e8000U
+#define LINKEDIT_VA (HIGH_ALIAS + 0x03404000ULL)
+#define LINKEDIT_FILEOFF 0x03304000U
+#define LINKEDIT_BYTES 0x00d74000U
+#define FIXUPS_FILEOFF 0x0406b928U
+#define FIXUPS_BYTES 0x00008caaU
+#define MACH_HEADER_BYTES 32U
+#define SEGMENT_COMMAND_BYTES 72U
+#define FILESET_ENTRY_BYTES 56U
+#define FIXUPS_COMMAND_BYTES 16U
+#define KERNEL_COMMAND_BYTES 4904U
+#define OTHER_COMMAND_BYTES (KERNEL_COMMAND_BYTES - SEGMENT_COMMAND_BYTES)
+
+static xnu_boot_u64 tables[7 * PAGE_ENTRIES];
+/* Only the command pages are populated. The large extents mirror #222. */
+static unsigned char collection[FILESET_BYTES];
+
+static const struct xnu_x86_boot_layout layout = {
+	.carveout_pa = OWNED_PA,
+	.carveout_size = OWNED_BYTES,
+	.boot_args_pa = OWNED_PA,
+	.bootstrap_bytes = 0x210000,
+	.hib_bytes = 0xb0000,
+	.idle_kernel_pt_pages = 500,
+};
+
+static const struct xnu_x86_page_table_snapshot snapshot = {
+	.entries = tables,
+	.size = sizeof(tables),
+	.pa = TABLE_PA,
+	.root_pa = TABLE_PA,
+	.physical_bits = 46,
+};
+
+static void put_u32(unsigned char *out, xnu_boot_u32 value)
+{
+	unsigned int i;
+
+	for (i = 0; i < 4; i++)
+		out[i] = value >> (i * 8U);
+}
+
+static void put_u64(unsigned char *out, xnu_boot_u64 value)
+{
+	put_u32(out, (xnu_boot_u32)value);
+	put_u32(out + 4, value >> 32);
+}
+
+static void put_header(unsigned char *out, xnu_boot_u32 file_type,
+		       xnu_boot_u32 command_count, xnu_boot_u32 command_bytes)
+{
+	put_u32(out, 0xfeedfacf);
+	put_u32(out + 4, 0x01000007); /* CPU_TYPE_X86_64 */
+	put_u32(out + 8, 3); /* CPU_SUBTYPE_X86_64_ALL */
+	put_u32(out + 12, file_type);
+	put_u32(out + 16, command_count);
+	put_u32(out + 20, command_bytes);
+}
+
+static void put_segment(unsigned char *out, const char *name, xnu_boot_u64 va,
+			xnu_boot_u64 vm_bytes, xnu_boot_u64 fileoff, xnu_boot_u64 bytes)
+{
+	put_u32(out, 0x19); /* LC_SEGMENT_64 */
+	put_u32(out + 4, SEGMENT_COMMAND_BYTES);
+	memcpy(out + 8, name, strlen(name));
+	put_u64(out + 24, va);
+	put_u64(out + 32, vm_bytes);
+	put_u64(out + 40, fileoff);
+	put_u64(out + 48, bytes);
+}
+
+static void make_outer_commands(void)
+{
+	unsigned char *entry = collection + MACH_HEADER_BYTES;
+	unsigned char *text = entry + FILESET_ENTRY_BYTES;
+	unsigned char *hib = text + SEGMENT_COMMAND_BYTES;
+	unsigned char *data = hib + SEGMENT_COMMAND_BYTES;
+	unsigned char *linkedit = data + SEGMENT_COMMAND_BYTES;
+	unsigned char *fixups = linkedit + SEGMENT_COMMAND_BYTES;
+
+	put_header(collection, 12, 6, FILESET_ENTRY_BYTES +
+		   4 * SEGMENT_COMMAND_BYTES + FIXUPS_COMMAND_BYTES);
+	put_u32(entry, 0x80000035); /* LC_FILESET_ENTRY */
+	put_u32(entry + 4, FILESET_ENTRY_BYTES);
+	put_u64(entry + 8, KERNEL_VA);
+	put_u64(entry + 16, KERNEL_FILEOFF);
+	put_u32(entry + 24, 32);
+	memcpy(entry + 32, "com.apple.kernel", sizeof("com.apple.kernel"));
+	put_segment(text, "__TEXT", OUTER_TEXT_VA, OUTER_TEXT_BYTES, 0, OUTER_TEXT_BYTES);
+	put_segment(hib, "__HIB", HIB_VA, HIB_BYTES, HIB_FILEOFF, HIB_BYTES);
+	put_segment(data, "__DATA", KERNEL_VA, DATA_VMSIZE, KERNEL_FILEOFF, DATA_FILESIZE);
+	put_segment(linkedit, "__LINKEDIT", LINKEDIT_VA, LINKEDIT_BYTES,
+		    LINKEDIT_FILEOFF, LINKEDIT_BYTES);
+	put_u32(fixups, 0x80000034); /* LC_DYLD_CHAINED_FIXUPS */
+	put_u32(fixups + 4, FIXUPS_COMMAND_BYTES);
+	put_u32(fixups + 8, FIXUPS_FILEOFF);
+	put_u32(fixups + 12, FIXUPS_BYTES);
+	for (unsigned int i = 0; i < 16; i++)
+		collection[FIXUPS_FILEOFF + i] = 0xa0 + i;
+	collection[OUTER_TEXT_BYTES - 1] = 0x31;
+	collection[HIB_FILEOFF + HIB_BYTES - 1] = 0x32;
+	collection[KERNEL_FILEOFF + DATA_FILESIZE - 1] = 0x33;
+	collection[LINKEDIT_FILEOFF + LINKEDIT_BYTES - 1] = 0x34;
+}
+
+static void make_kernel_commands(int segment_first)
+{
+	unsigned char *header = collection + KERNEL_FILEOFF;
+	unsigned char *commands = header + MACH_HEADER_BYTES;
+	unsigned char *segment = commands;
+	unsigned char *other = commands + SEGMENT_COMMAND_BYTES;
+
+	put_header(header, 2, 2, KERNEL_COMMAND_BYTES);
+	memset(commands, 0, KERNEL_COMMAND_BYTES);
+	if (!segment_first) {
+		other = commands;
+		segment = commands + OTHER_COMMAND_BYTES;
+	}
+	put_u32(other, 0x1234); /* Unrecognized but bounded optional command. */
+	put_u32(other + 4, OTHER_COMMAND_BYTES);
+	put_segment(segment, "__TEXT", KERNEL_VA, 0xa00000, KERNEL_FILEOFF, 0x9ff128);
+}
+
+static const struct xnu_macho_x86_64_segment *find_segment(
+	const struct xnu_macho_x86_64_segment *segments, unsigned int count,
+	const char *name)
+{
+	unsigned int i;
+
+	for (i = 0; i < count; i++) {
+		if (!strncmp((const char *)segments[i].name, name, sizeof(segments[i].name)))
+			return &segments[i];
+	}
+	return NULL;
+}
+
+int main(int argc, char **argv)
+{
+	const struct xnu_x86_boot_args_core core = {
+		.command_line = "",
+		.memory_map_pa = OWNED_PA + PAGE_BYTES,
+		.memory_map_size = sizeof(struct xnu_x86_efi_memory_range),
+		.memory_map_descriptor_size = sizeof(struct xnu_x86_efi_memory_range),
+		.memory_map_descriptor_version = 1,
+		.device_tree_pa = OWNED_PA + 2 * PAGE_BYTES,
+		.device_tree_size = 48,
+		.kernel_pa = IMAGE_PA,
+		.kernel_size = IMAGE_BYTES,
+		.physical_memory_size = OWNED_BYTES,
+	};
+	struct xnu_macho_x86_64_info observed_layout, changed;
+	struct xnu_x86_boot_args args;
+	unsigned char expected_fixup_bytes[16];
+	xnu_boot_u64 *ptd = tables + 2 * PAGE_ENTRIES;
+	xnu_boot_u64 *pt = tables + 6 * PAGE_ENTRIES;
+	unsigned int kernel_page = (KERNEL_VA - OUTER_TEXT_VA) / PAGE_BYTES;
+	xnu_boot_u64 leaf;
+	unsigned int i;
+	const xnu_boot_u64 kernel_data_pa = OWNED_PA + (KERNEL_VA - HIGH_ALIAS);
+	struct xnu_x86_pte_object_span placement_objects[] = {
+		{ { OUTER_PA, OUTER_TEXT_BYTES }, XNU_X86_PTE_OBJECT_COPY },
+		{ { kernel_data_pa, DATA_FILESIZE }, XNU_X86_PTE_OBJECT_COPY },
+		{ { kernel_data_pa + DATA_FILESIZE, DATA_VMSIZE - DATA_FILESIZE },
+		  XNU_X86_PTE_OBJECT_ZERO_FILL },
+		{ { FIXUPS_PA, FIXUPS_BYTES }, XNU_X86_PTE_OBJECT_COPY },
+		{ { IMAGE_PA + IMAGE_BYTES, 0x210000 },
+		  XNU_X86_PTE_OBJECT_BOOTSTRAP_ALLOC },
+		{ { IMAGE_PA, IMAGE_BYTES }, XNU_X86_PTE_OBJECT_BOOTKC_IMAGE },
+		{ { OWNED_PA, PAGE_BYTES }, XNU_X86_PTE_OBJECT_BOOT_ARGS },
+		{ { OWNED_PA + PAGE_BYTES, sizeof(struct xnu_x86_efi_memory_range) },
+		  XNU_X86_PTE_OBJECT_MEMORY_MAP },
+		{ { OWNED_PA + 2 * PAGE_BYTES, 48 }, XNU_X86_PTE_OBJECT_DEVICE_TREE },
+	};
+	const struct xnu_x86_pte_placement_input placement = {
+		.owned = { OWNED_PA, OWNED_BYTES },
+		.early_table_region = { TABLE_PA, sizeof(tables) },
+		.table_image = { TABLE_PA, sizeof(tables) },
+		.root_pa = TABLE_PA,
+		.objects = placement_objects,
+		.object_count = sizeof(placement_objects) / sizeof(placement_objects[0]),
+	};
+
+	assert(xnu_x86_pte_validate_table_placement(&placement) == 0);
+	tables[0] = (TABLE_PA + PAGE_BYTES) | 3;
+	tables[511] = tables[0];
+	for (i = 0; i < 4; i++)
+		tables[PAGE_ENTRIES + i] = (TABLE_PA + (2 + i) * PAGE_BYTES) | 3;
+	assert(xnu_x86_boot_ptd_build(ptd, XNU_X86_BOOT_PTD_ENTRIES,
+				     OWNED_PA, OWNED_BYTES) == 0);
+	assert(xnu_x86_page_table_audit(&snapshot, OWNED_PA, OWNED_BYTES) == 0);
+	assert(xnu_x86_boot_args_build_core(&args, &core) == 0);
+	make_outer_commands();
+	make_kernel_commands(1);
+	memcpy(expected_fixup_bytes, collection + FIXUPS_FILEOFF,
+	       sizeof(expected_fixup_bytes));
+	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &observed_layout) == 0);
+
+	if (argc == 3 && !strcmp(argv[1], "--dump-collection")) {
+		FILE *out = fopen(argv[2], "wb");
+
+		if (!out)
+			return 2;
+		{
+			int bad = fwrite(collection, 1, sizeof(collection), out) != sizeof(collection);
+
+			if (fclose(out))
+				bad = 1;
+			return bad ? 2 : 0;
+		}
+	}
+
+	if (argc == 2 && !strcmp(argv[1], "--metadata")) {
+		struct xnu_macho_x86_64_segment outer[XNU_MACHO_X86_64_MAX_SEGMENTS];
+		const struct xnu_macho_x86_64_segment *text, *hib, *data, *linkedit;
+		unsigned int count = 0;
+
+		assert(xnu_macho_x86_64_inspect_outer_segments(collection, sizeof(collection),
+							       outer, XNU_MACHO_X86_64_MAX_SEGMENTS,
+							       &count) == 0);
+		text = find_segment(outer, count, "__TEXT");
+		hib = find_segment(outer, count, "__HIB");
+		data = find_segment(outer, count, "__DATA");
+		linkedit = find_segment(outer, count, "__LINKEDIT");
+		assert(text && hib && data && linkedit);
+		printf("fileset_bytes=%llx\n", (unsigned long long)sizeof(collection));
+		printf("load_command_bytes=%x\n", observed_layout.load_command_bytes);
+		printf("text_unslid=%llx\n", (unsigned long long)(text->vmaddr - HIGH_ALIAS));
+		printf("text_fileoff=%llx\n", (unsigned long long)text->fileoff);
+		printf("text_bytes=%llx\n", (unsigned long long)text->filesize);
+		printf("text_vmsize=%llx\n", (unsigned long long)text->vmsize);
+		printf("hib_unslid=%llx\n", (unsigned long long)(hib->vmaddr - HIGH_ALIAS));
+		printf("hib_fileoff=%llx\n", (unsigned long long)hib->fileoff);
+		printf("hib_bytes=%llx\n", (unsigned long long)hib->filesize);
+		printf("hib_vmsize=%llx\n", (unsigned long long)hib->vmsize);
+		printf("data_unslid=%llx\n", (unsigned long long)(data->vmaddr - HIGH_ALIAS));
+		printf("data_fileoff=%llx\n", (unsigned long long)data->fileoff);
+		printf("data_vmsize=%llx\n", (unsigned long long)data->vmsize);
+		printf("data_filesize=%llx\n", (unsigned long long)data->filesize);
+		printf("linkedit_unslid=%llx\n", (unsigned long long)(linkedit->vmaddr - HIGH_ALIAS));
+		printf("linkedit_fileoff=%llx\n", (unsigned long long)linkedit->fileoff);
+		printf("linkedit_bytes=%llx\n", (unsigned long long)linkedit->filesize);
+		printf("linkedit_vmsize=%llx\n", (unsigned long long)linkedit->vmsize);
+		printf("fixups_fileoff=%x\n", observed_layout.fileset_fixups.dataoff);
+		printf("fixups_bytes=%x\n", observed_layout.fileset_fixups.datasize);
+		return 0;
+	}
+
+	args.kslide = OWNED_PA;
+	args.KC_hdrs_vaddr = OUTER_PA;
+	if (argc == 5 || argc == 8) {
+		args.kslide = strtoull(argv[1], NULL, 0);
+		args.KC_hdrs_vaddr = strtoull(argv[2], NULL, 0);
+		args.kaddr = strtoull(argv[3], NULL, 0);
+		args.ksize = strtoull(argv[4], NULL, 0);
+	} else if (argc != 1) {
+		return 2;
+	}
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == -EOPNOTSUPP);
+	args.Revision = 1;
+	if (argc == 5 || argc == 8) {
+		int err = xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+						       &observed_layout, OUTER_TEXT_VA);
+
+		if (!err && argc == 8) {
+			const struct xnu_macho_x86_64_segment *first = &observed_layout.segments[0];
+			xnu_boot_u64 delta = observed_layout.fileset_fixups.dataoff -
+				observed_layout.fileset_fixups.linkedit_fileoff;
+			xnu_boot_u64 outer_pa = OUTER_TEXT_VA - HIGH_ALIAS + args.kslide;
+			xnu_boot_u64 kernel_pa = first->vmaddr - HIGH_ALIAS + args.kslide;
+			xnu_boot_u64 fixups_pa = observed_layout.fileset_fixups.linkedit_vmaddr +
+				delta - HIGH_ALIAS + args.kslide;
+
+			if (outer_pa != strtoull(argv[5], NULL, 0) ||
+			    kernel_pa != strtoull(argv[6], NULL, 0) ||
+			    fixups_pa != strtoull(argv[7], NULL, 0))
+				err = -ERANGE;
+		}
+		printf("preflight_result=%d\n", err);
+		if (err)
+			return err == -ERANGE ? 34 : 1;
+		puts("xnu x86 fileset bootstrap placement fixture passed");
+		return 0;
+	}
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == 0);
+	args.KC_hdrs_vaddr = 0;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == -ERANGE);
+	args.KC_hdrs_vaddr = OUTER_PA + PAGE_BYTES;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == -ERANGE);
+	args.KC_hdrs_vaddr = OUTER_PA;
+	args.kslide = OWNED_PA + PAGE_BYTES;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == -ERANGE);
+	args.kslide = OWNED_PA;
+
+	make_kernel_commands(0);
+	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &changed) == 0);
+	assert(changed.kernel_entry_segment_count == observed_layout.kernel_entry_segment_count);
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&changed, OUTER_TEXT_VA) == -EOPNOTSUPP);
+	changed = observed_layout;
+	changed.kernel_entry_vmaddr += PAGE_BYTES;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&changed, OUTER_TEXT_VA) == -ENOEXEC);
+	changed = observed_layout;
+	changed.fileset_fixups.linkedit_filesize = 0x1000;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&changed, OUTER_TEXT_VA) == -ENOEXEC);
+	changed = observed_layout;
+	changed.kernel_entry_fixups.datasize = 0x100;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&changed, OUTER_TEXT_VA) == -EOPNOTSUPP);
+
+	assert(memcmp(collection + FIXUPS_FILEOFF, expected_fixup_bytes,
+		      sizeof(expected_fixup_bytes)) == 0);
+	/* Byte corruption fails the separate byte identity check, while PTE
+	 * permission evidence correctly remains unchanged and reports no PTE error.
+	 */
+	collection[FIXUPS_FILEOFF] ^= 0xff;
+	assert(memcmp(collection + FIXUPS_FILEOFF, expected_fixup_bytes,
+		      sizeof(expected_fixup_bytes)) != 0);
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == 0);
+	collection[FIXUPS_FILEOFF] ^= 0xff;
+
+	leaf = ptd[OUTER_PA / LARGE_BYTES];
+	ptd[OUTER_PA / LARGE_BYTES] &= ~2ULL;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == -EPERM);
+
+	/* Use 4 KiB leaves to make only the second kernel-header page read-only. */
+	for (i = 0; i < PAGE_ENTRIES; i++)
+		pt[i] = (OUTER_PA + i * PAGE_BYTES) | 3;
+	ptd[OUTER_PA / LARGE_BYTES] = (TABLE_PA + 6 * PAGE_BYTES) | 3;
+	assert(xnu_x86_page_table_audit(&snapshot, OWNED_PA, OWNED_BYTES) == 0);
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == 0);
+	pt[kernel_page + 1] &= ~2ULL;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == -EPERM);
+	ptd[OUTER_PA / LARGE_BYTES] = leaf;
+
+	/* The flat-copy guess resolves independently but the real alias is absent. */
+	assert(FIXUPS_PA / LARGE_BYTES != FLAT_COPY_PA / LARGE_BYTES);
+	assert(ptd[FLAT_COPY_PA / LARGE_BYTES] & 1ULL);
+	ptd[FIXUPS_PA / LARGE_BYTES] = 0;
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == -ENOENT);
+	puts("xnu x86 fileset bootstrap placement fixture passed");
+	return 0;
+}

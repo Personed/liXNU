@@ -16,6 +16,8 @@ python3 scripts/xnulinux-doctor.py --json > doctor.json
 Inspect the JSON even if the command exits with status 1 because QEMU is absent. Its readiness checks
 describe the complementary TCG route. Fill in any missing fields in the record below. A CPU vendor or
 model string alone cannot establish that Linux is running directly on the physical system.
+The doctor reads CPU identity and the hypervisor flag from the first Linux `/proc/cpuinfo` entry.
+Use the flag as a virtualization hint. `false` records an absent flag and `null` means unavailable.
 
 | Field | Recorded value |
 | --- | --- |
@@ -31,6 +33,10 @@ matching `/boot/config-<release>` as a file associated with the release, since t
 release string. Use `unavailable` for an unreadable or missing config. Retain reviewed logs, test output,
 and hashes. Keep system images, firmware, credentials, serial numbers, and private disk contents out of
 the repository and shared evidence.
+
+For a prepared Tahoe System volume, retain the read-only BootKC audit report
+with the run record. It includes the collection hash and its match status
+against the pinned Intel OTA reference. [System volume audit](x86_64-native-code-path-audit.md#next-step)
 
 ## Record the furthest verified stage
 

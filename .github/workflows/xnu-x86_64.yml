@@ -32,11 +32,44 @@ jobs:
       - name: Run synthetic x86_64 Mach-O parser fixtures
         run: tests/x86_64/test-macho-parser.sh
       - name: Run x86_64 bootstrap page directory fixtures
-        run: bash tests/x86_64/test-x86-boot-ptd.sh
+        run: |
+          bash tests/x86_64/test-x86-boot-ptd.sh
+          bash tests/x86_64/test-x86-page-table-audit.sh
+          bash tests/x86_64/test-x86-pte-placement.sh
+          bash tests/x86_64/test-x86-boot-preflight.sh
+          bash tests/x86_64/test-x86-boot-kc.sh
       - name: Run source-pinned x86 CPU eligibility fixtures
         run: tests/x86_64/test-x86-cpu-compat.sh
       - name: Run read-only Mach-O artifact inspector fixtures
         run: tests/x86_64/test-macho-inspect.sh
+      - name: Check Intel BootKC physical staging plan
+        run: python3 tests/x86_64/test-plan-bootkc-stage.py
+      - name: Check BootKC planner/preflight consistency
+        run: python3 tests/x86_64/test-bootkc-planner-preflight.py
+      - name: Check synthetic BootKC copy staging
+        run: python3 tests/x86_64/test-bootkc-synthetic-copy.py
+      - name: Check BootKC firmware manifest generation
+        run: python3 tests/x86_64/test-build-bootkc-manifest.py
+      - name: Check Linux-owned BootKC staging contract
+        run: python3 tests/x86_64/test-linux-owned-bootkc-staging-contract.py
+      - name: Check synthetic x86 page-table contract
+        run: python3 tests/x86_64/test-synthetic-pte-contract.py
+      - name: Check boot-table transition contract
+        run: python3 tests/x86_64/test-boot-table-transition-contract.py
+      - name: Check entry-strategy control-memory contract
+        run: python3 tests/x86_64/test-entry-strategy-control-contract.py
+      - name: Check L4H entry-control reconciliation
+        run: python3 tests/x86_64/test-l4h-entry-control-reconciliation.py
+      - name: Check L4H VSpace/ASID lease contract
+        run: python3 tests/x86_64/test-l4h-vspace-asid-lease-contract.py
+      - name: Check L4H VSpace/ASID interface proposal
+        run: python3 tests/x86_64/test-l4h-vspace-asid-interface-proposal.py
+      - name: Check L4H execution ownership contract
+        run: python3 tests/x86_64/test-l4h-execution-ownership-contract.py
+      - name: Check L4H upstream design-review package
+        run: python3 tests/x86_64/test-l4h-upstream-design-review-package.py
+      - name: Check L4H execution design-review package
+        run: python3 tests/x86_64/test-l4h-upstream-execution-design-review-package.py
       - name: Run source-pinned x86 EFI map ownership fixtures
         run: bash tests/x86_64/test-x86-efi-map.sh
       - name: Verify module license

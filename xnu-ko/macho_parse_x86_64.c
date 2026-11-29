@@ -29,6 +29,10 @@
 #define CPU_SUBTYPE_X86_64_H 8U
 #define LC_SEGMENT_64 0x19U
 #define LC_SYMTAB 0x2U
+#define LC_DYSYMTAB 0xbU
+#define LC_UUID 0x1bU
+#define LC_SOURCE_VERSION 0x2aU
+#define LC_BUILD_VERSION 0x32U
 #define LC_DYLD_INFO 0x22U
 #define LC_CODE_SIGNATURE 0x1dU
 #define LC_SEGMENT_SPLIT_INFO 0x1eU
@@ -49,6 +53,11 @@
 #define LINKEDIT_DATA_COMMAND_SIZE 16U
 #define DYLD_INFO_COMMAND_SIZE 48U
 #define SYMTAB_COMMAND_SIZE 24U
+#define DYSYMTAB_COMMAND_SIZE 80U
+#define UUID_COMMAND_SIZE 24U
+#define SOURCE_VERSION_COMMAND_SIZE 16U
+#define BUILD_VERSION_COMMAND_SIZE 24U
+#define BUILD_TOOL_VERSION_SIZE 8U
 #define NLIST_64_SIZE 16U
 
 #define DYLD_CHAINED_PTR_START_NONE 0xffffU
@@ -332,6 +341,8 @@ static int parse_fileset(const unsigned char *file, unsigned long file_size,
 	out->kernel_entry_fileoff = (xnu_macho_u64)kernel_fileoff;
 	out->inspection_flags |= XNU_MACHO_X86_64_IS_FILESET |
 				 XNU_MACHO_X86_64_HAS_KERNEL_ENTRY;
+	if (read_u32le(file + kernel.command_off) == LC_SEGMENT_64)
+		out->inspection_flags |= XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT;
 	return 0;
 }
 
@@ -714,6 +725,37 @@ static int parse_symtab(const unsigned char *file, unsigned long file_size,
 	return 0;
 }
 
+static int parse_dysymtab(const unsigned char *command, unsigned long file_size,
+			  xnu_macho_u32 symbol_count)
+{
+	/* Element sizes from loader.h and reloc.h, in command field order. */
+	static const unsigned char entry_sizes[] = {
+		8,  /* dylib_table_of_contents */
+		56, /* dylib_module_64 */
+		4,  /* dylib_reference */
+		4,  /* indirect symbol index */
+		8,  /* external relocation_info */
+		8,  /* local relocation_info */
+	};
+	unsigned int i;
+
+	for (i = 0; i < 3; i++) {
+		xnu_macho_u32 index = read_u32le(command + 8U + i * 8U);
+		xnu_macho_u32 count = read_u32le(command + 12U + i * 8U);
+
+		if (index > symbol_count || count > symbol_count - index)
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	}
+	for (i = 0; i < sizeof(entry_sizes); i++) {
+		xnu_macho_u32 offset = read_u32le(command + 32U + i * 8U);
+		xnu_macho_u32 count = read_u32le(command + 36U + i * 8U);
+
+		if (offset > file_size || count > (file_size - offset) / entry_sizes[i])
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	}
+	return 0;
+}
+
 static int read_segment_bounds(const unsigned char *file, unsigned long file_size,
 			       unsigned long command_off, xnu_macho_u32 command_size,
 			       struct segment_info *segment)
@@ -953,7 +995,8 @@ static int parse_image(const void *input, unsigned long file_size,
 	xnu_macho_u32 chained_fixups_count = 0;
 	xnu_macho_u32 chained_fixups_data_offset = 0;
 	xnu_macho_u32 chained_fixups_data_size = 0;
-	xnu_macho_u32 symtab_count = 0;
+	unsigned long symtab_off = 0;
+	unsigned long dysymtab_off = 0;
 	xnu_macho_u32 entry_matches = 0;
 	xnu_macho_u32 hib_matches = 0;
 	xnu_macho_u32 vm_matches = 0;
@@ -1067,11 +1110,27 @@ static int parse_image(const void *input, unsigned long file_size,
 				return reject(out, -XNU_MACHO_X86_64_PARSE_ENOEXEC);
 			out->inspection_flags |= XNU_MACHO_X86_64_HAS_DYLD_INFO;
 		} else if (command == LC_SYMTAB) {
-			if (++symtab_count != 1)
+			if (symtab_off || parse_symtab(file, file_size, command_off,
+						      command_size))
 				return reject(out, -XNU_MACHO_X86_64_PARSE_ENOEXEC);
-			if (parse_symtab(file, file_size, command_off, command_size))
-				return reject(out, -XNU_MACHO_X86_64_PARSE_ENOEXEC);
+			symtab_off = command_off;
 			out->inspection_flags |= XNU_MACHO_X86_64_HAS_SYMTAB;
+		} else if (command == LC_DYSYMTAB) {
+			if (dysymtab_off || command_size != DYSYMTAB_COMMAND_SIZE)
+				return reject(out, -XNU_MACHO_X86_64_PARSE_ENOEXEC);
+			dysymtab_off = command_off;
+			out->inspection_flags |= XNU_MACHO_X86_64_HAS_UNINTERPRETED_LINKEDIT;
+		} else if (command == LC_UUID || command == LC_SOURCE_VERSION) {
+			xnu_macho_u32 expected_size = command == LC_UUID ?
+				UUID_COMMAND_SIZE : SOURCE_VERSION_COMMAND_SIZE;
+
+			if (command_size != expected_size)
+				return reject(out, -XNU_MACHO_X86_64_PARSE_ENOEXEC);
+		} else if (command == LC_BUILD_VERSION) {
+			if (command_size < BUILD_VERSION_COMMAND_SIZE ||
+			    read_u32le(file + command_off + 20U) !=
+			    (command_size - BUILD_VERSION_COMMAND_SIZE) / BUILD_TOOL_VERSION_SIZE)
+				return reject(out, -XNU_MACHO_X86_64_PARSE_ENOEXEC);
 		} else if (is_linkedit_data_command(command)) {
 			if (parse_linkedit_data(file, file_size, command_off,
 						command_size))
@@ -1089,6 +1148,11 @@ static int parse_image(const void *input, unsigned long file_size,
 
 	if (command_off != command_end || thread_count != 1 ||
 	    !have_loaded_segment || out->vm_high <= out->vm_low)
+		return reject(out, -XNU_MACHO_X86_64_PARSE_ENOEXEC);
+	/* The symbol table command may appear on either side of LC_DYSYMTAB. */
+	if (dysymtab_off &&
+	    (!symtab_off || parse_dysymtab(file + dysymtab_off, file_size,
+					  read_u32le(file + symtab_off + 12U))))
 		return reject(out, -XNU_MACHO_X86_64_PARSE_ENOEXEC);
 	if (chained_fixups_count) {
 		int err;
@@ -1150,6 +1214,50 @@ static int parse_image(const void *input, unsigned long file_size,
 }
 
 #ifndef __KERNEL__
+int xnu_macho_x86_64_inspect_outer_segments(const void *input,
+					    unsigned long file_size,
+					    struct xnu_macho_x86_64_segment *segments,
+					    unsigned int capacity, unsigned int *count)
+{
+	const unsigned char *file = input;
+	struct header_region header;
+	unsigned long offset;
+	unsigned int i, used = 0;
+	int err;
+
+	if (!count)
+		return -XNU_MACHO_X86_64_PARSE_EINVAL;
+	*count = 0;
+	if (!file || !segments || !capacity)
+		return -XNU_MACHO_X86_64_PARSE_EINVAL;
+	err = parse_header_region(file, file_size, 0, &header);
+	if (err)
+		return err;
+	if (header.file_type != MH_FILESET)
+		return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
+
+	offset = header.command_off;
+	for (i = 0; i < header.ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4);
+
+		if (command == LC_SEGMENT_64) {
+			struct segment_info segment;
+
+			if (used == capacity)
+				return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
+			err = read_segment_bounds(file, file_size, offset, size, &segment);
+			if (err)
+				return err;
+			segments[used] = (struct xnu_macho_x86_64_segment){ 0 };
+			export_segment(&segments[used++], &segment);
+		}
+		offset += size;
+	}
+	*count = used;
+	return 0;
+}
+
 int xnu_macho_x86_64_inspect_hib_entry(const void *input, unsigned long file_size,
 				     struct xnu_macho_x86_64_info *out,
 				     xnu_macho_u64 *entry_fileoff)

@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+
+import hashlib
+from pathlib import Path
+import plistlib
+import runpy
+import stat
+import struct
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+AUDIT = runpy.run_path(str(ROOT / "scripts/x86_64/audit-tahoe-ota.py"))
+KERNEL_BANNER = (
+    b"Darwin Kernel Version 25.6.0: Fri Nov  6 22:08:05 PST 2026; "
+    b"root:xnu-12377.161.15.701.48~2/RELEASE_X86_64\0"
+)
+
+
+class OtaInventoryTests(unittest.TestCase):
+    def test_installed_delta_requires_the_matching_base_digest(self):
+        base = b"prerequisite boot collection"
+        one = b"\x01\x00\x00\x00\x00\x00\x00\x00"
+        length = b"\x80\x00\x00\x00\x00\x00\x00\x00"
+        header = b"BXDIFF50" + one + length + one + one + b"r" * 20 + one + hashlib.sha1(base).digest()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            plist = root / "System/Library/CoreServices/SystemVersion.plist"
+            collection = root / AUDIT["SYSTEM_BOOTKC"]
+            plist.parent.mkdir(parents=True)
+            collection.parent.mkdir(parents=True)
+            path = root / "fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["SYSTEM_BOOTKC_DELTA"], header + b"abc")
+            plist.write_bytes(plistlib.dumps({"ProductBuildVersion": "25G83"}))
+            with zipfile.ZipFile(path) as archive:
+                result = AUDIT["probe_delta_base"](archive, root)
+                self.assertEqual(result["base_status"], "build_mismatch")
+                for malformed in (
+                    b"<plist><key>ProductBuildVersion</key></plist>",
+                    b"<plist><dict><key>date</key><date>invalid</date></dict></plist>",
+                    plistlib.dumps({}),
+                ):
+                    plist.write_bytes(malformed)
+                    self.assertEqual(AUDIT["probe_delta_base"](archive, root)["base_status"], "build_unavailable")
+                plist.write_bytes(plistlib.dumps({"ProductBuildVersion": "25G76"}))
+                self.assertEqual(AUDIT["probe_delta_base"](archive, root)["base_status"], "collection_unavailable")
+                collection.write_bytes(base + b"x")
+                self.assertEqual(AUDIT["probe_delta_base"](archive, root)["base_status"], "hash_mismatch")
+                collection.write_bytes(base)
+                result = AUDIT["probe_delta_base"](archive, root)
+                self.assertEqual(result["base_status"], "hash_match")
+                self.assertEqual(result["declared_result_sha1"], (b"r" * 20).hex())
+                self.assertEqual(result["declared_result_bytes"], 128)
+                self.assertEqual(collection.read_bytes(), base)
+            compare = AUDIT["compare_declared_delta_result"]
+            direct = {"sha1": (b"r" * 20).hex(), "bytes": 128}
+            self.assertEqual(compare(direct, result), "hash_and_size_match")
+            self.assertEqual(compare({**direct, "bytes": 127}, result), "mismatch")
+            self.assertEqual(compare({**direct, "sha1": "0" * 40}, result), "mismatch")
+            self.assertEqual(compare({}, result), "unavailable")
+
+    def test_inspect_only_the_direct_boot_collection(self):
+        fixtures = runpy.run_path(str(ROOT / "tests/x86_64/test-fileset-metadata.py"))
+        image = bytes(fixtures["make_segmented_fileset"]()) + b"xnu-12377.161.15.701.48~2/RELEASE_X86_64\0"
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            helper = directory / "xnu-fileset-metadata"
+            subprocess.run([
+                "cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                str(ROOT / "tools/dev/x86_64/xnu-fileset-metadata.c"),
+                str(ROOT / "xnu-ko/macho_parse_x86_64.c"), "-o", str(helper),
+            ], check=True)
+            path = directory / "fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(
+                    "AssetData/payloadv2/patches/System/Library/KernelCollections/BootKernelExtensions.kc", image,
+                )
+            with zipfile.ZipFile(path) as archive:
+                with self.assertRaisesRegex(AUDIT["AuditError"], "exactly one"):
+                    AUDIT["inspect_boot_collection"](archive, helper, {}, len(image))
+            with zipfile.ZipFile(path, "a") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], image)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](archive, helper, report, len(image))
+            self.assertEqual(report["path"], AUDIT["BOOT_MEMBER"])
+            self.assertEqual(report["fileset"]["status"], "accepted")
+            self.assertEqual(report["sha256"], hashlib.sha256(image).hexdigest())
+            self.assertEqual(report["sha1"], hashlib.sha1(image).hexdigest())
+            self.assertEqual(report["xnu_release_candidates"], ["12377.161.15.701.48~2"])
+            self.assertNotIn("embedded_kernel_identity", report)
+
+            # Exercise the optional path with ranges from the real C inspector.
+            identified = fixtures["make_segmented_fileset"]()[:0x100] + KERNEL_BANNER
+            struct.pack_into("<Q", identified, 128 + 32 + 48, len(KERNEL_BANNER))
+            identified += KERNEL_BANNER.replace(b"12377.161.15.701.48~2", b"1.2.3")
+            path = directory / "identified-fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], identified)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](archive, helper, report, len(identified),
+                                                audit_kernel_identity=True)
+            self.assertEqual(report["xnu_release_candidates"], ["1.2.3", "12377.161.15.701.48~2"])
+            self.assertEqual(report["embedded_kernel_identity"], {
+                "darwin_release": "25.6.0", "xnu_release": "12377.161.15.701.48~2",
+                "banner_counts_by_segment": {"__TEXT": 1},
+            })
+
+            # Extend the fixture with the outer layout used by the staging audit.
+            staged = bytearray(0x4000)
+            staged[:88] = image[:88]
+            staged[0x800:0x800 + len(image) - 128] = image[128:]
+            alias = 0xFFFFFF8000000000
+            struct.pack_into("<II", staged, 16, 5, 56 + 3 * 72 + 16)
+            struct.pack_into("<QQ", staged, 40, alias + 0x200800, 0x800)
+            struct.pack_into("<QQQQ", staged, 0x800 + 32 + 24, alias + 0x200800, 0x800, 0x800, 0x800)
+            for i, (name, vm, fileoff) in enumerate((
+                (b"__TEXT", 0x200000, 0), (b"__HIB", 0x100000, 0x1000),
+                (b"__LINKEDIT", 0x300000, 0x2000),
+            )):
+                struct.pack_into("<II16sQQQQIIII", staged, 88 + i * 72,
+                                 0x19, 72, name, alias + vm, 0x1000, fileoff, 0x1000, 7, 1, 0, 0)
+            struct.pack_into("<IIII", staged, 88 + 3 * 72, 0x80000034, 16, 0x2100, 0x80)
+            staged[0x2100:0x2180] = b"F" * 0x80
+            path = directory / "staged-fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], staged)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](archive, helper, report, len(staged), stage_copy=True)
+            rehearsal = report["staging_rehearsal"]
+            self.assertEqual(rehearsal["placement_count"], 3)
+            self.assertEqual(rehearsal["copy_rehearsal"]["source_sha256"], report["sha256"])
+            self.assertEqual(rehearsal["copy_rehearsal"]["verified_positions"], {
+                "outer_header": 0x2200000, "kernel_header": 0x2200800, "outer_fixups": 0x2300100,
+            })
+
+    def test_embedded_kernel_identity_rejects_unattributed_or_invalid_banners(self):
+        image = b"\0" * 16 + KERNEL_BANNER
+        segment = {"name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),
+                   "fileoff": "0x10", "filesize": hex(len(KERNEL_BANNER)), "vmsize": "0x1000"}
+        cases = (
+            (image, {**segment, "fileoff": "0", "filesize": "0x10"}, "no Darwin release banner"),
+            (image, {**segment, "filesize": hex(len(KERNEL_BANNER) - 1)}, "no Darwin release banner"),
+            (image, {**segment, "filesize": hex(len(KERNEL_BANNER) + 1)}, "exceeds bounds"),
+            (image, {**segment, "vmsize": "0x10"}, "exceeds bounds"),
+            (image, {**segment, "fileoff": "-0x1"}, "exceeds bounds"),
+        )
+        for data, metadata, message in cases:
+            with self.subTest(metadata=metadata):
+                with self.assertRaisesRegex(AUDIT["AuditError"], message):
+                    AUDIT["inspect_kernel_identity"](data, {"segments": [metadata]})
+
+        other = KERNEL_BANNER.replace(b"701.48~2", b"701.48~3")
+        with self.assertRaisesRegex(AUDIT["AuditError"], "does not match the 25G342 pin"):
+            AUDIT["inspect_kernel_identity"](b"\0" * 16 + other, {"segments": [segment]})
+        with self.assertRaisesRegex(AUDIT["AuditError"], "conflicting Darwin release banners"):
+            AUDIT["inspect_kernel_identity"](image + other, {
+                "segments": [{**segment, "filesize": hex(len(KERNEL_BANNER) + len(other))}],
+            })
+
+    def test_verified_directory_distinguishes_collection_from_delta(self):
+        payload_count = AUDIT["MAX_REPORT_ENTRIES"] + 3
+        paths = {
+            "AssetData/boot/BootKernelExtensions.kc": b"collection stand-in",
+            "AssetData/delta/SystemKernelExtensions.kc.bxdiff": b"delta stand-in",
+            "AssetData/payloadv2/patches/System/Library/KernelCollections/BootKernelExtensions.kc": b"BXDIFF50",
+            "AssetData/payloadv2/ecc_data/System/Library/KernelCollections/BootKernelExtensions.kc": b"BXECC010",
+            "AssetData/payloadv2/data_payload": b"opaque",
+            "AssetData/payloadv2/firmlinks_payload": b"YAA1",
+            "AssetData/post.bom": b"BootKernelExtensions.kc",
+            "AssetData/payloadv2/patches/Library/Receipts/example.bom": b"BXDIFF50",
+            "AssetData/payloadv2/ecc_data/Library/Receipts/example.bom": b"BXECC010",
+            "AssetData/SystemKernelExtensions.kc.bak": b"unrelated",
+            "AssetData/unrelated/BootKernelExtensions.kc/": b"",
+            **{f"AssetData/payloadv2/payload.{i:03}": b"opaque" for i in range(payload_count)},
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                for name, data in paths.items():
+                    archive.writestr(name, data)
+                symlink = zipfile.ZipInfo("AssetData/link/BootKernelExtensions.kc")
+                symlink.create_system = 3
+                symlink.external_attr = (stat.S_IFLNK | 0o777) << 16
+                archive.writestr(symlink, "target")
+            data = path.read_bytes()
+            report = {}
+            AUDIT["inspect"](path, report, len(data), hashlib.sha256(data).hexdigest())
+
+        self.assertTrue(report["source_digest_verified"])
+        self.assertEqual(report["zip_entries"], len(paths) + 1)
+        self.assertEqual(report["matches"]["collection_file"], {
+            "count": 1,
+            "entries": [{"path": "AssetData/boot/BootKernelExtensions.kc", "bytes": 19}],
+        })
+        self.assertEqual(report["matches"]["collection_delta"]["count"], 2)
+        self.assertEqual(report["matches"]["collection_ecc"]["count"], 1)
+        self.assertEqual(report["matches"]["bom"]["count"], 1)
+        payload = report["matches"]["payload_archive"]
+        self.assertEqual(payload["count"], payload_count + 2)
+        self.assertEqual(len(payload["entries"]), AUDIT["MAX_REPORT_ENTRIES"])
+        payload_paths = {entry["path"] for entry in payload["entries"]}
+        self.assertIn("AssetData/payloadv2/data_payload", payload_paths)
+        self.assertIn("AssetData/payloadv2/firmlinks_payload", payload_paths)
+
+    def test_identity_must_match_before_reading_zip_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fixture.zip"
+            path.write_bytes(b"invalid ZIP")
+            for size, expected_message in ((12, "byte count"), (11, "SHA-256")):
+                with self.subTest(expected_message=expected_message):
+                    report = {}
+                    with self.assertRaisesRegex(AUDIT["AuditError"], expected_message):
+                        AUDIT["inspect"](path, report, size, "0" * 64)
+                    self.assertNotIn("matches", report)
+                    self.assertNotIn("source_digest_verified", report)
+
+
+if __name__ == "__main__":
+    unittest.main()

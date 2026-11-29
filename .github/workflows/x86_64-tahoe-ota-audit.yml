@@ -1,0 +1,133 @@
+name: Tahoe Intel OTA inventory
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/x86_64-tahoe-ota-audit.yml"
+      - "scripts/x86_64/audit-tahoe-ota.py"
+      - "scripts/x86_64/audit-tahoe-system-volume.py"
+      - "scripts/x86_64/inspect_bootkc_fixups.py"
+      - "tests/x86_64/test-audit-tahoe-ota.py"
+      - "tests/x86_64/test-inspect-bootkc-fixups.py"
+      - "tests/x86_64/test-fileset-metadata.py"
+      - "tests/x86_64/test-plan-bootkc-stage.py"
+      - "tests/x86_64/test-carveout-vm.sh"
+      - "tests/x86_64/build-bootkc-manifest.py"
+      - "tests/x86_64/test-build-bootkc-manifest.py"
+      - "tests/x86_64/carveout-probe/**"
+      - "tests/x86_64/fki-contig-probe/**"
+      - "fki-ko/**"
+      - "xnu-ko/x86_64_boot_args.*"
+      - "xnu-ko/x86_64_boot_layout.*"
+      - "tools/dev/x86_64/plan-bootkc-stage.py"
+      - "tools/dev/x86_64/xnu-fileset-metadata.c"
+      - "xnu-ko/macho_parse_x86_64.c"
+      - "xnu-ko/macho_parse_x86_64.h"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-zip-inventory:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/x86_64/test-audit-tahoe-ota.py
+      - run: python3 tests/x86_64/test-inspect-bootkc-fixups.py
+      - run: python3 tests/x86_64/test-plan-bootkc-stage.py
+      - run: python3 tests/x86_64/test-build-bootkc-manifest.py
+
+  inventory-pinned-intel-ota:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the read-only fileset inspector
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror \
+            tools/dev/x86_64/xnu-fileset-metadata.c xnu-ko/macho_parse_x86_64.c \
+            -o "$RUNNER_TEMP/xnu-fileset-metadata"
+      - name: Verify pinned bytes and inspect the OTA boot collection
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 scripts/x86_64/audit-tahoe-ota.py --download \
+            --fileset-inspector "$RUNNER_TEMP/xnu-fileset-metadata" \
+            --audit-fixups \
+            --audit-kernel-identity \
+            --rehearse-staging \
+            --base-system-root / \
+            | tee "$RUNNER_TEMP/tahoe-intel-ota.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: tahoe-intel-ota-inventory-${{ github.sha }}
+          path: ${{ runner.temp }}/tahoe-intel-ota.json
+          if-no-files-found: error
+          retention-days: 5
+
+  stage-in-linux-owned-pages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install VM tools and generic kernel headers
+        run: |
+          scripts/ci/disable-microsoft-apt-feed.sh
+          sudo apt-get update -qq
+          pkg=$(apt-cache search --names-only '^linux-headers-[0-9.]+-[0-9]+-generic$' | awk '{print $1}' | sort -V | tail -1)
+          test -n "$pkg"
+          sudo apt-get install -y -qq "$pkg" qemu-system-x86 busybox-static cpio unzip
+          echo "KDIR=/usr/src/$pkg" >> "$GITHUB_ENV"
+      - name: Verify the OTA and stage its BootKC in owned Linux pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/lixnu-bootkc.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror \
+            tools/dev/x86_64/xnu-fileset-metadata.c xnu-ko/macho_parse_x86_64.c \
+            -o "$work/xnu-fileset-metadata"
+          python3 - "$work/intel-ota.zip" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+          audit = runpy.run_path('scripts/x86_64/audit-tahoe-ota.py')
+          audit['download'](Path(sys.argv[1]))
+          PY
+          python3 scripts/x86_64/audit-tahoe-ota.py --archive "$work/intel-ota.zip" \
+            --fileset-inspector "$work/xnu-fileset-metadata" --audit-fixups \
+            > "$work/inventory.json"
+          unzip -p "$work/intel-ota.zip" \
+            AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc \
+            > "$work/BootKernelExtensions.kc"
+          python3 tools/dev/x86_64/plan-bootkc-stage.py "$work/inventory.json" \
+            --bootkc "$work/BootKernelExtensions.kc" --staged-image "$work/staged.bin" \
+            --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000 \
+            > "$work/staging-plan.json"
+          python3 - "$work/inventory.json" "$work/staging-plan.json" "$work/staged.bin" <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+          inventory = json.loads(Path(sys.argv[1]).read_text())
+          plan = json.loads(Path(sys.argv[2]).read_text())
+          image = Path(sys.argv[3])
+          digest = hashlib.file_digest(image.open('rb'), 'sha256').hexdigest()
+          assert inventory['source_digest_verified']
+          assert plan['copy_rehearsal']['source_sha256'] == inventory['ota_boot_collection']['sha256']
+          assert plan['copy_rehearsal']['staged_sha256'] == digest
+          print('BootKC source SHA-256:', inventory['ota_boot_collection']['sha256'])
+          print('Staged image SHA-256:', digest)
+          print('Planned placements:', plan['placement_count'])
+          PY
+          staged_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["copy_rehearsal"]["staged_sha256"])' "$work/staging-plan.json")
+          FKI_CONTIG_PROBE=1 BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \
+            tests/x86_64/test-carveout-vm.sh "$KDIR" full
+          FKI_CONTIG_PROBE=1 BOOTKC_MANIFEST=1 tests/x86_64/test-carveout-vm.sh "$KDIR" full
+          FKI_CONTIG_PROBE=1 BOOTKC_REAL_INVENTORY="$work/inventory.json" \
+            BOOTKC_REAL_COLLECTION="$work/BootKernelExtensions.kc" \
+            BOOTKC_REAL_STAGED_SHA256="$staged_sha" \
+            tests/x86_64/test-carveout-vm.sh "$KDIR" full

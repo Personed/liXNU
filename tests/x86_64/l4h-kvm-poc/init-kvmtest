@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# dom0 init for the pinned L4H KVM-inside-guest validation-only probe.
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+if [ -c /dev/kvm ]; then
+    echo "KVMPOC: /dev/kvm present"
+else
+    echo "KVMPOC: FAIL no /dev/kvm"
+fi
+/bin/kvmtest
+poweroff -f

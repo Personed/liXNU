@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Exercise the Recovery fileset JSON helper without an Apple image."""
 
+import hashlib
 import json
 import pathlib
+import plistlib
+import runpy
 import struct
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 MH_MAGIC_64 = 0xFEEDFACF
 CPU_TYPE_X86_64 = 0x01000007
@@ -54,7 +58,17 @@ def verify(binary, image, expected):
         assert path.read_bytes() == image
 
 
-def verify_segment_bounds(binary):
+def segment_report(name, va, vs, fo, fs, maxprot, initprot, flags):
+    return {
+        "name_bytes_hex": name.ljust(16, b"\0").hex(),
+        "vmaddr": f"0x{va:016x}", "vmsize": f"0x{vs:016x}",
+        "fileoff": f"0x{fo:016x}", "filesize": f"0x{fs:016x}",
+        "section_count": 0,
+        "maxprot": maxprot, "initprot": initprot, "flags": flags,
+    }
+
+
+def make_segmented_fileset():
     image = make_fileset()
     image.extend(bytes(0x120 - len(image)))
     member = 128
@@ -65,6 +79,14 @@ def verify_segment_bounds(binary):
         "<II16sQQQQIIII", image, command, LC_SEGMENT_64, 72, name,
         0xFFFFFF8000200000, 0x1000, 0x100, 0x20, 5, 5, 0, 0,
     )
+    return image
+
+
+def verify_segment_bounds(binary):
+    image = make_segmented_fileset()
+    member = 128
+    command = member + 32
+    name = b"__TEXT"
     expected = {
         "status": "accepted",
         "parser_result": 0,
@@ -74,6 +96,7 @@ def verify_segment_bounds(binary):
         "load_command_bytes": 56,
         "fileset_entry_count": 1,
         "chained_fixups": None,
+        "outer": {"segment_result": 0, "segments": []},
         "kernel": {
             "file_type": 2,
             "cpu_subtype": 3,
@@ -167,6 +190,7 @@ def verify_fixup_extents(binary):
         }
 
     inner_report = fixup_report(nested_va, 704, 736)
+    outer_segment = segment_report(b"__LINKEDIT", outer_va, 64, 512, 64, 1, 1, 0)
     expected = {
         "status": "accepted",
         "parser_result": 0,
@@ -176,6 +200,7 @@ def verify_fixup_extents(binary):
         "load_command_bytes": 144,
         "fileset_entry_count": 1,
         "chained_fixups": fixup_report(outer_va, 512, 544),
+        "outer": {"segment_result": 0, "segments": [outer_segment]},
         "kernel": {
             "file_type": 2, "cpu_subtype": 3,
             "load_command_count": 2, "load_command_bytes": 88,
@@ -193,7 +218,12 @@ def verify_fixup_extents(binary):
     # Match the pinned XNU's name comparison through the first NUL.
     padded_linkedit = bytearray(image)
     struct.pack_into("<16s", padded_linkedit, outer + 8, b"__LINKEDIT\0tail")
-    verify(binary, padded_linkedit, expected)
+    verify(binary, padded_linkedit, {
+        **expected,
+        "outer": {"segment_result": 0, "segments": [
+            {**outer_segment, "name_bytes_hex": b"__LINKEDIT\0tail\0".hex()},
+        ]},
+    })
 
     # An unrelated outer segment is outside this metadata check, even when
     # the collection has a valid fixup command. Its framing still has to fit.
@@ -203,6 +233,7 @@ def verify_fixup_extents(binary):
                      LC_SEGMENT_64, 72, b"__DATA", outer_va, 64, 9999, 64, 1, 1, 0, 0)
     verify(binary, unrelated_outer, {
         **expected, "load_command_count": 4, "load_command_bytes": 216,
+        "outer": {"segment_result": -8, "segments": []},
     })
 
     # With no outer fixups, don't read the outer __LINKEDIT extent.
@@ -212,6 +243,19 @@ def verify_fixup_extents(binary):
     verify(binary, no_outer_fixups, {
         **expected, "load_command_count": 2, "load_command_bytes": 128,
         "chained_fixups": None,
+        "outer": {"segment_result": -8, "segments": []},
+    })
+
+    # Bounded outer metadata keeps command order even when VM order differs.
+    two_segments = bytearray(unrelated_outer)
+    lower_va = outer_va - 0x2000
+    struct.pack_into("<II16sQQQQIIII", two_segments, outer_fixups + 16,
+                     LC_SEGMENT_64, 72, b"__TEXT", lower_va, 256, 0, 248, 7, 5, 0, 4)
+    verify(binary, two_segments, {
+        **expected, "load_command_count": 4, "load_command_bytes": 216,
+        "outer": {"segment_result": 0, "segments": [
+            outer_segment, segment_report(b"__TEXT", lower_va, 256, 0, 248, 7, 5, 4),
+        ]},
     })
 
     rejected = {"status": "parser_rejected", "parser_result": -8}
@@ -245,6 +289,135 @@ def verify_fixup_extents(binary):
     verify(binary, mixed_padding, rejected)
 
 
+def verify_outer_segment_limit(binary):
+    minimal = make_fileset()
+    va = 0xFFFFFF8000200000
+    member = 0x13000
+    template_segment = struct.pack("<II16sQQQQIIII", LC_SEGMENT_64, 72, b"__TEXT",
+                                   va, 4096, 0, 4096, 5, 5, 0, 0)
+    expected = {
+        "status": "accepted",
+        "parser_result": 0,
+        "file_type": 12,
+        "cpu_subtype": 3,
+        "fileset_entry_count": 1,
+        "chained_fixups": None,
+        "kernel": {
+            "file_type": 2,
+            "cpu_subtype": 3,
+            "load_command_count": 1,
+            "load_command_bytes": 24,
+            "fileoff": f"0x{member:016x}",
+            "vmaddr": "0xffffff8000200000",
+            "chained_fixups": None,
+            "segments": [],
+        },
+    }
+    # Accept a userspace fileset beyond the kernel parser's limit of 24.
+    segment = segment_report(b"__TEXT", va, 4096, 0, 4096, 5, 5, 0)
+    for count, result in ((25, 0), (1024, 0), (1025, -95)):
+        image = bytearray(member + len(minimal) - 128)
+        image[:88] = minimal[:88]
+        image[member:] = minimal[128:]
+        image[88 : 88 + len(template_segment) * count] = template_segment * count
+        command_bytes = 56 + len(template_segment) * count
+        struct.pack_into("<II", image, 16, 1 + count, command_bytes)
+        struct.pack_into("<Q", image, 48, member)
+        verify(binary, image, {
+            **expected, "load_command_count": 1 + count, "load_command_bytes": command_bytes,
+            "outer": {"segment_result": result, "segments": [] if result else [segment] * count},
+        })
+
+
+def verify_system_volume_audit():
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    script = repo_root / "scripts/x86_64/audit-tahoe-system-volume.py"
+    audit_module = runpy.run_path(str(script))
+    evidence = json.loads((repo_root / "docs/evidence/tahoe-intel-ota-25g342.json").read_text(encoding="utf-8"))
+    reference = evidence["ota_boot_collection"]
+    assert reference["bytes"] == audit_module["PINNED_INTEL_OTA_BOOTKC_BYTES"], reference
+    assert reference["sha256"] == audit_module["PINNED_INTEL_OTA_BOOTKC_SHA256"], reference
+    with tempfile.TemporaryDirectory() as temporary:
+        root = pathlib.Path(temporary) / "System volume"
+        version = root / "System/Library/CoreServices/SystemVersion.plist"
+        collection = root / "System/Library/KernelCollections/BootKernelExtensions.kc"
+        version.parent.mkdir(parents=True)
+        collection.parent.mkdir(parents=True)
+
+        def run_audit(exit_status):
+            result = subprocess.run([sys.executable, str(script), "--system-root", str(root)],
+                                    capture_output=True, text=True, timeout=20)
+            assert result.returncode == exit_status, result
+            assert result.stderr == "", result.stderr
+            assert temporary not in result.stdout, result.stdout
+            return json.loads(result.stdout)
+
+        version.write_bytes(plistlib.dumps({"ProductVersion": "26.6.2", "ProductBuildVersion": "25G83"}))
+        mismatch = run_audit(1)
+        assert mismatch["ProductBuildVersion"] == "25G83", mismatch
+        assert "boot_kernel_collection" not in mismatch, mismatch
+
+        product = {"ProductVersion": "26.7.3", "ProductBuildVersion": "25G342"}
+        plist = plistlib.dumps(product)
+        for invalid in (
+            b"<?xml version='1.0'?><plist><dict></plist>",
+            b"<?xml version='1.0'?><plist><key>ProductVersion</key></plist>",
+            b"<?xml version='1.0'?><plist><dict><key>date</key><date>invalid</date></dict></plist>",
+            plist.replace(b'<plist version="1.0">', b'<plist version="1.0"><string>extra</string>'),
+            plist.replace(b"</dict>", b"<extra/></dict>"),
+            plist.replace(b"</dict>", b"<key>a</key><array><extra/></array></dict>"),
+            plist.replace(b"</dict>", b"<key>ProductVersion</key><string>26.7.3</string></dict>"),
+        ):
+            version.write_bytes(invalid)
+            rejected = run_audit(1)
+            assert rejected["error"] == "invalid SystemVersion.plist", rejected
+            assert "boot_kernel_collection" not in rejected, rejected
+
+        version.write_bytes(plist)
+        collection.write_bytes(b"not a fileset")
+        assert run_audit(1)["fileset"]["status"] == "not_fileset"
+
+        image = make_fileset()
+        collection.write_bytes(image)
+        assert run_audit(1)["error"] == "the fileset inspector found no nested kernel segments"
+
+        image = make_segmented_fileset()
+        image_sha256 = hashlib.sha256(image).hexdigest()
+        collection.write_bytes(image)
+        report = run_audit(0)
+        assert report["audit_status"] == "accepted", report
+        assert report["system_version_plist"]["sha256"] == hashlib.sha256(plist).hexdigest(), report
+        assert report["boot_kernel_collection"]["sha256"] == image_sha256, report
+        assert report["boot_kernel_collection"]["bytes"] == len(image), report
+        assert report["boot_kernel_collection"]["matches_pinned_intel_ota"] is False, report
+        assert report["fileset"]["parser_result"] == 0, report
+        assert report["fileset"]["kernel"]["segments"], report
+        assert report["apple_provenance_verified"] is False and report["boot_verified"] is False, report
+        assert collection.read_bytes() == image and version.read_bytes() == plist
+
+        audit = audit_module["audit"]
+        for reference_bytes, reference_sha256, matches in (
+            (len(image), image_sha256, True),
+            (len(image), "0" * 64, False),
+            (len(image) + 1, image_sha256, False),
+        ):
+            with patch.dict(audit.__globals__, PINNED_INTEL_OTA_BOOTKC_BYTES=reference_bytes,
+                            PINNED_INTEL_OTA_BOOTKC_SHA256=reference_sha256):
+                comparison = {}
+                audit(root, comparison)
+                assert comparison["boot_kernel_collection"]["matches_pinned_intel_ota"] is matches, comparison
+
+        plist = plistlib.dumps(product, fmt=plistlib.FMT_BINARY)
+        version.write_bytes(plist)
+        report = run_audit(0)
+        assert report["system_version_plist"]["sha256"] == hashlib.sha256(plist).hexdigest(), report
+
+        outside = pathlib.Path(temporary) / "external"
+        collection.parent.rename(outside)
+        collection.parent.symlink_to(outside, target_is_directory=True)
+        assert "outside the System volume" in run_audit(1)["error"]
+
+
 def main():
     binary = sys.argv[1]
     image = make_fileset()
@@ -259,6 +432,7 @@ def main():
             "load_command_bytes": 56,
             "fileset_entry_count": 1,
             "chained_fixups": None,
+            "outer": {"segment_result": 0, "segments": []},
             "kernel": {
                 "file_type": 2,
                 "cpu_subtype": 3,
@@ -281,6 +455,8 @@ def main():
     verify(binary, image, {"status": "not_fileset", "parser_result": None})
     verify_segment_bounds(binary)
     verify_fixup_extents(binary)
+    verify_outer_segment_limit(binary)
+    verify_system_volume_audit()
     print("Recovery fileset metadata fixtures passed")
 
 

@@ -1,8 +1,8 @@
 # Native x86_64 code-path audit
 
-Status on 2026-11-27, based on main `e69f0a0309bc32d61266201eb2420aebeef33b87`.
-This audit covers only the separate native hosted-XNU experiment. It does not
-change the project goal or the ARM64 implementation.
+Status on 2026-11-27, after the Intel source build in #187 and the Recovery
+audit in #217. This audit covers the experimental native x86_64 hosted-XNU
+path for Tahoe 26.7.3.
 
 ## Current path and gates
 
@@ -15,16 +15,86 @@ change the project goal or the ARM64 implementation.
 | ARM64 loader and handoff | `xnu-ko/xnu_main.c`, `world.S`, and `world.h` use `_arm_init`, `linux64_abi.h`, PAC, AArch64 system registers, and ARM page-table setup. | These are not an x86 boot path. `tests/x86_64/build-xnu-main.sh` is only a diagnostic compile attempt and is not in the required x86 workflow; its Kbuild invocation also needs an explicit architecture before it can be treated as x86 evidence. |
 | Host boundary probe | Merged PR #97 strengthens the disposable Linux-to-Linux call/return probe for normal return and software abort. | It does not switch CR3/GS, route XNU syscalls or faults, validate XNU boot arguments, or enter a kernel image. The #87 contract keeps exception-ownership design and real-artifact ABI pinning as separate gates. |
 
-## Artifact blocker
+## Build and collection evidence
 
-PR #56 is pinned to public XNU source `xnu-12377.121.6` (26.5) while the
-runtime target is Tahoe 26.7.3 (25G342). Its current Intel-native run failed closed
-before kernel compilation because the official Xcode SDK scan found no
-`TrustCache/API.h` v4; the Apple Silicon cross-build was skipped without a
-matching KDK. No `kernel.development` artifact exists. The missing official
-TrustCache/KDK input blocks real-image inspection and source-to-artifact ABI
-confirmation. It does not block isolated checks derived from the pinned public
-source, but those checks cannot establish 26.7.3 compatibility.
+The [Intel build in #187](https://github.com/Personed/liXNU/actions/runs/46073430260)
+used the verified KDK `26.5/25F71` to build public XNU `xnu-12377.121.6`.
+Its [artifact](https://github.com/Personed/liXNU/actions/runs/46073430260/artifacts/15235905935)
+contains a 24,730,344 byte `kernel.development` with SHA-256
+`77c60cb9be541ce818fa1ece614667df39423117da0cf86cf5428d525de05b9d`.
+The matching manifest records 404,791 dependency entries across 1,123 files,
+with zero missing. The Apple Silicon job skipped the cross-build without a
+matching KDK. The source artifact is evidence for the 26.5 build.
+
+The [Recovery audit in #217](https://github.com/Personed/liXNU/actions/runs/46077603347)
+verified the Apple chunklist and inspected the downloaded volume's Intel
+`BootKernelExtensions.kc`. Its fileset report has 204 entries. The Recovery
+catalog's `latest` selector returned 26.6.2 (`25G83`). The standalone kernel
+audit in #185 identified the 26.7.3 (`25G342`) kernel in the KDK. The installed
+boot collection for `25G342` still needs inspection.
+
+The Recovery audit uses the pinned OpenCore
+[Tahoe recipe](https://github.com/acidanthera/OpenCorePkg/blob/ebea824880706ac9faa8ee45604245de62be658b/Utilities/macrecovery/recovery_urls.txt#L50-L51).
+`macrecovery.py` accepts `default` and `latest` as catalog selectors. Neither
+pins a build. The separate Intel OTA inventory checks the size and SHA-256
+of the Apple CDN ZIP indexed for `25G76 → 25G342` by
+[AppleDB](https://github.com/littlebyteorg/appledb/blob/2d59226769714041389efda35daf4b9a938ba8a9/osFiles/macOS/25x%20-%2026.x/25G342.json).
+The JSON lists collection files, binary deltas, error correction data, BOMs,
+and payload containers visible in the ZIP directory. A delta requires the
+matching base. Files inside payload containers and the collection selected by
+an installed System volume require separate inspection.
+
+The Intel CI job accepted the BootKC in the OTA's `AssetData/boot` area and
+reported 204 fileset entries, 14 kernel segments, and the release string for XNU
+`12377.161.15.701.48~2`. The member is 67,600,384 bytes and has SHA-256
+`9bb053cf695957c13ce4b5497490b1f24ab69fea1cdeed57138580a8235ba840`.
+Its size and SHA-1 `b3b5cf1e743efb443a1c6f8205414b633c8f8d53` match the installed
+System delta's declared result. The runner's `25G76` collection matched the
+declared delta base. The complete JSON report is preserved from the
+2026-11-28 Intel job on PR head `9431670` and synthetic merge `36e13d0`.
+[Archived JSON](evidence/tahoe-intel-ota-25g342.json) · [Intel OTA run](https://github.com/Personed/liXNU/actions/runs/46095414995/job/140825507983)
+
+Reproduce both steps from the checkout with a local copy of the OTA:
+
+```sh
+(
+  set -eu
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' EXIT
+  cc -std=c11 -Wall -Wextra -Werror \
+    tools/dev/x86_64/xnu-fileset-metadata.c xnu-ko/macho_parse_x86_64.c \
+    -o "$scratch/xnu-fileset-metadata"
+  python3 scripts/x86_64/audit-tahoe-ota.py --archive /path/to/intel-ota.zip \
+    --fileset-inspector "$scratch/xnu-fileset-metadata"
+)
+```
+
+Add `--audit-fixups` to inspect the version-zero outer chained-fixup payload.
+The audit checks the starts table against the outer segment command order and
+validates each format-11 chain's starting page and file-backed segment. A
+terminal eight-byte word can straddle a page boundary while staying in that
+segment. The one-byte stride and unsigned segment offsets follow the public
+XNU x86_64 kernel-cache walker. The summary counts words by cache level and
+authentication. For each unauthenticated level-zero word it adds the 30-bit
+target to the primary collection's unslid base. The pinned `PE_set_kc_header()`
+selects the lowest outer segment VM address. The starts table still uses
+`__TEXT` as its reference. `target_words` distinguishes file-backed bytes,
+zero-fill, segment endpoints, gaps, overlapping segments, and arithmetic
+overflow. Authenticated words and other cache levels have separate counts.
+These are observations about the unslid collection bytes. Runtime mapping,
+slide, and fixup application have separate validation requirements.
+[Pinned fixup structures](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/EXTERNAL_HEADERS/mach-o/fixup-chains.h) · [Pinned kernel fixup walker](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h) · [Pinned primary base selection](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/pexpert/gen/kcformat.c#L78-L104)
+
+With a local System volume from `25G76`, add `--base-system-root /path/to/volume`
+to compare its BootKC with the exact base digest declared by the installed
+System delta. CI tries this read-only comparison against its System volume.
+The report records eligibility as a delta base. Reconstruction is a later step.
+
+The [full installer catalog recorded by #187](https://github.com/Personed/liXNU/actions/runs/46073430260/job/140755502992)
+lists `25G342` at 17,957,880 KiB (about 17.1 GiB). That exceeds the 14 GB of
+SSD documented for the [standard Intel runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+Use a compatible Intel Mac with enough free storage and an installation made
+from the [Apple full installer](https://support.apple.com/en-us/102662).
 
 ## Safe slice in this change
 
@@ -61,10 +131,26 @@ handoff ABI.
 
 ## Next step
 
-After #56 produces an official Intel-native kernel artifact, run the existing
-read-only inspector against that exact file and compare its source/configuration
-manifest with the boot-argument version and entry protocol. If the artifact
-confirms this layout, extend the isolated fixture to the artifact-required
-fields and memory-map rules. Keep `fki_caps()==0` and the normal x86 refusal
-stub until the loader, context transaction, exception/syscall ownership, and
-return paths have their own reviewed evidence.
+For a prepared Intel Tahoe installation, mount its System volume read-only.
+Record the installer source and snapshot or volume identity locally. From the
+liXNU checkout with Python 3.9 or later and a C compiler, pass the mounted
+path to the audit. It reads the version plist and the collection from the same
+System volume, requires `26.7.3/25G342`, and inspects a private snapshot of the
+collection. The temporary directory needs space for that snapshot.
+
+```sh
+python3 scripts/x86_64/audit-tahoe-system-volume.py \
+  --system-root '/Volumes/Tahoe System' > /tmp/lixnu-tahoe-collection.json
+```
+
+Record the liXNU commit and the JSON report with both hashes. The audit exits
+zero only if the inspector reports `status=accepted`, `parser_result=0`, and a
+nonempty nested kernel segment list. `matches_pinned_intel_ota` reports whether
+the collection snapshot matches the OTA reference by size and SHA-256. For a
+different digest, retain the observed hash and investigate the collection's
+origin before using it as a reference. Record Apple installer or sealed volume
+provenance in the acceptance record. Keep the paired files on the operator's
+machine and share the reviewed metadata and hashes. Use this evidence to compare
+the 25G342 layout against the loader and handoff contract. The normal x86 module
+retains its refusal until the loader, context transaction, exception and syscall
+ownership, and return paths have their own reviewed evidence.

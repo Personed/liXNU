@@ -1,6 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Run the x86_64 register/host-state probe only in a disposable Linux VM.
+# Set X86_BOUNDARY_FKI_ARTIFACT_DIR to test a same-release fki.ko and its
+# matching fki.Module.symvers instead of building FKI from this checkout.
 set -euo pipefail
 
 if { [ "$#" -ne 1 ] && [ "$#" -ne 3 ]; } || [ ! -f "$1/Makefile" ]; then
@@ -10,6 +12,16 @@ fi
 
 KDIR=$(cd -- "$1" && pwd)
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
+FKI_ARTIFACT_DIR=${X86_BOUNDARY_FKI_ARTIFACT_DIR:-}
+if [ -n "$FKI_ARTIFACT_DIR" ]; then
+  for file in fki.ko fki.Module.symvers; do
+    path="$FKI_ARTIFACT_DIR/$file"
+    if [ ! -f "$path" ] || [ ! -r "$path" ] || [ ! -s "$path" ]; then
+      echo "prebuilt FKI input must be a readable, nonempty file: $path" >&2
+      exit 2
+    fi
+  done
+fi
 tools=(cat chmod cp cpio find gcc grep gzip id install make mkdir mktemp mknod qemu-system-x86_64 rm sort timeout)
 if [ "$#" -eq 1 ]; then
   tools+=(apt-cache apt-get dpkg-deb)
@@ -102,7 +114,13 @@ fi
 mkdir -p "$STAGE/build/fki-ko" "$STAGE/build/tests/x86_64/boundary-probe"
 cp -a "$REPO/fki-ko/." "$STAGE/build/fki-ko/"
 cp -a "$REPO/tests/x86_64/boundary-probe/." "$STAGE/build/tests/x86_64/boundary-probe/"
-make -C "$KDIR" ARCH=x86_64 M="$STAGE/build/fki-ko" CONFIG_DEBUG_INFO_BTF_MODULES= modules
+if [ -n "$FKI_ARTIFACT_DIR" ]; then
+  echo "Using prebuilt FKI and matching export table from $FKI_ARTIFACT_DIR"
+  install -m 0644 -- "$FKI_ARTIFACT_DIR/fki.ko" "$STAGE/build/fki-ko/fki.ko"
+  install -m 0644 -- "$FKI_ARTIFACT_DIR/fki.Module.symvers" "$STAGE/build/fki-ko/Module.symvers"
+else
+  make -C "$KDIR" ARCH=x86_64 M="$STAGE/build/fki-ko" CONFIG_DEBUG_INFO_BTF_MODULES= modules
+fi
 make -C "$KDIR" ARCH=x86_64 M="$STAGE/build/tests/x86_64/boundary-probe" \
 	KBUILD_EXTRA_SYMBOLS="$STAGE/build/fki-ko/Module.symvers" \
 	CONFIG_DEBUG_INFO_BTF_MODULES= modules
@@ -189,7 +207,7 @@ run_probe_vm() {
   set +e
   timeout 300 qemu-system-x86_64 -machine q35 -accel "$accel" -cpu "$cpu" -smp 2 -m 1024 \
     -kernel "$KERNEL" -initrd "$INITRD" \
-    -append 'console=ttyS0,115200 rdinit=/init panic=1 loglevel=7' \
+    -append 'console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 no5lvl' \
     -display none -serial stdio -monitor none -no-reboot > "$log" 2>&1
   qemu_status=$?
   set -e

@@ -45,8 +45,20 @@ layout with present leaves only within a single caller-owned physical
 reservation. The reservation must be aligned to 2 MiB. The loader must first
 verify the table offset against the selected artifact and place every early
 object and allocation in the reservation. This covers the initial directory.
-`Idle_PTs_init()` later creates new page tables and a physmap that each need
-their own memory-ownership checks before running XNU.
+`Idle_PTs_init()` later creates a new root. In unmodified XNU, its kernel
+alias starts at physical zero and covers the space up to the fixed-table
+allocation. The physmap creates a separate alias from physical zero through
+the advertised memory plus an MMIO allowance. A hosted implementation must
+leave entries outside the reservation absent in both aliases and keep
+physical offsets intact for `PHYSMAP_PTOV()`. ACPI or device addresses
+outside that reservation would need an explicit platform design.
+
+The page table audit checks a stable copy of each proposed four-level
+root. It bounds every reachable table to the supplied snapshot and every
+present 4 KiB or 2 MiB physical span to the owned region. Low and high
+aliases can share table pages. Virtual placement of entry code, stacks,
+return code and boot metadata, page permissions, and mappings created
+after entry require separate validation.
 
 This means the entry is not a normal Linux long-mode kernel call. A host implementation either has to reproduce the expected protected-mode/paging-disabled entry environment, or patch/replace this entry sequence with an explicitly reviewed long-mode handoff. Both choices affect control-register ownership, the GDT/IDT, the kernel image's physical placement, interrupt masking, rollback, and the exact interpretation of `boot_args`. Neither is authorized by this document.
 
@@ -60,6 +72,16 @@ The core placement preflight takes the contiguous physical reservation from the 
 
 Placement requires a nonzero `PhysicalMemorySize` up to the pinned `K64_MAXMEM` of 2 TiB. Development and debug builds check that ceiling before setting up the physmap, and the pinned release build uses it as the default allocator cap. The core argument builder only checks the wire layout and allows a zero placeholder before placement.
 
+### Primary BootKC placement check
+
+The fileset placement fixture uses boot_args v2/rev1 with a low physical address in `KC_hdrs_vaddr`. The pinned `vstart()` uses `ml_static_ptovirt()` to obtain the outer Mach-O header. The helper checks that the high alias maps that header, the embedded kernel header, and the outer `__LINKEDIT` chained-fixup blob to the expected staged physical bytes inside `kaddr` plus `ksize`. The outer and kernel headers need writable supervisor mappings because XNU adjusts load-command addresses there. The fixup blob needs a supervisor mapping. A nonzero `kslide` must agree with the pinned `i386_vm_init()` check against `kaddr`. [Pinned XNU entry](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/i386/i386_init.c#L621-L673) · [Pinned slide check](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/i386/i386_vm_init.c#L276-L296)
+
+The Intel BootKC in the verified 25G342 OTA has an embedded `__TEXT` at VM `0xffffff80002e8000` and file offset `0xe8000`. Its `__HIB` starts at the earlier VM `0xffffff8000100000` and the later file offset `0x126c000`. A flat copy of the collection cannot preserve those relative locations. The outer fixup blob starts at file offset `0x406b928`. XNU looks it up by adding `0xd67928` to the slid outer `__LINKEDIT` VM address, which gives unslid VM `0xffffff800416b928`. The fixture uses these observed member and fixup offsets with synthetic outer `__TEXT`, slides, and page tables. It fails when only the flat-copy location remains mapped. [25G342 OTA inspection](https://github.com/Personed/liXNU/pull/222#issuecomment-7232007136) · [Pinned fixup address calculation](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h#L268-L294)
+
+XNU derives the slide from the embedded kernel's first load command. The parser records whether that command is `LC_SEGMENT_64` even when other commands precede the first reported segment. The placement helper requires this flag and verifies that the first segment starts at the embedded header's file and VM addresses.
+
+An artifact-specific caller still needs to read the outer `__TEXT` placement, verify the staged bytes and complete segment and member layout, and establish the EFI split between kernel pre-rebase and XNU's collection rebase. The helper does not inspect or apply the chains. It is compiled separately from the refusal stub and does not authorize entry.
+
 ## AP entry protocol boundary
 
 `slave_pstart` is the AP protected-mode entry. It explicitly clears `%edi`, uses `mp_slave_stack + PAGE_SIZE`, then joins the same long-mode transition and calls `vstart(0)`. It is reached through XNU's real-mode bootstrap installation path, not through the BSP contract. AP startup, ACPI topology, APIC ownership, IPI delivery, and Linux CPU hotplug interaction are separate design gates and are not pinned here.
@@ -71,6 +93,24 @@ Placement requires a nonzero `PhysicalMemorySize` up to the pinned `K64_MAXMEM` 
 - The FKI x86_64 context ABI must represent more than user-thread GPRs if it ever describes this transition: at minimum it must distinguish protected-mode and long-mode state and account for CR0, CR3/PCID, CR4, EFER, GDTR/IDTR, segment selectors/bases, RIP/RSP/RFLAGS, interrupt/preemption ownership, and enabled XSAVE state. That ABI is still undefined.
 - Until the artifact, memory layout, exception ownership, and FKI context transaction are reviewed, `xnu.ko` must remain fail-closed and `fki_caps()` must remain zero on x86_64.
 
+## Artifact entry-sequence evidence
+
+Observed evidence, not a permanent artifact identity: GitHub Actions run `46093856471` produced Intel-native `kernel.development` with SHA-256 `f2c1aa9305e646a21ea88079d852f9f56d7b97f00d274b2b14e6a24c6b1fdb96`. Its inspector identified `__HIB,__text` entry file offset `0x10ed000`. A read-only decode of that run's bytes showed the pinned protected-mode sequence: boot-argument copy to `%edi`, initial stack/GDT setup, `BootPML4`/`BootPDPT` physical-base rebasing, CR4.PAE, EFER LME/NXE, CR3, CR0 paging/write-protect, a selector-`0x08` far jump, and long-mode segment clearing. Artifact hashes are run-specific evidence, not stable input pins.
+
+Automatically verified fact going forward: the read-only artifact verifier now parses the entry bytes of each artifact built in its own CI run and requires that semantic sequence, while treating link-dependent immediates as aligned/related values rather than fixed bytes. It also pins the post-far-jump path through the high-half `_vstart` call. The verifier decodes the rel8 canary branches and fallback jump rather than comparing their displacements as opaque bytes, checks that the RIP-relative stack-canary target is an aligned qword in the low image window for `__DATA`, checks that the RIP-relative `_vstart` target lies in executable `__TEXT`, and requires the `KERNEL_BASE` immediate to match the entry address's high-half base. This is stronger structural evidence that the current artifact uses the unmodified protected-mode entry and source-pinned BSP canary/`vstart` path. It does not execute the artifact, prove Tahoe 26.7.3 runtime compatibility, or establish boot success. The built source remains XNU 26.5 while the runtime target is 26.7.3. Choosing protected-mode reproduction versus a patched long-mode handoff still requires the separate memory/control-register ownership design described above.
+
+### Structural post-entry anchor and ownership split
+
+The far-jump target `_start+0x5c` is only a structural anchor observed in the verified byte sequence. It is not an authorized entry point, and this verification does not make `XNU_PREBOOT_LONG` valid or production-safe. The FKI context ABI v1 continues to reject that profile and does not model entering XNU there.
+
+| Obligation class | Source-pinned responsibility |
+| --- | --- |
+| Executed by XNU after the structural anchor | Clears SS/DS/ES/FS/GS, tests `%edi`, initializes the BSP stack canary with RDRAND or the source fallback, stores the canary, derives `_vstart`, raises and aligns the boot stack in the kernel high window, zeroes `%rbp`, and calls high-half `_vstart`. |
+| Host-owned prerequisites before any future foreign entry | Exclusive physical memory and artifact placement; valid `boot_args`; bootstrap page tables and their exactly correct rebase state; CR3/control-register state; GDT descriptor contents and CS/selector state; low boot stack and `%edi` setup including upper-bit semantics; interrupt/RFLAGS/debug state; rollback and exactly-once ownership. |
+| Not pinned or not established by this verifier | Incoming interrupt-enable, NMI, and debug-register state; production-safe CPU quiescence and recovery; runtime behavior of Tahoe 26.7.3; compatibility of source 26.5 with that runtime; the physical memory map and Linux ownership needed by a real loader; any authorization to enter `_start+0x5c` or another anchor. |
+
+The next architectural decision remains memory/control-register ownership. It must be made independently of this static byte-sequence evidence before any long-mode handoff, protected-mode reproduction, patch, or loader experiment is considered.
+
 ## Validation of this record
 
-This document was checked against the pinned public source commit named above. It is not evidence that Tahoe 26.7.3 uses unchanged binary entry code, that a kernel collection has the required layout, or that XNU can execute under Linux. The next evidence needed is the successful Intel-native artifact hash/metadata required by `docs/x86_64-entry-return-contract.md`, plus a reviewed memory/control-register ownership design for the chosen entry strategy.
+This document was checked against the pinned public source commit named above. It is not evidence that Tahoe 26.7.3 uses unchanged binary entry code, that a kernel collection has the required layout, or that XNU can execute under Linux. The artifact hash/metadata prerequisite now has run-specific evidence and automatic entry-sequence verification as described above; the next evidence needed is a reviewed memory/control-register ownership design for the chosen entry strategy.

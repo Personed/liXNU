@@ -1,4 +1,4 @@
-# xnulinux
+# liXNU
 
 Port xnulinux's hosted-XNU runtime to native x86_64 Linux PCs while preserving its working direct ARM64 path. The x86_64 runtime target is macOS Tahoe 26.7.3, the latest macOS release compatible with Intel. The native port remains under development; QEMU/KVM guest launching and ARM64 TCG tests are complementary experiments, not proof of the native port.
 

@@ -24,6 +24,8 @@ typedef unsigned long long xnu_macho_u64;
 #define XNU_MACHO_X86_64_HAS_UNCLASSIFIED_COMMANDS (1U << 4)
 #define XNU_MACHO_X86_64_IS_FILESET (1U << 5)
 #define XNU_MACHO_X86_64_HAS_KERNEL_ENTRY (1U << 6)
+/* The kernel's first load command is LC_SEGMENT_64. */
+#define XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT (1U << 7)
 
 struct xnu_macho_x86_64_segment {
 	unsigned char name[16];
@@ -130,4 +132,15 @@ int xnu_macho_x86_64_parse(const void *file, unsigned long file_size,
 int xnu_macho_x86_64_inspect_hib_entry(const void *file, unsigned long file_size,
 				     struct xnu_macho_x86_64_info *out,
 				     xnu_macho_u64 *entry_fileoff);
+
+/*
+ * Report outer fileset segment extents in Mach-O command order. This
+ * userspace check is independent of the nested metadata parser. It
+ * bounds each segment's file range, VM range and section records.
+ * On error the reported count is zero and segment contents are unspecified.
+ */
+int xnu_macho_x86_64_inspect_outer_segments(const void *file,
+					    unsigned long file_size,
+					    struct xnu_macho_x86_64_segment *segments,
+					    unsigned int capacity, unsigned int *count);
 #endif

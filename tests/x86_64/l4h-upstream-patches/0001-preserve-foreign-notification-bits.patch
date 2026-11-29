@@ -1,0 +1,266 @@
+diff --git a/guest/linux/arch/l4h/kernel/ksyms.c b/guest/linux/arch/l4h/kernel/ksyms.c
+index 5a5f6ef..f0f4433 100644
+--- a/guest/linux/arch/l4h/kernel/ksyms.c
++++ b/guest/linux/arch/l4h/kernel/ksyms.c
+@@ -54,3 +54,7 @@ EXPORT_SYMBOL_GPL(l4h_fpu_read);
+ EXPORT_SYMBOL_GPL(l4h_fpu_write);
+ EXPORT_SYMBOL_GPL(l4h_fpu_state_size);
+ EXPORT_SYMBOL_GPL(l4h_flush_icache);
++EXPORT_SYMBOL_GPL(l4h_foreign_events_collect);
++EXPORT_SYMBOL_GPL(l4h_foreign_events_claim);
++EXPORT_SYMBOL_GPL(l4h_foreign_events_release);
++EXPORT_SYMBOL_GPL(l4h_foreign_events_collect_owned);
+diff --git a/guest/provider/cpu.c b/guest/provider/cpu.c
+index 92683ca..7235b9a 100644
+--- a/guest/provider/cpu.c
++++ b/guest/provider/cpu.c
+@@ -3,7 +3,14 @@
+ 
+ void l4h_provider_init_cpu(void)
+ {
+-	__sel4_ipc_buffer = l4h_this_vcpu()->ipcbuf;
++	struct l4h_vcpu *v = l4h_this_vcpu();
++
++	__sel4_ipc_buffer = v->ipcbuf;
++	/* Event-page memory is fixed ABI storage but the pin does not explicitly
++	 * scrub these reserved words for the overlay.  Initialize them before any
++	 * foreign signal can be claimed or collected on this vCPU. */
++	__atomic_store_n(&v->evt->reserved[L4H_EVENT_FOREIGN_PENDING], 0, __ATOMIC_RELEASE);
++	__atomic_store_n(&v->evt->reserved[L4H_EVENT_FOREIGN_OWNERS], 0, __ATOMIC_RELEASE);
+ }
+ 
+ int l4h_start_vcpu(int cpu, unsigned long sp, void (*fn)(int cpu), void *task)
+diff --git a/guest/provider/events.c b/guest/provider/events.c
+index 5e797a9..dd93913 100644
+--- a/guest/provider/events.c
++++ b/guest/provider/events.c
+@@ -57,7 +57,7 @@ int l4h_collect_events(int *timer, unsigned long *ipi, unsigned long *events)
+ {
+ 	struct l4h_vcpu *v = l4h_this_vcpu();
+ 	unsigned long long dl;
+-	unsigned long word;
++	unsigned long word, foreign;
+ 	unsigned int i;
+ 	int any = 0;
+ 
+@@ -70,6 +70,14 @@ int l4h_collect_events(int *timer, unsigned long *ipi, unsigned long *events)
+ 		seL4_Poll(v->ntfn, &badge);
+ 		word = badge;
+ 	}
++	/* Timer, IPI and event-page badges have Linux-owned state elsewhere.
++	 * Move foreign badges out of the shared notification word so Linux event
++	 * delivery neither consumes nor spins on them.  They remain level bits for
++	 * a foreign supervisor; the transfer window before this store is visible
++	 * to l4h_foreign_events_collect() as a temporary miss, never as loss. */
++	foreign = word & ~(L4H_BADGE_TIMER | L4H_BADGE_IPI | L4H_BADGE_EVENT);
++	if (foreign)
++		__atomic_or_fetch(&v->evt->reserved[L4H_EVENT_FOREIGN_PENDING], foreign, __ATOMIC_RELEASE);
+ 
+ 	*timer = 0;
+ 	dl = v->timer_deadline;
+@@ -93,6 +101,142 @@ int l4h_collect_events(int *timer, unsigned long *ipi, unsigned long *events)
+ 	return any;
+ }
+ 
++static int l4h_foreign_valid(unsigned long mask, unsigned long owner)
++{
++	return mask && !(mask & ~L4H_BADGE_FOREIGN_MASK) && owner && owner <= 0xff;
++}
++
++static unsigned long l4h_foreign_owner_word(struct l4h_vcpu *v)
++{
++	return __atomic_load_n(&v->evt->reserved[L4H_EVENT_FOREIGN_OWNERS],
++			       __ATOMIC_ACQUIRE);
++}
++
++static unsigned int l4h_foreign_owner_at(unsigned long word, unsigned int bit)
++{
++	return (word >> (bit * 8)) & 0xff;
++}
++
++static unsigned long l4h_foreign_collect_bits(struct l4h_vcpu *v, unsigned long mask)
++{
++	unsigned long pending, foreign;
++
++	/* A generic drain may be between removing a bit from ntfn_pending and
++	 * publishing it in foreign_pending.  Collect both independently; a caller
++	 * that arrives in that bounded transfer window can retry without loss.
++	 * ACQ_REL keeps the bit test/clear ordered with the supervisor's claims. */
++	pending = __atomic_fetch_and(&v->ntfn_pending, ~mask, __ATOMIC_ACQ_REL) & mask;
++	foreign = __atomic_fetch_and(&v->evt->reserved[L4H_EVENT_FOREIGN_PENDING],
++				     ~mask, __ATOMIC_ACQ_REL) & mask;
++	return pending | foreign;
++}
++
++unsigned long l4h_foreign_events_collect(unsigned long mask)
++{
++	struct l4h_vcpu *v = l4h_this_vcpu();
++	unsigned long owners, unclaimed = 0;
++	unsigned int i;
++
++	if (!mask || (mask & ~L4H_BADGE_FOREIGN_MASK))
++		return 0;
++	owners = l4h_foreign_owner_word(v);
++	for (i = 0; i < 8; i++) {
++		unsigned long bit = 1ul << (L4H_BADGE_FOREIGN_SHIFT + i);
++
++		if ((mask & bit) && !l4h_foreign_owner_at(owners, i))
++			unclaimed |= bit;
++	}
++	/* Compatibility for the first experimental API: it remains usable for
++	 * unclaimed bits, but cannot observe or consume bits after a logical
++	 * owner claims them.  Claim-before-signal is required; this is not
++	 * capability security. */
++	return unclaimed ? l4h_foreign_collect_bits(v, unclaimed) : 0;
++}
++
++int l4h_foreign_events_claim(unsigned long mask, unsigned long owner)
++{
++	struct l4h_vcpu *v = l4h_this_vcpu();
++	unsigned long old, new;
++	unsigned int i;
++
++	if (!l4h_foreign_valid(mask, owner))
++		return -1;
++	old = l4h_foreign_owner_word(v);
++	for (;;) {
++		new = old;
++		for (i = 0; i < 8; i++) {
++			unsigned long bit = 1ul << (L4H_BADGE_FOREIGN_SHIFT + i);
++			unsigned long field = 0xfful << (i * 8);
++			unsigned int cur = l4h_foreign_owner_at(new, i);
++
++			if (!(mask & bit))
++				continue;
++			if (cur && cur != owner)
++				return -1;
++			new = (new & ~field) | (owner << (i * 8));
++		}
++		if (new == old)
++			return 0;
++		if (__atomic_compare_exchange_n(&v->evt->reserved[L4H_EVENT_FOREIGN_OWNERS],
++						    &old, new, 0,
++						    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++			return 0;
++	}
++}
++
++int l4h_foreign_events_release(unsigned long mask, unsigned long owner)
++{
++	struct l4h_vcpu *v = l4h_this_vcpu();
++	unsigned long old, new;
++	unsigned int i;
++
++	if (!l4h_foreign_valid(mask, owner))
++		return -1;
++	old = l4h_foreign_owner_word(v);
++	for (;;) {
++		new = old;
++		for (i = 0; i < 8; i++) {
++			unsigned long bit = 1ul << (L4H_BADGE_FOREIGN_SHIFT + i);
++			unsigned long field = 0xfful << (i * 8);
++
++			if (!(mask & bit))
++				continue;
++			if (l4h_foreign_owner_at(new, i) != owner)
++				return -1;
++			new &= ~field;
++		}
++		if (new == old)
++			return -1;
++		if (__atomic_compare_exchange_n(&v->evt->reserved[L4H_EVENT_FOREIGN_OWNERS],
++						    &old, new, 0,
++						    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++			return 0;
++	}
++}
++
++int l4h_foreign_events_collect_owned(unsigned long mask, unsigned long owner,
++				     unsigned long *out)
++{
++	struct l4h_vcpu *v = l4h_this_vcpu();
++	unsigned long owners;
++	unsigned int i;
++
++	if (!out)
++		return -1;
++	*out = 0;
++	if (!l4h_foreign_valid(mask, owner))
++		return -1;
++	owners = l4h_foreign_owner_word(v);
++	for (i = 0; i < 8; i++) {
++		unsigned long bit = 1ul << (L4H_BADGE_FOREIGN_SHIFT + i);
++
++		if ((mask & bit) && l4h_foreign_owner_at(owners, i) != owner)
++			return -1;
++	}
++	*out = l4h_foreign_collect_bits(v, mask);
++	return 0;
++}
++
+ /*
+  * The host's steal estimate (wall - run - idle) samples idle_ticks every
+  * 100 ms: a block still in progress at a sample would count as steal,
+diff --git a/include/l4h/abi.h b/include/l4h/abi.h
+index bd4331f..5eedf40 100644
+--- a/include/l4h/abi.h
++++ b/include/l4h/abi.h
+@@ -214,6 +214,10 @@ typedef int64_t l4h_s64;
+ #define L4H_BADGE_TIMER         (1ull << 0)  /* seL4_TCB_SetTimer expiry */
+ #define L4H_BADGE_IPI           (1ull << 1)  /* another vCPU kicked us */
+ #define L4H_BADGE_EVENT         (1ull << 2)  /* event page has pending bits */
++/* Experimental overlay foreign-event badge range, bits 32..39.  These are
++ * not Linux-owned timer/IPI/event-page state and are not a stable ABI. */
++#define L4H_BADGE_FOREIGN_SHIFT 32
++#define L4H_BADGE_FOREIGN_MASK  (0xffull << L4H_BADGE_FOREIGN_SHIFT)
+ #define L4H_EP_BADGE_TASK       (1ull << 62)
+ 
+ /* ------------------------------------------------------------------------
+@@ -284,6 +288,15 @@ struct l4h_event_page {
+ 	struct l4h_console_out console;
+ };
+ 
++/* Experimental overlay: reserved event-page word zero is per-vCPU
++ * foreign_pending storage.  This reuses fixed reserved ABI space; it is not a
++ * stable ABI contract. */
++#define L4H_EVENT_FOREIGN_PENDING 0
++/* Experimental overlay: reserved event-page word one packs one logical owner
++ * byte (0: unclaimed) for each foreign-event bit 32..39, bit 32 in byte 0.
++ * Owner bytes are cooperative experimental identifiers, not security tokens. */
++#define L4H_EVENT_FOREIGN_OWNERS 1
++
+ /* l4h_event_page.io_flags: an HVM guest's monitor does not busy-poll its
+  * devices' queues once they run dry. */
+ #define L4H_EVENT_IO_NO_POLL    (1ull << 0)
+diff --git a/include/l4h/guest.h b/include/l4h/guest.h
+index 36c7d71..5ae646e 100644
+--- a/include/l4h/guest.h
++++ b/include/l4h/guest.h
+@@ -147,6 +147,10 @@ int l4h_tcb_set_high_vspace(unsigned long tcb, unsigned long high_vspace);
+ void l4h_flush_icache(unsigned long start, unsigned long end);
+ int l4h_sc_unbind(unsigned long sc);
+ void l4h_signal(unsigned long ntfn);
++unsigned long l4h_foreign_events_collect(unsigned long mask);
++int l4h_foreign_events_claim(unsigned long mask, unsigned long owner);
++int l4h_foreign_events_release(unsigned long mask, unsigned long owner);
++int l4h_foreign_events_collect_owned(unsigned long mask, unsigned long owner, unsigned long *out);
+ void l4h_yield(void);
+ 
+ /* ---- per-vCPU state shared with os-sel4 */
+diff --git a/include/l4h/provider-ops.h b/include/l4h/provider-ops.h
+index 92d9c50..7967553 100644
+--- a/include/l4h/provider-ops.h
++++ b/include/l4h/provider-ops.h
+@@ -97,3 +97,12 @@ L4H_PROVIDER_OP(int, l4h_tcb_set_high_vspace, (unsigned long tcb, unsigned long
+ L4H_PROVIDER_OP(int, l4h_user_run_ex, (struct l4h_uctx *u, unsigned long *gp, int read_regs_on_interrupt, struct l4h_user_ext *ext), (u, gp, read_regs_on_interrupt, ext))
+ /* L4H_PROVIDER_KERNEL_CONFIG: seL4_KernelConfig(key) (l4h/guest.h). */
+ L4H_PROVIDER_OP(int, l4h_kernel_config, (unsigned long key, unsigned long *value), (key, value))
++/* Experimental overlay: atomically collect valid foreign-event badge bits
++ * (L4H_BADGE_FOREIGN_MASK) from this vCPU.  Bits outside the mask are rejected
++ * and neither Linux notification state nor other foreign bits are consumed. */
++L4H_PROVIDER_OP(unsigned long, l4h_foreign_events_collect, (unsigned long mask), (mask))
++/* Experimental overlay logical ownership.  Owner values are nonzero
++ * cooperative bytes; they are not security capabilities. */
++L4H_PROVIDER_OP(int, l4h_foreign_events_claim, (unsigned long mask, unsigned long owner), (mask, owner))
++L4H_PROVIDER_OP(int, l4h_foreign_events_release, (unsigned long mask, unsigned long owner), (mask, owner))
++L4H_PROVIDER_OP(int, l4h_foreign_events_collect_owned, (unsigned long mask, unsigned long owner, unsigned long *out), (mask, owner, out))

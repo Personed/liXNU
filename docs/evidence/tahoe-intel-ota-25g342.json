@@ -1,0 +1,254 @@
+{
+  "boot_verified": false,
+  "bytes": 1461006831,
+  "catalog_prerequisite_build": "25G76",
+  "catalog_target_build": "25G342",
+  "installed_boot_delta": {
+    "base_status": "hash_match",
+    "declared_base_sha1": "3b23c1c449d30f7d84eb6b37604b15457f1a2709",
+    "declared_result_bytes": 67600384,
+    "declared_result_sha1": "b3b5cf1e743efb443a1c6f8205414b633c8f8d53",
+    "header_version": 4294967297,
+    "local_base_sha1": "3b23c1c449d30f7d84eb6b37604b15457f1a2709",
+    "local_build": "25G76",
+    "path": "AssetData/payloadv2/patches/System/Library/KernelCollections/BootKernelExtensions.kc"
+  },
+  "installed_collection_verified": false,
+  "matches": {
+    "bom": {
+      "count": 4,
+      "entries": [
+        {
+          "bytes": 4887444,
+          "path": "AssetData/payloadv2.bom"
+        },
+        {
+          "bytes": 47458904,
+          "path": "AssetData/post.bom"
+        },
+        {
+          "bytes": 47458684,
+          "path": "AssetData/pre.bom"
+        },
+        {
+          "bytes": 4703820,
+          "path": "AssetData/payload.bom"
+        }
+      ]
+    },
+    "collection_delta": {
+      "count": 2,
+      "entries": [
+        {
+          "bytes": 1583780,
+          "path": "AssetData/payloadv2/patches/System/Library/KernelCollections/BootKernelExtensions.kc"
+        },
+        {
+          "bytes": 4569228,
+          "path": "AssetData/payloadv2/patches/System/Library/KernelCollections/SystemKernelExtensions.kc"
+        }
+      ]
+    },
+    "collection_ecc": {
+      "count": 2,
+      "entries": [
+        {
+          "bytes": 140332,
+          "path": "AssetData/payloadv2/ecc_data/System/Library/KernelCollections/BootKernelExtensions.kc"
+        },
+        {
+          "bytes": 766238,
+          "path": "AssetData/payloadv2/ecc_data/System/Library/KernelCollections/SystemKernelExtensions.kc"
+        }
+      ]
+    },
+    "collection_file": {
+      "count": 1,
+      "entries": [
+        {
+          "bytes": 67600384,
+          "path": "AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc"
+        }
+      ]
+    },
+    "payload_archive": {
+      "count": 4,
+      "entries": [
+        {
+          "bytes": 270532608,
+          "path": "AssetData/boot/141-67877-042.dmg.aea"
+        },
+        {
+          "bytes": 12,
+          "path": "AssetData/payloadv2/data_payload"
+        },
+        {
+          "bytes": 42138988,
+          "path": "AssetData/payloadv2/payload.000"
+        },
+        {
+          "bytes": 1994,
+          "path": "AssetData/payloadv2/firmlinks_payload"
+        }
+      ]
+    }
+  },
+  "ota_boot_collection": {
+    "bytes": 67600384,
+    "fileset": {
+      "chained_fixups": {
+        "dataoff": "0x000000000406b928",
+        "datasize": "0x0000000000008caa",
+        "linkedit": {
+          "fileoff": "0x0000000003304000",
+          "filesize": "0x0000000000d74000",
+          "vmaddr": "0xffffff8003404000",
+          "vmsize": "0x0000000000d74000"
+        },
+        "linkedit_relative_offset": "0x0000000000d67928"
+      },
+      "cpu_subtype": 3,
+      "file_type": 12,
+      "fileset_entry_count": 204,
+      "kernel": {
+        "chained_fixups": null,
+        "cpu_subtype": 3,
+        "file_type": 2,
+        "fileoff": "0x00000000000e8000",
+        "load_command_bytes": 4904,
+        "load_command_count": 21,
+        "segments": [
+          {
+            "fileoff": "0x00000000000e8000",
+            "filesize": "0x00000000009ff128",
+            "name_bytes_hex": "5f5f5445585400000000000000000000",
+            "section_count": 5,
+            "vmaddr": "0xffffff80002e8000",
+            "vmsize": "0x0000000000a00000"
+          },
+          {
+            "fileoff": "0x0000000000f50000",
+            "filesize": "0x00000000002d98e0",
+            "name_bytes_hex": "5f5f4441544100000000000000000000",
+            "section_count": 5,
+            "vmaddr": "0xffffff8001150000",
+            "vmsize": "0x00000000002da000"
+          },
+          {
+            "fileoff": "0x0000000000010000",
+            "filesize": "0x00000000000d67b0",
+            "name_bytes_hex": "5f5f444154415f434f4e535400000000",
+            "section_count": 9,
+            "vmaddr": "0xffffff8000210000",
+            "vmsize": "0x00000000000d7000"
+          },
+          {
+            "fileoff": "0x000000000122a000",
+            "filesize": "0x000000000003f569",
+            "name_bytes_hex": "5f5f4b4c444441544100000000000000",
+            "section_count": 9,
+            "vmaddr": "0xffffff800142a000",
+            "vmsize": "0x0000000000040000"
+          },
+          {
+            "fileoff": "0x000000000126c000",
+            "filesize": "0x00000000000af114",
+            "name_bytes_hex": "5f5f4849420000000000000000000000",
+            "section_count": 8,
+            "vmaddr": "0xffffff8000100000",
+            "vmsize": "0x00000000000b0000"
+          },
+          {
+            "fileoff": "0x000000000126a000",
+            "filesize": "0x0000000000000150",
+            "name_bytes_hex": "5f5f564543544f525300000000000000",
+            "section_count": 1,
+            "vmaddr": "0xffffff800146a000",
+            "vmsize": "0x0000000000001000"
+          },
+          {
+            "fileoff": "0x0000000000ae8000",
+            "filesize": "0x0000000000011c6e",
+            "name_bytes_hex": "5f5f4b4c440000000000000000000000",
+            "section_count": 1,
+            "vmaddr": "0xffffff8000ce8000",
+            "vmsize": "0x0000000000012000"
+          },
+          {
+            "fileoff": "0x000000000126b000",
+            "filesize": "0x0000000000000000",
+            "name_bytes_hex": "5f5f4c41535400000000000000000000",
+            "section_count": 1,
+            "vmaddr": "0xffffff800146b000",
+            "vmsize": "0x0000000000000000"
+          },
+          {
+            "fileoff": "0x00000000000e7000",
+            "filesize": "0x0000000000000008",
+            "name_bytes_hex": "5f5f4c415354444154415f434f4e5354",
+            "section_count": 1,
+            "vmaddr": "0xffffff80002e7000",
+            "vmsize": "0x0000000000001000"
+          },
+          {
+            "fileoff": "0x0000000000afa000",
+            "filesize": "0x0000000000000000",
+            "name_bytes_hex": "5f5f5052454c494e4b5f544558540000",
+            "section_count": 1,
+            "vmaddr": "0xffffff8000cfa000",
+            "vmsize": "0x0000000000000000"
+          },
+          {
+            "fileoff": "0x000000000126b000",
+            "filesize": "0x0000000000000000",
+            "name_bytes_hex": "5f5f5052454c494e4b5f494e464f0000",
+            "section_count": 1,
+            "vmaddr": "0xffffff800146b000",
+            "vmsize": "0x0000000000000000"
+          },
+          {
+            "fileoff": "0x0000000003304000",
+            "filesize": "0x000000000004d6d4",
+            "name_bytes_hex": "5f5f4c494e4b494e464f000000000000",
+            "section_count": 1,
+            "vmaddr": "0xffffff8003404000",
+            "vmsize": "0x000000000004e000"
+          },
+          {
+            "fileoff": "0x0000000000010000",
+            "filesize": "0x0000000000000000",
+            "name_bytes_hex": "5f5f4354460000000000000000000000",
+            "section_count": 1,
+            "vmaddr": "0xffffff8000210000",
+            "vmsize": "0x0000000000000000"
+          },
+          {
+            "fileoff": "0x000000000339c000",
+            "filesize": "0x0000000000c4c5ea",
+            "name_bytes_hex": "5f5f4c494e4b45444954000000000000",
+            "section_count": 0,
+            "vmaddr": "0xffffff800349c000",
+            "vmsize": "0x0000000000c4c5ea"
+          }
+        ],
+        "vmaddr": "0xffffff80002e8000"
+      },
+      "load_command_bytes": 59880,
+      "load_command_count": 831,
+      "parser_result": 0,
+      "status": "accepted"
+    },
+    "path": "AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc",
+    "sha1": "b3b5cf1e743efb443a1c6f8205414b633c8f8d53",
+    "sha256": "9bb053cf695957c13ce4b5497490b1f24ab69fea1cdeed57138580a8235ba840",
+    "xnu_release_candidates": [
+      "12377.161.15.701.48~2"
+    ]
+  },
+  "ota_boot_vs_declared_delta_result": "hash_and_size_match",
+  "schema_version": 1,
+  "sha256": "b7b97ed3337af7408879da969964328f6d78282ab837333d1cc2f0507f4019a4",
+  "source_digest_verified": true,
+  "status": "ota_boot_collection_inspected",
+  "zip_entries": 43070
+}

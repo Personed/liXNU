@@ -26,6 +26,40 @@ jobs:
           echo "KDIR=/usr/src/$pkg" >> "$GITHUB_ENV"
       - name: Check CR3 decoding and root placement fixtures
         run: bash tests/x86_64/test-fki-cr3.sh
+      - name: Check x86 context control validation fixtures
+        run: bash tests/x86_64/test-fki-x86-context.sh
+      - name: Check x86 transaction state-machine fixtures
+        run: bash tests/x86_64/test-fki-x86-transaction.sh
+      - name: Check x86 memory ownership validation fixtures
+        run: bash tests/x86_64/test-fki-x86-memory.sh
+      - name: Check x86 stop-report validation fixtures
+        run: bash tests/x86_64/test-fki-x86-stop-report.sh
+      - name: Validate x86 exception ownership model fixtures
+        run: bash tests/x86_64/test-fki-x86-exception-ownership.sh
+      - name: Validate x86 syscall ownership model fixtures
+        run: bash tests/x86_64/test-fki-x86-syscall-ownership.sh
+      - name: Validate Darwin x86_64 syscall register fixtures
+        run: sh tests/x86_64/test-fki-x86-darwin-syscall.sh
+      - name: Validate x86 control/memory ownership matrix fixtures
+        run: bash tests/x86_64/test-fki-x86-control-memory-ownership.sh
+      - name: Validate x86 CPU-quiescence decision fixtures
+        run: bash tests/x86_64/test-fki-x86-cpu-quiescence-decision.sh
+      - name: Validate x86 logical-offline proof-obligation fixtures
+        run: bash tests/x86_64/test-fki-x86-logical-offline-obligations.sh
+      - name: Validate x86 entry-architecture decision fixtures
+        run: bash tests/x86_64/test-fki-x86-entry-architecture-decision.sh
+      - name: Validate x86 cooperative handoff proof-obligation fixtures
+        run: bash tests/x86_64/test-fki-x86-cooperative-handoff-obligations.sh
+      - name: Validate x86 address-space coexistence fixtures
+        run: bash tests/x86_64/test-fki-x86-address-space-coexistence.sh
+      - name: Validate x86 syscall/exception mediation probes
+        run: bash tests/x86_64/test-x86-mediation-enablers.sh
+      - name: Validate x86 L4H foreign-domain probe evidence
+        run: bash tests/x86_64/test-l4h-foreign-domain-probe.sh
+      - name: Validate x86 L4H production-primitives assessment evidence
+        run: bash tests/x86_64/test-l4h-production-primitives.sh
+      - name: Validate the L4H timer multiplexing reference model
+        run: bash tests/x86_64/test-l4h-timer-mux.sh
       - name: Run boundary probe and check kernel release rejection in QEMU TCG
         run: |
           release=$(cat "$KDIR/include/config/kernel.release")

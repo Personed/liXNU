@@ -31,3 +31,71 @@ The generic `reserve_mem=size:align:label` option is present in both packages wi
 2. If validation or initialization fails before entry, undo mappings and release the full allocation or return the lease. Keep references through entry, faults, return, and shutdown. On shutdown, quiesce XNU and host callbacks, remove aliases and foreign page tables, complete required TLB invalidation, and then return memory. If quiescence or translation cleanup cannot be established, retain the allocation and prevent unloading its owner.
 3. Advertise only owned memory as available to XNU. Page-table isolation remains an entry prerequisite because the pinned early identity map begins at physical address zero. Keep the initial profile to fixed-memory hosts until hotplug interactions have been validated.
 4. Start with non-executing VM probes on both header profiles. Check alignment, physical bounds and distinct patterns on first and last pages of the owned span. Inject too-large requests and placements inside DMA32 but above the `NKPT` aperture. After each refusal or initialization failure, run another successful allocation to exercise cleanup. Record requested and actual sizes, kernel/package, `NKPT`, allocation path, outcome, and shutdown. A small allocation or a `Module.symvers` check proves only that profile's tested path. Larger requests, boot leases, and physical Intel and AMD execution need their own evidence.
+
+## Disposable Linux VM probe
+
+The x86 FKI backend exposes `fki_contig_alloc` and `fki_contig_free` for
+non-executable, zero-initialized contiguous memory below 4 GiB. It rounds
+requests to powers of two and returns the actual allocated size and physical
+base. Requests up to 2 MiB use `alloc_pages_exact`. Larger requests use
+`alloc_contig_pages` only when the target kernel exports that function and
+`free_contig_range`; otherwise they return `-EOPNOTSUPP`. A caller must pass
+the returned base and size through the artifact-specific boot layout checks.
+Set `FKI_CONTIG_PROBE=1` when running either VM profile to load the FKI and
+exercise its exported allocator, including retry after a refused request and
+unload after all allocations are released. With a verified staged image, the
+same probe also validates the actual FKI allocation against the boot layout
+and compares the image copied into it.
+
+`tests/x86_64/test-carveout-vm.sh KDIR full` tests the page-search allocator
+on Ubuntu generic headers that export `alloc_contig_pages`. It asks Linux
+for a power-of-two 128 MiB allocation for alignment and uses the geometry
+measured for the 80 MiB BootKC staging profile in #278. The host-side layout
+check uses the returned base with synthetic boot metadata and `NKPT=500`.
+
+`tests/x86_64/test-carveout-vm.sh KDIR small` exercises Debian's 2 MiB
+`alloc_pages_exact` path. The probe expects the 128 MiB request to be refused
+when the page-search wrapper is absent and the layout validator to reject a
+2 MiB extent for this BootKC. Both profiles reject a real allocation against
+an injected zero address ceiling, then acquire and release pages twice and
+power down the VM. The module writes, checks, and restores distinct bytes at
+the endpoints of each successful allocation.
+
+The QEMU TCG guests use 1,536 MiB for the full profile and 768 MiB for the
+small profile. The full profile passes a valid local memory node to the
+allocator and tests repeated 128 MiB requests with room for fragmentation.
+The layout validator separately tests that the 2 MiB aligned base
+`0x3a400000` passes with the measured image dimensions and `NKPT=500`, and
+that the next aligned base returns `-ERANGE`. The guest measurements cover
+allocation and cleanup for these specific profiles. A bounded boot-time
+lease, staging the BootKC into Linux-owned pages, and native hardware boot
+require separate validation.
+
+The Intel OTA workflow can also pass the planner's verified image and its
+SHA-256 to `test-carveout-vm.sh` through `BOOTKC_STAGED_IMAGE` and
+`BOOTKC_STAGED_SHA256`. The guest verifies the digest, then its test module
+checks the layout using the actual allocation base and copies the image into
+the owned interval. It compares the full copy, detects an injected corruption,
+clears the image before release, and retries after missing and truncated input.
+The image already contains the planner's zero-filled bytes. The guest proof
+checks those copied bytes and does not independently perform per-segment
+zero-fill or apply fixups.
+
+`BOOTKC_MANIFEST=1 tests/x86_64/test-carveout-vm.sh KDIR full` extends the
+same disposable VM with the firmware+manifest placement-aware profile defined
+in `docs/x86_64-linux-owned-bootkc-staging-contract.md`; with
+`FKI_CONTIG_PROBE=1`, the same manifest is also applied twice inside
+FKI-owned contiguous allocations. The host builds the
+synthetic collection from the fixture's single source bytes and a versioned
+binary manifest whose destinations are offsets relative to the staged image.
+The guest verifies both digests before module load. The module validates the
+manifest format and digest, allocation-independent rebasing to the acquired
+base, source SHA-256, bounds and overlaps, poisons copy destinations with
+source-complement bytes, applies copy and explicit zero-fill entries, reads
+back every planned byte, checks outer/kernel/fixup positions and nonzero end
+markers, detects an omitted final byte and injected corruption, scrubs the
+image, and releases the allocation. Missing/truncated input and malformed,
+zero-length, trailing, moved, or truncated manifests must release the
+allocation before later successful retries. This is still synthetic module
+validation: it does not execute XNU, apply fixups, install real page tables,
+or establish a stable interface or hardware support.

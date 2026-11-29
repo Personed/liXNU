@@ -4,7 +4,9 @@ on:
   pull_request:
     paths:
       - ".github/workflows/x86_64-tahoe-recovery-audit.yml"
+      - "docs/evidence/tahoe-intel-ota-25g342.json"
       - "scripts/x86_64/audit-tahoe-recovery.py"
+      - "scripts/x86_64/audit-tahoe-system-volume.py"
       - "tests/x86_64/test-fileset-metadata.py"
       - "tests/x86_64/test-audit-tahoe-recovery.py"
       - "tools/dev/x86_64/xnu-fileset-metadata.c"

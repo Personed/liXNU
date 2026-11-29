@@ -48,7 +48,9 @@ The 620 copy operations and the 12 KiB zero-fill gap cover the entire image
 in destination order. The manifest carries the full lengths of the outer
 header, embedded kernel header, and fixup blob. The owner requires each of
 these ranges to fit inside a copy operation and compares the SHA-256 of the
-entire readback image with the planner rehearsal. An omitted final copy byte
+entire readback image with the planner rehearsal. The VM harness also compares
+the manifest digest with the hash of the separate whole-image staging input.
+An omitted final copy byte
 must differ from its poisoned destination even when the source byte is zero.
 The version 1 synthetic profile retains its nonzero end-marker fixtures.
 

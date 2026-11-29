@@ -127,4 +127,5 @@ jobs:
           FKI_CONTIG_PROBE=1 BOOTKC_MANIFEST=1 tests/x86_64/test-carveout-vm.sh "$KDIR" full
           FKI_CONTIG_PROBE=1 BOOTKC_REAL_INVENTORY="$work/inventory.json" \
             BOOTKC_REAL_COLLECTION="$work/BootKernelExtensions.kc" \
+            BOOTKC_REAL_STAGED_SHA256="$staged_sha" \
             tests/x86_64/test-carveout-vm.sh "$KDIR" full

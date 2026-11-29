@@ -27,6 +27,10 @@ if [[ -n ${BOOTKC_REAL_INVENTORY:-} || -n ${BOOTKC_REAL_COLLECTION:-} ]]; then
     echo 'real BootKC manifest staging requires FKI_CONTIG_PROBE=1' >&2
     exit 2
   }
+  [[ ${BOOTKC_REAL_STAGED_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || {
+    echo 'real BootKC manifest staging requires the independently checked staged image SHA-256' >&2
+    exit 2
+  }
   manifest_profile=real
 elif [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
   [[ -z ${BOOTKC_STAGED_IMAGE:-} ]] || {
@@ -105,7 +109,8 @@ elif [[ $manifest_profile == real ]]; then
   install -m 0600 "$BOOTKC_REAL_COLLECTION" "$collection"
   python3 "$repo/tests/x86_64/build-bootkc-manifest.py" --inventory "$BOOTKC_REAL_INVENTORY" \
     --collection "$collection" --output "$manifest"
-  python3 - "$manifest" "$stage/rootfs/manifest-cases/wrong-image-digest" "$stage/rootfs/collection.sha256" <<'PY'
+  python3 - "$manifest" "$stage/rootfs/manifest-cases/wrong-image-digest" \
+    "$stage/rootfs/collection.sha256" "$BOOTKC_REAL_STAGED_SHA256" <<'PY'
 from pathlib import Path
 import struct
 import sys
@@ -119,8 +124,11 @@ operations = tuple(entry.iter_unpack(blob[184:]))
 fills = [item for item in operations if item[0] == 2]
 if len(operations) != 621 or fills != [(2, 0, 0x3301000, 12288, 0)] or sum(item[0] == 1 for item in operations) != 620:
     raise SystemExit('expected 620 copies and the pinned 12 KiB gap in the real manifest')
+digest = blob[152:184].hex()
+if digest != sys.argv[4]:
+    raise SystemExit('manifest image digest differs from the verified whole-image staging run')
 Path(sys.argv[3]).write_text(blob[64:96].hex() + '\n')
-print('Expected staged image SHA-256:', blob[152:184].hex())
+print('Expected staged image SHA-256:', digest)
 # The guest supplies the mutated manifest's own hash, isolating the final
 # image digest check from the manifest-integrity check.
 blob[152] ^= 1

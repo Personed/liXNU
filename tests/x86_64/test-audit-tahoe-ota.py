@@ -27,6 +27,7 @@ class OtaInventoryTests(unittest.TestCase):
         fileset = {
             "kernel": {
                 "thread_entry": {
+                    "status": "valid",
                     "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
                     "flavor": 4,
                     "count": 42,
@@ -57,8 +58,8 @@ class OtaInventoryTests(unittest.TestCase):
 
         audit_entry = AUDIT["inspect_kernel_entry"]
         ambiguous = audit_entry({**fileset, "kernel": {**fileset["kernel"], "segments": [
-                *fileset["kernel"]["segments"], fileset["kernel"]["segments"][0],
-            ]}})
+            *fileset["kernel"]["segments"], fileset["kernel"]["segments"][0],
+        ]}})
         self.assertEqual(ambiguous["mapping_status"], "ambiguous")
         zero_fill = {**fileset, "kernel": {**fileset["kernel"], "thread_entry": {
             **fileset["kernel"]["thread_entry"], "declared_rip": "0x0000000000001100",
@@ -74,6 +75,52 @@ class OtaInventoryTests(unittest.TestCase):
         self.assertEqual(audit_entry(unmapped)["mapping_status"], "unmapped")
         with self.assertRaisesRegex(AUDIT["AuditError"], "no valid x86_THREAD_STATE64"):
             audit_entry({"kernel": {**fileset["kernel"], "thread_entry": None}})
+
+    def test_outer_fileset_entry_and_nested_kernel_entry_are_independent(self):
+        outer_entry = {
+            "status": "valid",
+            "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+            "flavor": 4,
+            "count": 42,
+            "declared_rip": "0xffffff8000100000",
+        }
+        outer_segments = [{
+            "name_bytes_hex": b"__HIB".ljust(16, b"\0").hex(),
+            "vmaddr": "0xffffff8000100000",
+            "vmsize": "0x0000000000001000",
+            "fileoff": "0x000000000126c000",
+            "filesize": "0x0000000000001000",
+            "maxprot": 5,
+            "initprot": 5,
+            "flags": 0,
+        }]
+        self.assertEqual(AUDIT["inspect_thread_entry"](outer_entry, outer_segments), {
+            "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+            "declared_rip": "0xffffff8000100000",
+            "mapping_status": "mapped",
+            "candidate_segment_count": 1,
+            "segment": "__HIB",
+            "file_offset": "0x000000000126c000",
+            "segment_offset": "0x0000000000000000",
+            "segment_initprot": 5,
+        })
+
+        nested_entry = {
+            **outer_entry,
+            "declared_rip": "0xffffff00003e8000",
+        }
+        nested_segments = [{
+            **outer_segments[0],
+            "name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),
+            "vmaddr": "0xffffff80002e8000",
+            "vmsize": "0x0000000000a00000",
+            "fileoff": "0x00000000000e8000",
+            "filesize": "0x00000000009ff128",
+        }]
+        self.assertEqual(
+            AUDIT["inspect_thread_entry"](nested_entry, nested_segments)["mapping_status"],
+            "unmapped",
+        )
 
     def test_installed_delta_requires_the_matching_base_digest(self):
         base = b"prerequisite boot collection"

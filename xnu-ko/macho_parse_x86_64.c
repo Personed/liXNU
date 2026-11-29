@@ -265,6 +265,7 @@ static int fileset_entry_id(const unsigned char *command,
 static int collect_fileset_metadata(const unsigned char *file, unsigned long file_size,
 				    const struct header_region *header,
 				    struct xnu_macho_x86_64_info *nested,
+				    struct xnu_macho_x86_64_info *thread_info,
 				    struct xnu_macho_x86_64_fixup_extent *fixups);
 
 static int parse_fileset(const unsigned char *file, unsigned long file_size,
@@ -321,10 +322,12 @@ static int parse_fileset(const unsigned char *file, unsigned long file_size,
 		return err;
 	if (kernel.file_type != MH_EXECUTE)
 		return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
-	err = collect_fileset_metadata(file, file_size, &outer, 0, &out->fileset_fixups);
+	err = collect_fileset_metadata(file, file_size, &outer, 0, out,
+				       &out->fileset_fixups);
 	if (err)
 		return err;
-	err = collect_fileset_metadata(file, file_size, &kernel, out, &out->kernel_entry_fixups);
+	err = collect_fileset_metadata(file, file_size, &kernel, out, out,
+				       &out->kernel_entry_fixups);
 	if (err)
 		return err;
 
@@ -904,9 +907,43 @@ static int fileset_segment_is_linkedit(const unsigned char *name)
 	return 1;
 }
 
+static void collect_thread_state64(const unsigned char *file,
+				   unsigned long command_off,
+				   xnu_macho_u32 command_size,
+				   xnu_macho_u32 *status,
+				   xnu_macho_u64 *rip)
+{
+	xnu_macho_u32 flavor;
+	xnu_macho_u32 count;
+	unsigned long expected_size = LOAD_COMMAND_SIZE + 8U +
+				      X86_THREAD_STATE64_COUNT * 4U;
+
+	if (*status != XNU_MACHO_X86_64_THREAD_STATE_ABSENT) {
+		*status = XNU_MACHO_X86_64_THREAD_STATE_DUPLICATE;
+		*rip = 0;
+		return;
+	}
+	*status = XNU_MACHO_X86_64_THREAD_STATE_MALFORMED;
+	*rip = 0;
+	if (command_size < LOAD_COMMAND_SIZE + 8U)
+		return;
+	flavor = read_u32le(file + command_off + LOAD_COMMAND_SIZE);
+	count = read_u32le(file + command_off + LOAD_COMMAND_SIZE + 4U);
+	if (flavor != X86_THREAD_STATE64) {
+		*status = XNU_MACHO_X86_64_THREAD_STATE_UNSUPPORTED;
+		return;
+	}
+	if (count != X86_THREAD_STATE64_COUNT || command_size != expected_size)
+		return;
+	*rip = read_u64le(file + command_off + LOAD_COMMAND_SIZE + 8U +
+			  X86_THREAD_STATE64_RIP_INDEX * 8U);
+	*status = XNU_MACHO_X86_64_THREAD_STATE_VALID;
+}
+
 static int collect_fileset_metadata(const unsigned char *file, unsigned long file_size,
 				    const struct header_region *header,
 				    struct xnu_macho_x86_64_info *nested,
+				    struct xnu_macho_x86_64_info *thread_info,
 				    struct xnu_macho_x86_64_fixup_extent *fixups)
 {
 	unsigned long command_off = header->command_off;
@@ -939,25 +976,16 @@ static int collect_fileset_metadata(const unsigned char *file, unsigned long fil
 				export_segment(&nested->segments[nested->kernel_entry_segment_count++],
 					       &segment);
 			}
-		} else if (command == LC_UNIXTHREAD && nested) {
-			xnu_macho_u32 flavor;
-			xnu_macho_u32 count;
-			unsigned long expected_size = LOAD_COMMAND_SIZE + 8U +
-						      X86_THREAD_STATE64_COUNT * 4U;
-
-			if (nested->kernel_entry_has_thread_state64 ||
-			    command_size < LOAD_COMMAND_SIZE + 8U)
-				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
-			flavor = read_u32le(file + command_off + LOAD_COMMAND_SIZE);
-			count = read_u32le(file + command_off + LOAD_COMMAND_SIZE + 4U);
-			if (flavor != X86_THREAD_STATE64)
-				return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
-			if (count != X86_THREAD_STATE64_COUNT || command_size != expected_size)
-				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
-			nested->kernel_entry_thread_rip = read_u64le(
-				file + command_off + LOAD_COMMAND_SIZE + 8U +
-				X86_THREAD_STATE64_RIP_INDEX * 8U);
-			nested->kernel_entry_has_thread_state64 = 1;
+		} else if (command == LC_UNIXTHREAD) {
+			if (nested) {
+				collect_thread_state64(file, command_off, command_size,
+					&nested->kernel_entry_thread_state64_status,
+					&nested->kernel_entry_thread_rip);
+			} else {
+				collect_thread_state64(file, command_off, command_size,
+					&thread_info->fileset_thread_state64_status,
+					&thread_info->fileset_thread_rip);
+			}
 		} else if (command == LC_DYLD_CHAINED_FIXUPS) {
 			if (fixups->datasize || parse_linkedit_data(file, file_size,
 							    command_off, command_size))

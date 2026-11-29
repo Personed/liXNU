@@ -46,7 +46,7 @@ def make_fileset():
     return image
 
 
-def verify(binary, image, expected):
+def inspect(binary, image):
     with tempfile.TemporaryDirectory() as temporary:
         path = pathlib.Path(temporary) / "BootKernelExtensions.kc"
         path.write_bytes(image)
@@ -54,9 +54,14 @@ def verify(binary, image, expected):
             [binary, str(path)], check=True, capture_output=True, text=True, timeout=10
         )
         report = json.loads(result.stdout)
-        assert report == expected, report
         assert result.stderr == "", result.stderr
         assert path.read_bytes() == image
+        return report
+
+
+def verify(binary, image, expected):
+    report = inspect(binary, image)
+    assert report == expected, report
 
 
 def segment_report(name, va, vs, fo, fs, maxprot, initprot, flags):
@@ -84,21 +89,42 @@ def make_segmented_fileset():
 
 
 def make_threaded_segmented_fileset():
-    image = bytearray(0x620)
-    minimal = make_fileset()
-    image[:88] = minimal[:88]
-    image[128:160] = minimal[128:160]
-    member = 128
+    image = bytearray(0x720)
+    member = 0x200
+    outer_segment = 32
+    outer_thread = outer_segment + 72
+    entry = outer_thread + 184
+    struct.pack_into(
+        "<8I", image, 0, MH_MAGIC_64, CPU_TYPE_X86_64, CPU_SUBTYPE_X86_64_ALL,
+        MH_FILESET, 3, 72 + 184 + 56, 0, 0,
+    )
+    struct.pack_into(
+        "<II16sQQQQIIII", image, outer_segment, LC_SEGMENT_64, 72, b"__HIB",
+        0xFFFFFF8000100000, 0x1000, 0x400, 0x20, 5, 5, 0, 0,
+    )
+    struct.pack_into("<II", image, outer_thread, LC_UNIXTHREAD, 184)
+    struct.pack_into("<II", image, outer_thread + 8, 4, 42)
+    struct.pack_into(
+        "<Q", image, outer_thread + 16 + 16 * 8, 0xFFFFFF8000100000,
+    )
+    struct.pack_into(
+        "<IIQQII", image, entry, LC_FILESET_ENTRY, 56,
+        0xFFFFFF80002E8000, member, 32, 0,
+    )
+    image[entry + 32 : entry + 32 + len(b"com.apple.kernel\0")] = b"com.apple.kernel\0"
+    struct.pack_into(
+        "<8I", image, member, MH_MAGIC_64, CPU_TYPE_X86_64,
+        CPU_SUBTYPE_X86_64_ALL, MH_EXECUTE, 2, 72 + 184, 0, 0,
+    )
     command = member + 32
     thread = command + 72
-    struct.pack_into("<II", image, member + 16, 2, 72 + 184)
     struct.pack_into(
         "<II16sQQQQIIII", image, command, LC_SEGMENT_64, 72, b"__TEXT",
-        0xFFFFFF8000200000, 0x1000, 0x600, 0x20, 5, 5, 0, 0,
+        0xFFFFFF80002E8000, 0x1000, 0x600, 0x20, 5, 5, 0, 0,
     )
     struct.pack_into("<II", image, thread, LC_UNIXTHREAD, 184)
     struct.pack_into("<II", image, thread + 8, 4, 42)
-    struct.pack_into("<Q", image, thread + 16 + 16 * 8, 0xFFFFFF8000200010)
+    struct.pack_into("<Q", image, thread + 16 + 16 * 8, 0xFFFFFF00003E8000)
     return image
 
 
@@ -116,6 +142,7 @@ def verify_segment_bounds(binary):
         "load_command_bytes": 56,
         "fileset_entry_count": 1,
         "chained_fixups": None,
+        "thread_entry": {"status": "absent"},
         "outer": {"segment_result": 0, "segments": []},
         "kernel": {
             "file_type": 2,
@@ -125,7 +152,7 @@ def verify_segment_bounds(binary):
             "fileoff": "0x0000000000000080",
             "vmaddr": "0xffffff8000200000",
             "chained_fixups": None,
-            "thread_entry": None,
+            "thread_entry": {"status": "absent"},
             "segments": [{
                 "name_bytes_hex": name.ljust(16, b"\0").hex(),
                 "vmaddr": "0xffffff8000200000",
@@ -224,13 +251,14 @@ def verify_fixup_extents(binary):
         "load_command_bytes": 144,
         "fileset_entry_count": 1,
         "chained_fixups": fixup_report(outer_va, 512, 544),
+        "thread_entry": {"status": "absent"},
         "outer": {"segment_result": 0, "segments": [outer_segment]},
         "kernel": {
             "file_type": 2, "cpu_subtype": 3,
             "load_command_count": 2, "load_command_bytes": 88,
             "fileoff": hex_value(member), "vmaddr": hex_value(0xFFFFFF8000200000),
             "chained_fixups": inner_report,
-            "thread_entry": None,
+            "thread_entry": {"status": "absent"},
             "segments": [{
                 **inner_report["linkedit"],
                 "name_bytes_hex": b"__LINKEDIT".ljust(16, b"\0").hex(),
@@ -330,6 +358,7 @@ def verify_outer_segment_limit(binary):
         "cpu_subtype": 3,
         "fileset_entry_count": 1,
         "chained_fixups": None,
+        "thread_entry": {"status": "absent"},
         "kernel": {
             "file_type": 2,
             "cpu_subtype": 3,
@@ -338,7 +367,7 @@ def verify_outer_segment_limit(binary):
             "fileoff": f"0x{member:016x}",
             "vmaddr": "0xffffff8000200000",
             "chained_fixups": None,
-            "thread_entry": None,
+            "thread_entry": {"status": "absent"},
             "segments": [],
         },
     }
@@ -365,28 +394,49 @@ def verify_thread_entry(binary):
         "parser_result": 0,
         "file_type": 12,
         "cpu_subtype": 3,
-        "load_command_count": 1,
-        "load_command_bytes": 56,
+        "load_command_count": 3,
+        "load_command_bytes": 312,
         "fileset_entry_count": 1,
         "chained_fixups": None,
-        "outer": {"segment_result": 0, "segments": []},
+        "thread_entry": {
+            "status": "valid",
+            "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+            "flavor": 4,
+            "count": 42,
+            "declared_rip": "0xffffff8000100000",
+        },
+        "outer": {
+            "segment_result": 0,
+            "segments": [{
+                "name_bytes_hex": b"__HIB".ljust(16, b"\0").hex(),
+                "vmaddr": "0xffffff8000100000",
+                "vmsize": "0x0000000000001000",
+                "fileoff": "0x0000000000000400",
+                "filesize": "0x0000000000000020",
+                "section_count": 0,
+                "maxprot": 5,
+                "initprot": 5,
+                "flags": 0,
+            }],
+        },
         "kernel": {
             "file_type": 2,
             "cpu_subtype": 3,
             "load_command_count": 2,
             "load_command_bytes": 256,
-            "fileoff": "0x0000000000000080",
-            "vmaddr": "0xffffff8000200000",
+            "fileoff": "0x0000000000000200",
+            "vmaddr": "0xffffff80002e8000",
             "chained_fixups": None,
             "thread_entry": {
+                "status": "valid",
                 "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
                 "flavor": 4,
                 "count": 42,
-                "declared_rip": "0xffffff8000200010",
+                "declared_rip": "0xffffff00003e8000",
             },
             "segments": [{
                 "name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),
-                "vmaddr": "0xffffff8000200000",
+                "vmaddr": "0xffffff80002e8000",
                 "vmsize": "0x0000000000001000",
                 "fileoff": "0x0000000000000600",
                 "filesize": "0x0000000000000020",
@@ -399,19 +449,31 @@ def verify_thread_entry(binary):
     }
     verify(binary, image, expected)
 
-    command = 128 + 32 + 72
-    for offset, value, result_code in ((command + 8, 5, -95), (command + 12, 41, -8)):
+    command = 0x200 + 32 + 72
+    for offset, value, status in ((command + 8, 5, "unsupported"),
+                                  (command + 12, 41, "malformed")):
         malformed = bytearray(image)
         struct.pack_into("<I", malformed, offset, value)
-        verify(binary, malformed, {"status": "parser_rejected", "parser_result": result_code})
+        report = inspect(binary, malformed)
+        assert report["status"] == "accepted", report
+        assert report["kernel"]["thread_entry"] == {"status": status}, report
+
+    short_thread_state = bytearray(image)
+    struct.pack_into("<I", short_thread_state, command + 4, 16)
+    struct.pack_into("<I", short_thread_state, 0x200 + 20, 72 + 16)
+    report = inspect(binary, short_thread_state)
+    assert report["status"] == "accepted", report
+    assert report["kernel"]["thread_entry"] == {"status": "malformed"}, report
 
     duplicate = bytearray(image)
     duplicate.extend(bytes(184))
-    struct.pack_into("<II", duplicate, 128 + 16, 3, 72 + 2 * 184)
-    duplicate_thread = 128 + 32 + 72 + 184
+    struct.pack_into("<II", duplicate, 0x200 + 16, 3, 72 + 2 * 184)
+    duplicate_thread = 0x200 + 32 + 72 + 184
     struct.pack_into("<II", duplicate, duplicate_thread, LC_UNIXTHREAD, 184)
     struct.pack_into("<II", duplicate, duplicate_thread + 8, 4, 42)
-    verify(binary, duplicate, {"status": "parser_rejected", "parser_result": -8})
+    report = inspect(binary, duplicate)
+    assert report["status"] == "accepted", report
+    assert report["kernel"]["thread_entry"] == {"status": "duplicate"}, report
 
 
 def verify_system_volume_audit():
@@ -517,6 +579,7 @@ def main():
             "load_command_bytes": 56,
             "fileset_entry_count": 1,
             "chained_fixups": None,
+            "thread_entry": {"status": "absent"},
             "outer": {"segment_result": 0, "segments": []},
             "kernel": {
                 "file_type": 2,
@@ -526,7 +589,7 @@ def main():
                 "fileoff": "0x0000000000000080",
                 "vmaddr": "0xffffff8000200000",
                 "chained_fixups": None,
-                "thread_entry": None,
+                "thread_entry": {"status": "absent"},
                 "segments": [],
             },
         },

@@ -57,6 +57,38 @@ static void print_fixups(const struct xnu_macho_x86_64_fixup_extent *fixups)
 	       (uint64_t)fixups->linkedit_fileoff, (uint64_t)fixups->linkedit_filesize);
 }
 
+static void print_thread_entry(xnu_macho_u32 status, xnu_macho_u64 rip)
+{
+	const char *status_name;
+
+	switch (status) {
+	case XNU_MACHO_X86_64_THREAD_STATE_ABSENT:
+		status_name = "absent";
+		break;
+	case XNU_MACHO_X86_64_THREAD_STATE_VALID:
+		status_name = "valid";
+		break;
+	case XNU_MACHO_X86_64_THREAD_STATE_UNSUPPORTED:
+		status_name = "unsupported";
+		break;
+	case XNU_MACHO_X86_64_THREAD_STATE_MALFORMED:
+		status_name = "malformed";
+		break;
+	case XNU_MACHO_X86_64_THREAD_STATE_DUPLICATE:
+		status_name = "duplicate";
+		break;
+	default:
+		status_name = "unknown";
+		break;
+	}
+	printf("{\"status\":\"%s\"", status_name);
+	if (status == XNU_MACHO_X86_64_THREAD_STATE_VALID)
+		printf(",\"source\":\"LC_UNIXTHREAD.x86_THREAD_STATE64.RIP\","
+		       "\"flavor\":4,\"count\":42,\"declared_rip\":\"0x%016" PRIx64 "\"",
+		       (uint64_t)rip);
+	putchar('}');
+}
+
 static void print_outer_segments(const unsigned char *file, unsigned long size)
 {
 	static struct xnu_macho_x86_64_segment segments[MAX_OUTER_SEGMENTS];
@@ -86,6 +118,9 @@ static void print_fileset(const struct xnu_macho_x86_64_info *info,
 	       info->file_type, info->cpu_subtype, info->load_command_count,
 	       info->load_command_bytes, info->fileset_entry_count);
 	print_fixups(&info->fileset_fixups);
+	printf(",\"thread_entry\":");
+	print_thread_entry(info->fileset_thread_state64_status,
+			   info->fileset_thread_rip);
 	print_outer_segments(file, size);
 	printf(",\"kernel\":{\"file_type\":%u,\"cpu_subtype\":%u,"
 	       "\"load_command_count\":%u,\"load_command_bytes\":%u,"
@@ -96,12 +131,8 @@ static void print_fileset(const struct xnu_macho_x86_64_info *info,
 	       (uint64_t)info->kernel_entry_vmaddr);
 	print_fixups(&info->kernel_entry_fixups);
 	printf(",\"thread_entry\":");
-	if (info->kernel_entry_has_thread_state64)
-		printf("{\"source\":\"LC_UNIXTHREAD.x86_THREAD_STATE64.RIP\","
-		       "\"flavor\":4,\"count\":42,\"declared_rip\":\"0x%016" PRIx64 "\"}",
-		       (uint64_t)info->kernel_entry_thread_rip);
-	else
-		printf("null");
+	print_thread_entry(info->kernel_entry_thread_state64_status,
+			   info->kernel_entry_thread_rip);
 	printf(",\"segments\":[");
 	for (i = 0; i < info->kernel_entry_segment_count; i++) {
 		if (i)

@@ -59,9 +59,10 @@ The pinned OTA auditor also reports the nested kernel's declared
 whether the declared RIP maps to one nested executable segment and file-backed
 byte, and reports the segment and collection file offset only when that mapping
 is established. It reports the outer BootKC's thread entry separately against
-the outer segments. An absent or unsupported state is labeled
-`thread_state_unavailable`; a failed outer segment inspection is labeled
-`segments_unavailable`, distinct from `unmapped`. CI inspected the pinned BootKC and found RIP
+the outer segments. With a valid outer RIP, a failed segment inspection is
+labeled `segments_unavailable`, distinct from `unmapped`. Without a valid
+thread state, the mapping is `thread_state_unavailable`; the raw
+`fileset.outer.segment_result` remains in the report. CI inspected the pinned BootKC and found RIP
 `0xffffff00003e8000`; it does not fall within any of the 14 VM segments exposed
 for `com.apple.kernel` (whose `__TEXT` begins at `0xffffff80002e8000`). The
 auditor records this as `mapping_status: "unmapped"` rather than assuming an

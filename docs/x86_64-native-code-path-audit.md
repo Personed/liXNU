@@ -50,7 +50,9 @@ reported 204 fileset entries, 14 kernel segments, and the release string for XNU
 `9bb053cf695957c13ce4b5497490b1f24ab69fea1cdeed57138580a8235ba840`.
 Its size and SHA-1 `b3b5cf1e743efb443a1c6f8205414b633c8f8d53` match the installed
 System delta's declared result. The runner's `25G76` collection matched the
-declared delta base. See the [Intel OTA audit on head `9431670`](https://github.com/Personed/liXNU/actions/runs/46095414995/artifacts/15243167690).
+declared delta base. The complete JSON report is preserved from the
+2026-11-28 Intel job on PR head `9431670` and synthetic merge `36e13d0`.
+[Archived JSON](evidence/tahoe-intel-ota-25g342.json) · [Intel OTA run](https://github.com/Personed/liXNU/actions/runs/46095414995/job/140825507983)
 
 Reproduce both steps from the checkout with a local copy of the OTA:
 

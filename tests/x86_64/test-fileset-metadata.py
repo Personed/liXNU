@@ -258,7 +258,13 @@ def verify_fixup_extents(binary):
 
 
 def verify_system_volume_audit():
-    script = pathlib.Path(__file__).resolve().parents[2] / "scripts/x86_64/audit-tahoe-system-volume.py"
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    script = repo_root / "scripts/x86_64/audit-tahoe-system-volume.py"
+    audit_module = runpy.run_path(str(script))
+    evidence = json.loads((repo_root / "docs/evidence/tahoe-intel-ota-25g342.json").read_text(encoding="utf-8"))
+    reference = evidence["ota_boot_collection"]
+    assert reference["bytes"] == audit_module["PINNED_INTEL_OTA_BOOTKC_BYTES"], reference
+    assert reference["sha256"] == audit_module["PINNED_INTEL_OTA_BOOTKC_SHA256"], reference
     with tempfile.TemporaryDirectory() as temporary:
         root = pathlib.Path(temporary) / "System volume"
         version = root / "System/Library/CoreServices/SystemVersion.plist"
@@ -304,11 +310,12 @@ def verify_system_volume_audit():
         assert run_audit(1)["error"] == "the fileset inspector found no nested kernel segments"
 
         image = make_segmented_fileset()
+        image_sha256 = hashlib.sha256(image).hexdigest()
         collection.write_bytes(image)
         report = run_audit(0)
         assert report["audit_status"] == "accepted", report
         assert report["system_version_plist"]["sha256"] == hashlib.sha256(plist).hexdigest(), report
-        assert report["boot_kernel_collection"]["sha256"] == hashlib.sha256(image).hexdigest(), report
+        assert report["boot_kernel_collection"]["sha256"] == image_sha256, report
         assert report["boot_kernel_collection"]["bytes"] == len(image), report
         assert report["boot_kernel_collection"]["matches_pinned_intel_ota"] is False, report
         assert report["fileset"]["parser_result"] == 0, report
@@ -316,12 +323,17 @@ def verify_system_volume_audit():
         assert report["apple_provenance_verified"] is False and report["boot_verified"] is False, report
         assert collection.read_bytes() == image and version.read_bytes() == plist
 
-        audit = runpy.run_path(str(script))["audit"]
-        with patch.dict(audit.__globals__, PINNED_INTEL_OTA_BOOTKC_BYTES=len(image),
-                        PINNED_INTEL_OTA_BOOTKC_SHA256=hashlib.sha256(image).hexdigest()):
-            reference_match = {}
-            audit(root, reference_match)
-            assert reference_match["boot_kernel_collection"]["matches_pinned_intel_ota"] is True, reference_match
+        audit = audit_module["audit"]
+        for reference_bytes, reference_sha256, matches in (
+            (len(image), image_sha256, True),
+            (len(image), "0" * 64, False),
+            (len(image) + 1, image_sha256, False),
+        ):
+            with patch.dict(audit.__globals__, PINNED_INTEL_OTA_BOOTKC_BYTES=reference_bytes,
+                            PINNED_INTEL_OTA_BOOTKC_SHA256=reference_sha256):
+                comparison = {}
+                audit(root, comparison)
+                assert comparison["boot_kernel_collection"]["matches_pinned_intel_ota"] is matches, comparison
 
         plist = plistlib.dumps(product, fmt=plistlib.FMT_BINARY)
         version.write_bytes(plist)

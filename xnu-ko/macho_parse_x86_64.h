@@ -24,6 +24,8 @@ typedef unsigned long long xnu_macho_u64;
 #define XNU_MACHO_X86_64_HAS_UNCLASSIFIED_COMMANDS (1U << 4)
 #define XNU_MACHO_X86_64_IS_FILESET (1U << 5)
 #define XNU_MACHO_X86_64_HAS_KERNEL_ENTRY (1U << 6)
+/* The kernel's first load command is LC_SEGMENT_64. */
+#define XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT (1U << 7)
 
 struct xnu_macho_x86_64_segment {
 	unsigned char name[16];

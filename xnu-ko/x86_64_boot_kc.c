@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: APSL-2.0
+#include "x86_64_boot_kc.h"
+
+#ifdef __KERNEL__
+#include <linux/errno.h>
+#else
+#include <errno.h>
+#endif
+
+/* Pinned XNU's vm_param.h, MakeInc.def, boot.h and Mach-O loader.h. */
+#define STATIC_ALIAS_BASE 0xffffff8000000000ULL
+#define STATIC_IMAGE_PA 0x00100000ULL
+#define MAX_BOOT_PA 0xffffffffULL
+#define BOOT_ARGS_KC_REVISION 1U
+#define MACH_HEADER_64_BYTES 32ULL
+
+static int expected_span(struct xnu_x86_expected_mapping *mapping,
+			 const struct xnu_x86_boot_args *args,
+			 xnu_boot_u64 vmaddr, xnu_boot_u64 bytes,
+			 unsigned int permissions)
+{
+	xnu_boot_u64 pa, end = (xnu_boot_u64)args->kaddr + args->ksize;
+
+	if (vmaddr < STATIC_ALIAS_BASE ||
+	    vmaddr - STATIC_ALIAS_BASE > MAX_BOOT_PA - args->kslide)
+		return -ERANGE;
+	pa = vmaddr - STATIC_ALIAS_BASE + args->kslide;
+	if (pa < args->kaddr || pa >= end || bytes > end - pa)
+		return -ERANGE;
+	*mapping = (struct xnu_x86_expected_mapping) {
+		.va = STATIC_ALIAS_BASE | pa,
+		.pa = pa,
+		.size = bytes,
+		.permissions = permissions,
+		.permission_mask = permissions | XNU_X86_PAGE_USER,
+	};
+	return 0;
+}
+
+int xnu_x86_boot_kc_validate(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr)
+{
+	const unsigned int flags = XNU_MACHO_X86_64_IS_FILESET |
+				   XNU_MACHO_X86_64_HAS_KERNEL_ENTRY |
+				   XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT;
+	const struct xnu_macho_x86_64_fixup_extent *fixups;
+	const struct xnu_macho_x86_64_segment *first;
+	struct xnu_x86_expected_mapping mappings[3];
+	xnu_boot_u64 kernel_header, delta;
+	unsigned int i;
+	int err;
+
+	if (!snapshot || !fileset)
+		return -EINVAL;
+	err = xnu_x86_boot_layout_validate(args, layout);
+	if (err)
+		return err;
+	fixups = &fileset->fileset_fixups;
+	if (args->Revision != BOOT_ARGS_KC_REVISION ||
+	    (fileset->inspection_flags & flags) != flags ||
+	    !fixups->datasize || fileset->kernel_entry_fixups.datasize)
+		return -EOPNOTSUPP;
+	if (!args->KC_hdrs_vaddr || args->KC_hdrs_vaddr > MAX_BOOT_PA ||
+	    (args->kslide && STATIC_IMAGE_PA + args->kslide != args->kaddr))
+		return -ERANGE;
+
+	/* XNU obtains the outer slide from the mapped __TEXT header. */
+	err = expected_span(&mappings[0], args, outer_text_vmaddr,
+			    MACH_HEADER_64_BYTES + fileset->load_command_bytes,
+			    XNU_X86_PAGE_WRITE);
+	if (err)
+		return err;
+	if (mappings[0].pa != args->KC_hdrs_vaddr)
+		return -ERANGE;
+
+	/* The first embedded command is a segment describing the inner header. */
+	first = &fileset->segments[0];
+	kernel_header = MACH_HEADER_64_BYTES + fileset->kernel_entry_sizeofcmds;
+	if (!fileset->kernel_entry_segment_count ||
+	    first->vmaddr != fileset->kernel_entry_vmaddr ||
+	    first->fileoff != fileset->kernel_entry_fileoff ||
+	    kernel_header > first->filesize || kernel_header > first->vmsize)
+		return -ENOEXEC;
+	err = expected_span(&mappings[1], args, first->vmaddr, kernel_header,
+			    XNU_X86_PAGE_WRITE);
+	if (err)
+		return err;
+
+	/* Use the LINKEDIT-relative delta, never dataoff relative to __TEXT. */
+	if (fixups->dataoff < fixups->linkedit_fileoff)
+		return -ENOEXEC;
+	delta = fixups->dataoff - fixups->linkedit_fileoff;
+	if (delta > fixups->linkedit_filesize ||
+	    fixups->datasize > fixups->linkedit_filesize - delta ||
+	    delta > fixups->linkedit_vmsize ||
+	    fixups->datasize > fixups->linkedit_vmsize - delta ||
+	    delta > ~(xnu_boot_u64)0 - fixups->linkedit_vmaddr)
+		return -ENOEXEC;
+	err = expected_span(&mappings[2], args, fixups->linkedit_vmaddr + delta,
+			    fixups->datasize, 0);
+	if (err)
+		return err;
+
+	for (i = 0; i < sizeof(mappings) / sizeof(mappings[0]); i++) {
+		err = xnu_x86_page_table_check_mapping(snapshot, layout->carveout_pa,
+						       layout->carveout_size,
+						       &mappings[i]);
+		if (err)
+			return err;
+	}
+	return 0;
+}

@@ -156,6 +156,7 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 	if (layout_version != MANIFEST_LAYOUT_VERSION || plan_version != MANIFEST_PLAN_VERSION ||
 	    source_size != source->size || source_size > UINT_MAX ||
 	    reservation_size != bytes || reservation_align != SZ_2M ||
+	    !base || !IS_ALIGNED(base, reservation_align) ||
 	    image_offset != BOOTKC_IMAGE_OFFSET || image_size != BOOTKC_IMAGE_BYTES ||
 	    image_offset > bytes || image_size > bytes - image_offset)
 		goto out;

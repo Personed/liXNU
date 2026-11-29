@@ -171,8 +171,9 @@ def main():
     ]
     positions = []
     for heading in headings:
-        if heading not in text:
-            fail(f"package missing structural heading: {heading}")
+        count = text.count(heading)
+        if count != 1:
+            fail(f"structural heading must appear exactly once ({count} occurrences): {heading}")
         positions.append(text.index(heading))
     if positions != sorted(positions):
         fail("copyable draft, readiness snapshot, checklist, and boundary are out of order")

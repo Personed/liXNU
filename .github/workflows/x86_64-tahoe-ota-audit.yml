@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/x86_64-tahoe-ota-audit.yml"
       - "scripts/x86_64/audit-tahoe-ota.py"
+      - "scripts/x86_64/audit-tahoe-system-volume.py"
       - "scripts/x86_64/inspect_bootkc_fixups.py"
       - "tests/x86_64/test-audit-tahoe-ota.py"
       - "tests/x86_64/test-inspect-bootkc-fixups.py"

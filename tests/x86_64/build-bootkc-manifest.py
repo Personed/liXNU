@@ -167,6 +167,9 @@ def build_real_manifest(report, collection_path):
     if (collection["path"] != OTA_AUDIT["BOOT_MEMBER"]
             or (collection["bytes"], collection["sha256"]) != PINNED_COLLECTION):
         raise ValueError("the inventory does not identify the pinned Intel BootKC")
+    outer = collection["fileset"].get("outer", {})
+    if not outer.get("segments"):
+        raise ValueError("regenerate the OTA inventory with audit-tahoe-ota.py and the current --fileset-inspector")
 
     planned = PLAN(report, CANONICAL_SLIDE, CANONICAL_SLIDE, PLANNER_RESERVE)
     boot = planned["boot_args_fields"]
@@ -188,7 +191,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     profile = parser.add_mutually_exclusive_group(required=True)
     profile.add_argument("--metadata", type=Path, help="synthetic fixture metadata")
-    profile.add_argument("--inventory", type=Path, help="verified Intel Tahoe OTA audit JSON")
+    profile.add_argument("--inventory", type=Path,
+                         help="fresh Intel OTA audit JSON with the full outer segment inventory")
     parser.add_argument("--collection", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--mutate", default="valid",

@@ -109,13 +109,13 @@ elif [[ $manifest_profile == real ]]; then
   install -m 0600 "$BOOTKC_REAL_COLLECTION" "$collection"
   python3 "$repo/tests/x86_64/build-bootkc-manifest.py" --inventory "$BOOTKC_REAL_INVENTORY" \
     --collection "$collection" --output "$manifest"
-  python3 - "$manifest" "$stage/rootfs/manifest-cases/wrong-image-digest" \
-    "$stage/rootfs/collection.sha256" "$BOOTKC_REAL_STAGED_SHA256" <<'PY'
+  python3 - "$manifest" "$stage/rootfs/collection.sha256" "$BOOTKC_REAL_STAGED_SHA256" <<'PY'
 from pathlib import Path
 import struct
 import sys
 
-blob = bytearray(Path(sys.argv[1]).read_bytes())
+manifest = Path(sys.argv[1])
+blob = manifest.read_bytes()
 header = struct.Struct('<8sIIII')
 entry = struct.Struct('<IIQQQ')
 if header.unpack_from(blob) != (b'LIXNUBM1', 2, 184, entry.size, 621):
@@ -125,14 +125,26 @@ fills = [item for item in operations if item[0] == 2]
 if len(operations) != 621 or fills != [(2, 0, 0x3301000, 12288, 0)] or sum(item[0] == 1 for item in operations) != 620:
     raise SystemExit('expected 620 copies and the pinned 12 KiB gap in the real manifest')
 digest = blob[152:184].hex()
-if digest != sys.argv[4]:
+if digest != sys.argv[3]:
     raise SystemExit('manifest image digest differs from the verified whole-image staging run')
-Path(sys.argv[3]).write_text(blob[64:96].hex() + '\n')
+Path(sys.argv[2]).write_text(blob[64:96].hex() + '\n')
 print('Expected staged image SHA-256:', digest)
 # The guest supplies the mutated manifest's own hash, isolating the final
 # image digest check from the manifest-integrity check.
-blob[152] ^= 1
-Path(sys.argv[2]).write_bytes(blob)
+wrong_digest = bytearray(blob)
+wrong_digest[152] ^= 1
+manifest.with_name('wrong-image-digest').write_bytes(wrong_digest)
+
+missing_byte = bytearray(blob)
+gap_offset = 184 + entry.size * operations.index(fills[0])
+struct.pack_into('<QQ', missing_byte, gap_offset + 8, 0x3301001, 12287)
+manifest.with_name('gap-coverage').write_bytes(missing_byte)
+
+outer = struct.unpack_from('<Q', blob, 104)[0]
+_, _, start, size, _ = next(op for op in operations if op[0] == 1 and op[2] <= outer < op[2] + op[3])
+crossing = bytearray(blob)
+struct.pack_into('<Q', crossing, 128, start + size - outer + 1)
+manifest.with_name('crosses-copy').write_bytes(crossing)
 PY
   touch "$stage/rootfs/real-manifest"
 fi
@@ -263,6 +275,20 @@ if [ -f /collection.sha256 ]; then
   esac
   test ! -e /sys/module/carveout_probe
   if [ -f /real-manifest ]; then
+    for case_name in gap-coverage crosses-copy; do
+      /bin/busybox cp "/manifest-cases/$case_name" /lib/firmware/lixnu/bootkc-manifest.bin
+      case_sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
+      if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=${case_sum%% *}" 2>&1); then
+        echo "unexpected successful v2 manifest staging with $case_name"
+        exit 1
+      fi
+      case "$error" in
+        *'Invalid argument'*) ;;
+        *) echo "$error"; exit 1 ;;
+      esac
+      test ! -e /sys/module/carveout_probe
+      echo "LIXNU_BOOTKC_V2_REJECT case=$case_name"
+    done
     /bin/busybox cp /manifest-cases/wrong-image-digest /lib/firmware/lixnu/bootkc-manifest.bin
     case_sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
     if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=${case_sum%% *}" 2>&1); then
@@ -361,6 +387,8 @@ if [[ $manifest_profile == real ]]; then
     echo 'expected four successful readbacks of the full v2 image digest' >&2
     exit 1
   fi
+  grep -Fx 'LIXNU_BOOTKC_V2_REJECT case=gap-coverage' "$stage/serial.txt" >/dev/null
+  grep -Fx 'LIXNU_BOOTKC_V2_REJECT case=crosses-copy' "$stage/serial.txt" >/dev/null
 fi
 if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   grep -F 'LIXNU_FKI_CONTIG_VM_PASS' "$stage/serial.txt" >/dev/null

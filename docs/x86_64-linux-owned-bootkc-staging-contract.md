@@ -50,9 +50,12 @@ header, embedded kernel header, and fixup blob. The owner requires each of
 these ranges to fit inside a copy operation and compares the SHA-256 of the
 entire readback image with the planner rehearsal. The VM harness also compares
 the manifest digest with the hash of the separate whole-image staging input.
-An omitted final copy byte
-must differ from its poisoned destination even when the source byte is zero.
+An omitted final copy byte must differ from its poisoned destination even when
+the source byte is zero.
 The version 1 synthetic profile retains its nonzero end-marker fixtures.
+To generate the real manifest locally, regenerate the audit JSON with the
+current fileset inspector using the [OTA audit recipe](x86_64-native-code-path-audit.md#build-and-collection-evidence).
+The archived evidence JSON predates the full outer segment inventory.
 
 ### Client-driven placement staging
 

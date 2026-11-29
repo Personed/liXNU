@@ -19,8 +19,10 @@ zeroes in decimal values do not imply octal.
 `LIMIT` is an exclusive physical upper bound. Size and
 limit must be page-aligned, alignment must be a power of two at least one page,
 and the limit must be at most 4 GiB. Invalid, duplicate, or unsatisfiable
-requests never fall back to an unbounded reservation. Only the first argument
-is considered. With no valid reservation, acquisition returns `-ENODEV`.
+requests never fall back to an unbounded reservation. A duplicate argument
+disables leasing even when the first reservation was physically successful; the
+memory remains reserved but no lease is exposed. With no valid reservation, or
+after a duplicate disables the lease, acquisition returns `-ENODEV`.
 
 The pinned Linux startup calls the handler after `setup_arch()` has populated
 memblock and before the buddy allocator starts. The handler asks memblock for a
@@ -58,7 +60,7 @@ guests with Intel and AMD virtual CPU identities. The GPL test module verifies a
 reserved, writes and reads the full extent, scrubs it, checks exclusive and
 concurrent acquisition, rejects modified and stale leases, and reacquires the
 same extent with a new generation. Separate boots exercise missing arguments,
-duplicate arguments, signed positive values, decimal values with leading zeroes,
+duplicate arguments failing closed, signed positive values, decimal values with leading zeroes,
 invalid alignment and ceiling, and an unavailable range.
 Each successful guest unloads the probe and powers off.
 

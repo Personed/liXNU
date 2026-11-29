@@ -101,6 +101,7 @@ valid='lixnu_reserve=0x08000000:0x200000:0x3e800000'
 run_case valid_intel valid "$valid probe_vendor=GenuineIntel" Haswell
 run_case valid_amd valid "$valid probe_vendor=AuthenticAMD" qemu64
 run_case absent invalid 'expect_fallback_error=enodev'
+run_case duplicate invalid 'expect_fallback_error=enodev lixnu_reserve=0x08000000:0x200000:0x3e800000 lixnu_reserve=0x04000000:0x200000:0x3e800000'
 run_case undersized invalid 'expect_fallback_error=erange lixnu_reserve=0x04000000:0x200000:0x3e800000'
 run_case unavailable invalid 'expect_fallback_error=enodev lixnu_reserve=0x1000:0x1000:0x2000'
 run_case above_aperture invalid 'expect_fallback_error=erange lixnu_reserve=0x08000000:0x200000:0x100000000' qemu64 2048

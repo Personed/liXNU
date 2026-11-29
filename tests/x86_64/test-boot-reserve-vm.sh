@@ -71,7 +71,7 @@ run_case valid_intel 'LIXNU_BOOT_RESERVE_PASS' "$valid probe_vendor=GenuineIntel
 run_case positive_prefixes 'LIXNU_BOOT_RESERVE_PASS' 'lixnu_reserve=+0x08000000:+02097152:+0X3e800000'
 run_case decimal_leading_zero 'LIXNU_BOOT_RESERVE_PASS' 'lixnu_reserve=0134217728:02097152:01048576000'
 run_case valid_amd 'LIXNU_BOOT_RESERVE_PASS' "$valid probe_vendor=AuthenticAMD" qemu64
-run_case duplicate 'LIXNU_BOOT_RESERVE_PASS' "$valid lixnu_reserve=0x04000000:0x200000:0x3e800000"
+run_case duplicate 'LIXNU_BOOT_RESERVE_ABSENT_PASS' "expect_absent=1 $valid lixnu_reserve=0x04000000:0x200000:0x3e800000"
 run_case absent 'LIXNU_BOOT_RESERVE_ABSENT_PASS' 'expect_absent=1'
 run_case bad_alignment 'LIXNU_BOOT_RESERVE_ABSENT_PASS' 'expect_absent=1 lixnu_reserve=0x08000000:0x300000:0x3e800000'
 run_case double_sign 'LIXNU_BOOT_RESERVE_ABSENT_PASS' 'expect_absent=1 lixnu_reserve=++0x08000000:0x200000:0x3e800000'

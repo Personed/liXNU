@@ -19,7 +19,7 @@ At most one lease is active at a time. A held lease makes later acquisition fail
 The early-reservation path is a fallback only when all of these conditions hold:
 
 1. the host is x86_64 and runs a kernel built from the audited patched source profile;
-2. the kernel command line contains one valid opt-in `lixnu_reserve=SIZE:ALIGN:LIMIT` argument;
+2. the kernel command line contains exactly one valid opt-in `lixnu_reserve=SIZE:ALIGN:LIMIT` argument, and duplicate arguments disable leasing fail-closed;
 3. the provider acquired a memblock reservation before the buddy allocator started and exported the lease API;
 4. Kbuild evidence for that exact kernel shows that the runtime page-search wrapper needed by the normal FKI path is unavailable, or another explicitly documented compile-time allocator condition selects this fallback;
 5. the selected artifact profile requires a physically contiguous extent compatible with the reservation.

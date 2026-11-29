@@ -112,3 +112,4 @@ run_case duplicate invalid 'expect_fallback_error=enodev lixnu_reserve=0x0800000
 run_case undersized invalid 'expect_fallback_error=erange lixnu_reserve=0x04000000:0x200000:0x3e800000'
 run_case unavailable invalid 'expect_fallback_error=enodev lixnu_reserve=0x1000:0x1000:0x2000'
 run_case above_aperture invalid 'expect_fallback_error=erange lixnu_reserve=0x08000000:0x200000:0x100000000' qemu64 2048
+run_case crossing_aperture invalid 'expect_fallback_error=erange lixnu_reserve=0x08000000:0x200000:0x40400000' qemu64 2048

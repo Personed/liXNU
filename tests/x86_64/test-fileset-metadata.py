@@ -6,10 +6,12 @@ import hashlib
 import json
 import pathlib
 import plistlib
+import runpy
 import struct
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 MH_MAGIC_64 = 0xFEEDFACF
 CPU_TYPE_X86_64 = 0x01000007
@@ -308,10 +310,18 @@ def verify_system_volume_audit():
         assert report["system_version_plist"]["sha256"] == hashlib.sha256(plist).hexdigest(), report
         assert report["boot_kernel_collection"]["sha256"] == hashlib.sha256(image).hexdigest(), report
         assert report["boot_kernel_collection"]["bytes"] == len(image), report
+        assert report["boot_kernel_collection"]["matches_pinned_intel_ota"] is False, report
         assert report["fileset"]["parser_result"] == 0, report
         assert report["fileset"]["kernel"]["segments"], report
         assert report["apple_provenance_verified"] is False and report["boot_verified"] is False, report
         assert collection.read_bytes() == image and version.read_bytes() == plist
+
+        audit = runpy.run_path(str(script))["audit"]
+        with patch.dict(audit.__globals__, PINNED_INTEL_OTA_BOOTKC_BYTES=len(image),
+                        PINNED_INTEL_OTA_BOOTKC_SHA256=hashlib.sha256(image).hexdigest()):
+            reference_match = {}
+            audit(root, reference_match)
+            assert reference_match["boot_kernel_collection"]["matches_pinned_intel_ota"] is True, reference_match
 
         plist = plistlib.dumps(product, fmt=plistlib.FMT_BINARY)
         version.write_bytes(plist)

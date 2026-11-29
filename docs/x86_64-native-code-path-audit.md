@@ -44,10 +44,13 @@ and payload containers visible in the ZIP directory. A delta requires the
 matching base. Files inside payload containers and the collection selected by
 an installed System volume require separate inspection.
 
-The Intel CI job also inspects the exact BootKC in the OTA's `AssetData/boot`
-area with `xnu-fileset-metadata`. Its report records the member's SHA-256,
-Mach-O structure and any XNU release strings. The OTA boot member and the
-collection created for the installed System have separate provenance.
+The Intel CI job accepted the BootKC in the OTA's `AssetData/boot` area and
+reported 204 fileset entries, 14 kernel segments, and the release string for XNU
+`12377.161.15.701.48~2`. The member is 67,600,384 bytes and has SHA-256
+`9bb053cf695957c13ce4b5497490b1f24ab69fea1cdeed57138580a8235ba840`.
+Its size and SHA-1 `b3b5cf1e743efb443a1c6f8205414b633c8f8d53` match the installed
+System delta's declared result. The runner's `25G76` collection matched the
+declared delta base. See the [Intel OTA audit on head `9431670`](https://github.com/Personed/liXNU/actions/runs/46095414995/artifacts/15243167690).
 
 Reproduce both steps from the checkout with a local copy of the OTA:
 
@@ -124,10 +127,12 @@ python3 scripts/x86_64/audit-tahoe-system-volume.py \
 
 Record the liXNU commit and the JSON report with both hashes. The audit exits
 zero only if the inspector reports `status=accepted`, `parser_result=0`, and a
-nonempty nested kernel segment list. The plist establishes the version reported
-by the supplied volume. Record Apple installer or sealed volume provenance in
-the acceptance record. Keep the paired files on the operator's machine and
-share only the reviewed metadata and hashes. Use this evidence to compare the
-25G342 layout against the loader and handoff contract. The normal x86 module retains its
-refusal until the loader, context transaction, exception and syscall ownership,
-and return paths have their own reviewed evidence.
+nonempty nested kernel segment list. `matches_pinned_intel_ota` reports whether
+the collection snapshot matches the OTA reference by size and SHA-256. For a
+different digest, retain the observed hash and investigate the collection's
+origin before using it as a reference. Record Apple installer or sealed volume
+provenance in the acceptance record. Keep the paired files on the operator's
+machine and share the reviewed metadata and hashes. Use this evidence to compare
+the 25G342 layout against the loader and handoff contract. The normal x86 module
+retains its refusal until the loader, context transaction, exception and syscall
+ownership, and return paths have their own reviewed evidence.

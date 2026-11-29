@@ -34,6 +34,10 @@ release string. Use `unavailable` for an unreadable or missing config. Retain re
 and hashes. Keep system images, firmware, credentials, serial numbers, and private disk contents out of
 the repository and shared evidence.
 
+For a prepared Tahoe System volume, retain the read-only BootKC audit report
+with the run record. It includes the collection hash and its match status
+against the pinned Intel OTA reference. [System volume audit](x86_64-native-code-path-audit.md#next-step)
+
 ## Record the furthest verified stage
 
 Use `pass`, `fail`, or `not run` for each stage. For each pass or failure, link the corresponding log

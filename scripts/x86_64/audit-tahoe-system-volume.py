@@ -20,6 +20,9 @@ TARGET_VERSION = "26.7.3"
 TARGET_BUILD = "25G342"
 VERSION_PLIST = "System/Library/CoreServices/SystemVersion.plist"
 BOOT_COLLECTION = "System/Library/KernelCollections/BootKernelExtensions.kc"
+# Verified in the Intel OTA audit for 25G76 → 25G342 (liXNU #222).
+PINNED_INTEL_OTA_BOOTKC_BYTES = 67_600_384
+PINNED_INTEL_OTA_BOOTKC_SHA256 = "9bb053cf695957c13ce4b5497490b1f24ab69fea1cdeed57138580a8235ba840"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -65,6 +68,10 @@ def inspect_collection(root, collection_report):
         collection = scratch / "BootKernelExtensions.kc"
         with collection.open("xb") as destination:
             collection_report.update(snapshot(root, BOOT_COLLECTION, 1 << 30, destination))
+        collection_report["matches_pinned_intel_ota"] = (
+            collection_report["bytes"] == PINNED_INTEL_OTA_BOOTKC_BYTES
+            and collection_report["sha256"] == PINNED_INTEL_OTA_BOOTKC_SHA256
+        )
         helper = scratch / "xnu-fileset-metadata"
         try:
             subprocess.run([

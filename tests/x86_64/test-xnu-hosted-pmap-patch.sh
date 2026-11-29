@@ -76,17 +76,24 @@ if grep -q 'return FALSE;' "$STAGE/kdp-native.c"; then
   exit 1
 fi
 # The KDP caller ignores setmode's return, so registration must be guarded too.
-python3 - "$KDP" <<'PY'
+sed -n '/^kdp_init(void)$/,/^}$/p' "$KDP" > "$STAGE/kdp-init.c"
+"${CC:-cc}" -E -P -x c -D__x86_64__ -DCONFIG_SERIAL_KDP=1 \
+  -DXNU_LINUX_HOSTED_PMAP "$STAGE/kdp-init.c" > "$STAGE/kdp-init-hosted.c"
+"${CC:-cc}" -E -P -x c -D__x86_64__ -DCONFIG_SERIAL_KDP=1 \
+  "$STAGE/kdp-init.c" > "$STAGE/kdp-init-native.c"
+python3 - "$STAGE/kdp-init-hosted.c" "$STAGE/kdp-init-native.c" <<'PY'
 import sys
 from pathlib import Path
 
-source = Path(sys.argv[1]).read_text()
-guard = ("#if defined(XNU_LINUX_HOSTED_PMAP)\n"
-         "\t/* Do not register a serial transport without a host-owned UART. */\n"
-         "\treturn;\n#endif")
-start = source.index(guard)
-assert start < source.index("kdp_register_link(NULL, kdp_serial_setmode);", start)
-assert start < source.index("kdp_register_send_receive(kdp_serial_send, kdp_serial_receive);", start)
+hosted, native = (Path(path).read_text() for path in sys.argv[1:])
+marker = 'kprintf("Initializing serial KDP\\n");'
+for source in (hosted, native):
+    assert source.count(marker) == 1
+    start = source.index(marker)
+    assert start < source.index("kdp_register_link(NULL, kdp_serial_setmode);", start)
+    assert start < source.index("kdp_register_send_receive(kdp_serial_send, kdp_serial_receive);", start)
+assert hosted[:hosted.index(marker)].rstrip().endswith("return;")
+assert not native[:native.index(marker)].rstrip().endswith("return;")
 PY
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes \
   -I"$STAGE/osfmk" "$REPO/tests/x86_64/test-xnu-hosted-boot-memory.c" \

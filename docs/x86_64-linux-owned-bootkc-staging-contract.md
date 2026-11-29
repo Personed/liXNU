@@ -17,10 +17,10 @@ One owner instance owns one allocation and one staging transaction. The owner mu
 The transaction lifetime is:
 
 1. **Acquire:** allocate pages with the profile-specific allocator and validate alignment, physical bounds, DMA32 containment, and the pinned BootKC layout for the actual base before any staging write.
-2. **Open:** bind the allocation to one source identity and one placement plan. Reject a second concurrent transaction rather than sharing or reusing the allocation.
-3. **Stage:** accept input bytes through the bounded input channel, write file-backed spans, and write explicit zero-fill.
-4. **Close writes:** close the generation to further mutation. Late writes or writes after close must fail without changing memory.
-5. **Validate:** read back the staged image and compare it with the source identity and plan.
+2. **Open:** bind the allocation to one source identity and, for placement-aware staging, one placement plan. Reject a second concurrent transaction rather than sharing or reusing the allocation.
+3. **Stage:** ingest input bytes through the bounded input profile and produce the staged image required by that profile.
+4. **Close input:** end mutation before validation. In the firmware-direct profile this is the module-internal end of copying; in the client-driven profile the owner closes the generation and late writes or writes after close must fail without changing memory.
+5. **Validate:** read back the staged image and compare it with the source identity and, when applicable, plan.
 6. **Release:** after evidence capture, close the transaction exactly once and release or return the full allocation. After any refusal or initialization/copy/validation failure, the owner must fail closed and clean up before reporting the error.
 
 If cleanup or release cannot be proven, the owner must retain the allocation, keep the generation closed, mark the transaction failed, and prevent unloading or reuse rather than leaking references or exposing a partial image as valid. When release is possible there is no prior-content rollback obligation because the pages are exclusively owned test memory.
@@ -33,7 +33,7 @@ Two input profiles must remain distinct.
 
 The initial proof may use `request_firmware_direct` inside a disposable VM. In that profile the image is generated and verified outside the guest, supplied as one firmware blob, and copied inside the kernel owner without an open device, mmap, or concurrent userspace writer. A misc-device interface is not required for this isolated proof because userspace has no live access to the transaction after module load.
 
-The firmware-direct proof is narrower than the full staging contract: the owner must hold the firmware reference for the copy lifetime, validate the allocation/reservation before copying, poison the image range, copy the exact firmware bytes, compare readback before release, and fail closed on refusal or copy mismatch. It proves Linux-owned memory copy/readback for one immutable input blob. It does not yet prove a client-controlled placement protocol or concurrent-access lifetime rules.
+The firmware-direct proof is narrower than the full staging contract: the owner must hold the firmware reference for the copy lifetime, validate the allocation/reservation before copying, poison the image range, copy the exact firmware bytes, compare readback before release, and fail closed on refusal or copy mismatch. It proves Linux-owned memory copy/readback for one immutable input blob. Because the firmware image is already materialized, its zero bytes are input data rather than proof that the owner generated zero-fill. It does not yet prove placement application, owner-generated zero-fill, a client-controlled placement protocol, or concurrent-access lifetime rules.
 
 ### Client-driven placement staging
 
@@ -53,17 +53,24 @@ Before copying, each profile must bind the owner to source identity: byte length
 
 ## Validation obligations
 
-The owner validates the allocation and placement commands before writes. The harness validates the contents after writes. Validation must not treat a successful copy system call as proof of correctness.
+The owner validates the allocation and applicable placement commands before writes. The harness validates the contents after writes. Validation must not treat a successful copy system call as proof of correctness.
 
-Before staging:
+Common obligations before staging:
 
 - the base must be nonzero, aligned to the required allocation boundary, inside DMA32, below the effective aperture used by the layout validator, and able to contain the full allocated extent without overflow;
 - the pinned layout validator must accept the synthetic boot metadata for the actual base and allocation size;
-- every placement must stay inside `kaddr..kaddr+ksize` and inside the owned extent, with no unplanned physical or file overlap;
 - the source length and hash must match the inventory or synthetic fixture identity.
 
-During and after staging:
+Firmware-direct whole-image proof:
 
+- before copying, the owner must poison the destination image range with a nonzero pattern so an unwritten byte cannot pass as copied data;
+- the copied length must cover the exact firmware image, including nonzero end markers or stronger end-of-image patterns;
+- readback must compare every byte of the image before release;
+- the proof must report that zero bytes in the firmware image are copied input data, not owner-generated zero-fill evidence.
+
+Placement-aware staging adds these obligations:
+
+- every placement must stay inside `kaddr..kaddr+ksize` and inside the owned extent, with no unplanned physical or file overlap;
 - before any planned bytes are written, the owner must poison the staging image range with a nonzero pattern so freshly allocated or accidentally zero memory cannot hide a missing zero-fill operation;
 - file-backed bytes must be copied to the planned destinations;
 - every zero-fill range must be written explicitly, even when freshly allocated memory is expected to be zero;

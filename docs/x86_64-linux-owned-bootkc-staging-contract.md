@@ -29,11 +29,12 @@ If cleanup or release cannot be proven, the owner must retain the allocation, ke
 
 The first harness must use a bounded test-only misc-device interface with copy-in/copy-out operations. This is deliberately narrower than a memory-mapping interface: file descriptor lifetime, module unload, aliases, and unmap ordering do not have to be invented before the copy bridge is validated. A production-like `/dev/mem` path is not acceptable evidence because it bypasses ownership and lifetime enforcement.
 
-The interface contract has four operation classes:
+The interface contract has five operation classes:
 
 - **Open** starts a generation and binds source length, source SHA-256, plan version, reservation base/size, slide, and a bounded placement table supplied by the client.
 - **Write** copies one bounded chunk from userspace into the allocation. Each chunk must belong to a file-backed range in the bound placement table; the owner rejects out-of-range spans, unknown generations, overlapping write commands, and writes after close.
 - **Zero-fill** asks the owner to zero an explicit range belonging to a planned zero-fill range. Relying on freshly allocated memory being zero is invalid.
+- **Close writes** seals the generation without releasing the allocation. It is the explicit transition that makes later writes fail while preserving the memory needed for readback.
 - **Readback** copies bytes out for userspace inspection after writes close. Readback does not mutate the transaction and is the evidence input for independent comparison.
 
 Variable-length chunks are an implementation detail, but every chunk must have a generation, destination offset or span identifier, and length. A partial copy is not a valid staged image, and an error anywhere invalidates the whole transaction.

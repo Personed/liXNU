@@ -15,7 +15,8 @@ trap 'rm -rf -- "$stage"' EXIT
 test -s "$kernel" && test -x "$busybox"
 
 mkdir -p "$stage/module" "$stage/rootfs"/{bin,dev,proc,sys}
-cp "$repo/tests/x86_64/boot-reservation/"{Makefile,lixnu_boot_reserve_test.c} "$stage/module/"
+cp "$repo/tests/x86_64/boot-reservation/lixnu_boot_reserve_test.c" "$stage/module/"
+printf 'obj-m += lixnu_boot_reserve_test.o\n' > "$stage/module/Makefile"
 make -C "$kdir" ARCH=x86_64 M="$stage/module" modules
 install -m 0755 "$busybox" "$stage/rootfs/bin/busybox"
 install -m 0644 "$stage/module/lixnu_boot_reserve_test.ko" "$stage/rootfs/test.ko"

@@ -62,11 +62,15 @@ duplicate arguments, signed positive values, decimal values with leading zeroes,
 invalid alignment and ceiling, and an unavailable range.
 Each successful guest unloads the probe and powers off.
 
+A second disposable-VM harness, `tests/x86_64/test-boot-reserve-staging-vm.sh`, validates the lease-backed staging contract without changing the generic FKI allocator. Its separate test module acquires the lease, proves concurrent acquisition is rejected and stale release is refused, validates the 128 MiB extent and 2 MiB BootKC alignment, always performs and verifies complete initial zeroing, stages the digest-bound synthetic whole image and firmware+manifest inputs, validates malformed/overlap/digest negatives before writes, scrubs the full extent, releases the exact generation, and only then unloads. Small 4 KiB/2 MiB allocation controls continue through `alloc_pages_exact` and do not consume the lease. Host-side validation ties every successful or rejected transaction to the same physical address and generation. The harness boots absent, undersized, and unavailable reservation profiles as fail-closed negatives and uses a deterministic synthetic misaligned lease to prove consumer-side 2 MiB alignment refusal. This is still synthetic staging evidence only: it does not integrate `fki_contig_alloc`, execute XNU, apply fixups, install real page tables, or validate physical hardware.
+
 To repeat with a disposable, unmodified upstream source checkout:
 
 ```sh
 bash tests/x86_64/build-boot-reserve-test-kernel.sh /tmp/linux-6.12 /tmp/linux-build
 bash tests/x86_64/test-boot-reserve-vm.sh /tmp/linux-build \
+  /tmp/linux-build/arch/x86/boot/bzImage "$(command -v busybox)"
+bash tests/x86_64/test-boot-reserve-staging-vm.sh /tmp/linux-build \
   /tmp/linux-build/arch/x86/boot/bzImage "$(command -v busybox)"
 ```
 

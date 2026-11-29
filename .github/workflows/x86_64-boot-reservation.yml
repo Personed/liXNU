@@ -8,6 +8,13 @@ on:
       - 'tests/x86_64/boot-reservation/**'
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
       - 'tests/x86_64/test-boot-reserve-vm.sh'
+      - 'tests/x86_64/test-boot-reserve-staging-vm.sh'
+      - 'tests/x86_64/validate-boot-reserve-staging.py'
+      - 'tests/x86_64/build-bootkc-staged-image.py'
+      - 'tests/x86_64/build-bootkc-manifest.py'
+      - 'tests/x86_64/carveout-probe/bootkc_*'
+      - 'xnu-ko/x86_64_boot_args.*'
+      - 'xnu-ko/x86_64_boot_layout.*'
       - '.github/workflows/x86_64-boot-reservation.yml'
   pull_request:
     paths:
@@ -15,6 +22,13 @@ on:
       - 'tests/x86_64/boot-reservation/**'
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
       - 'tests/x86_64/test-boot-reserve-vm.sh'
+      - 'tests/x86_64/test-boot-reserve-staging-vm.sh'
+      - 'tests/x86_64/validate-boot-reserve-staging.py'
+      - 'tests/x86_64/build-bootkc-staged-image.py'
+      - 'tests/x86_64/build-bootkc-manifest.py'
+      - 'tests/x86_64/carveout-probe/bootkc_*'
+      - 'xnu-ko/x86_64_boot_args.*'
+      - 'xnu-ko/x86_64_boot_layout.*'
       - '.github/workflows/x86_64-boot-reservation.yml'
 
 jobs:
@@ -36,3 +50,5 @@ jobs:
         run: bash tests/x86_64/build-boot-reserve-test-kernel.sh "$RUNNER_TEMP/linux-6.12" "$RUNNER_TEMP/linux-build"
       - name: Verify the reservation and lease in disposable VMs
         run: bash tests/x86_64/test-boot-reserve-vm.sh "$RUNNER_TEMP/linux-build" "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)"
+      - name: Verify lease-backed BootKC staging in disposable VMs
+        run: bash tests/x86_64/test-boot-reserve-staging-vm.sh "$RUNNER_TEMP/linux-build" "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)"

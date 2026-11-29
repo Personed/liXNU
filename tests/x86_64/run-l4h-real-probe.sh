@@ -103,6 +103,10 @@ docker run "${docker_args[@]}" \
     grep -aq "FDRT: fsgs PASS" build/qemu.log
     grep -aq "FDRT: foreign claim/collision/release/reclaim PASS" build/qemu.log
     grep -aq "FDRT: foreign wrong-owner/non-owner rejected" build/qemu.log
+    grep -aq "FDRT: foreign invalid input rejected" build/qemu.log
+    grep -aq "FDRT: foreign legacy unclaimed compatibility PASS" build/qemu.log
+    grep -aq "FDRT: foreign multi-bit all-or-none PASS" build/qemu.log
+    grep -aq "FDRT: foreign same-bit vCPU isolation PASS" build/qemu.log
     grep -aq "FDRT: foreign bit preserved across generic poll" build/qemu.log
     grep -aq "FDRT: cross-vcpu preempt PASS" build/qemu.log
     grep -aq "FDRT: timer PASS" build/qemu.log

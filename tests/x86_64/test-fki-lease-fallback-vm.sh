@@ -90,6 +90,13 @@ run_case() {
     echo "lease fallback VM case failed: $name" >&2
     return 1
   fi
+  if [[ $name == duplicate ]] &&
+     { ! grep -F 'liXNU: bounded boot reservation base=' "$stage/$name.txt" >/dev/null ||
+       ! grep -F 'liXNU: duplicate boot reservation; lease disabled' "$stage/$name.txt" >/dev/null; }; then
+    cat "$stage/$name.txt" >&2
+    echo "duplicate reservation negative lacks exact provider evidence: $name" >&2
+    return 1
+  fi
   if [[ $mode == valid ]]; then
     python3 "$repo/tests/x86_64/validate-fki-lease-fallback.py" "$stage/$name.txt"
   else

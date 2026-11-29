@@ -62,6 +62,13 @@ run_case() {
     echo "reservation VM case failed: $name" >&2
     return 1
   fi
+  if [[ $name == duplicate ]] &&
+     { ! grep -F 'liXNU: bounded boot reservation base=' "$stage/$name.txt" >/dev/null ||
+       ! grep -F 'liXNU: duplicate boot reservation; lease disabled' "$stage/$name.txt" >/dev/null; }; then
+    cat "$stage/$name.txt" >&2
+    echo "duplicate reservation negative lacks exact provider evidence: $name" >&2
+    return 1
+  fi
   printf '%s: ' "$name"
   grep -F "$expected" "$stage/$name.txt"
 }

@@ -75,9 +75,15 @@ validates each format-11 chain's starting page and file-backed segment. A
 terminal eight-byte word can straddle a page boundary while staying in that
 segment. The one-byte stride and unsigned segment offsets follow the public
 XNU x86_64 kernel-cache walker. The summary counts words by cache level and
-records the authentication bits.
-Evaluating rebase targets requires the future placement of the relevant caches.
-[Pinned fixup structures](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/EXTERNAL_HEADERS/mach-o/fixup-chains.h) · [Pinned kernel fixup walker](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h)
+authentication. For each unauthenticated level-zero word it adds the 30-bit
+target to the primary collection's unslid base. The pinned `PE_set_kc_header()`
+selects the lowest outer segment VM address. The starts table still uses
+`__TEXT` as its reference. `target_words` distinguishes file-backed bytes,
+zero-fill, segment endpoints, gaps, overlapping segments, and arithmetic
+overflow. Authenticated words and other cache levels have separate counts.
+These are observations about the unslid collection bytes. Runtime mapping,
+slide, and fixup application have separate validation requirements.
+[Pinned fixup structures](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/EXTERNAL_HEADERS/mach-o/fixup-chains.h) · [Pinned kernel fixup walker](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h) · [Pinned primary base selection](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/pexpert/gen/kcformat.c#L78-L104)
 
 With a local System volume from `25G76`, add `--base-system-root /path/to/volume`
 to compare its BootKC with the exact base digest declared by the installed

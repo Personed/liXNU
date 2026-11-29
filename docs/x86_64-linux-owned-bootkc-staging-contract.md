@@ -27,7 +27,7 @@ If cleanup or release cannot be proven, the owner must retain the allocation, ke
 
 ## Input channel and identity
 
-The first harness should use a bounded test-only misc-device interface with copy-in/copy-out operations. This is deliberately narrower than a memory-mapping interface: file descriptor lifetime, module unload, aliases, and unmap ordering do not have to be invented before the copy bridge is validated. A production-like `/dev/mem` path is not acceptable evidence because it bypasses ownership and lifetime enforcement.
+The first harness must use a bounded test-only misc-device interface with copy-in/copy-out operations. This is deliberately narrower than a memory-mapping interface: file descriptor lifetime, module unload, aliases, and unmap ordering do not have to be invented before the copy bridge is validated. A production-like `/dev/mem` path is not acceptable evidence because it bypasses ownership and lifetime enforcement.
 
 The interface contract has four operation classes:
 
@@ -38,7 +38,7 @@ The interface contract has four operation classes:
 
 Variable-length chunks are an implementation detail, but every chunk must have a generation, destination offset or span identifier, and length. A partial copy is not a valid staged image, and an error anywhere invalidates the whole transaction.
 
-Before copying, the client and owner must agree on source identity: byte length, SHA-256, placement-plan version, reservation base/size, slide, and the exact synthetic collection or BootKC member being staged. The hash is an integrity/identity check for the test input, not a security or authenticity claim. For a real inventoried BootKC, the source must be a regular file whose size and hash match the planner inventory and must not change during staging. For the synthetic fixture, the harness must generate or transport the same single-source bytes parsed by the fixture rather than reconstructing independent constants. Recomputing the hash after staging catches a mutable or inconsistent source; a mismatch invalidates the transaction even if every copied byte happened to match.
+Before copying, the client and owner must agree on source identity: byte length, SHA-256, placement-plan version, reservation base/size, slide, and the exact synthetic collection or BootKC member being staged. The hash is an integrity/identity check for the test input, not a security or authenticity claim. For a real inventoried BootKC, the source must be a regular file whose size and hash match the planner inventory and must not change during staging. For the synthetic fixture, the harness must generate or transport the same single-source bytes parsed by the fixture rather than reconstructing independent constants. Hashing the source before and after staging can detect inconsistent input, but it is not a completeness proof for copied spans by itself; the final readback comparison remains mandatory. A mismatch invalidates the transaction even if every copied byte happened to match.
 
 ## Validation obligations
 
@@ -72,4 +72,4 @@ A successful transaction must also have a bounded lifetime. After readback evide
 
 ## Explicit non-goals
 
-This contract does not execute XNU, apply chained fixups, create or install real boot page tables, establish a boot-time lease, validate physical Intel or AMD hardware, define a stable ABI, or authorize production use. It does not prove final ownership of memory used by a real XNU boot. It only defines how the next disposable-VM harness can bridge the userspace copy validation from #281 with the Linux-owned allocation evidence from #282 while preserving conservative claims.
+This contract does not execute XNU, apply chained fixups, create or install real boot page tables, validate segment permissions in real PTEs, establish a boot-time lease, validate physical Intel or AMD hardware, define a stable ABI, or authorize production use. It does not prove final ownership of memory used by a real XNU boot. It only defines how the next disposable-VM harness can bridge the userspace copy validation from #281 with the Linux-owned allocation evidence from #282 while preserving conservative claims.

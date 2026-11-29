@@ -83,7 +83,9 @@ zero-fill or apply fixups.
 
 `BOOTKC_MANIFEST=1 tests/x86_64/test-carveout-vm.sh KDIR full` extends the
 same disposable VM with the firmware+manifest placement-aware profile defined
-in `docs/x86_64-linux-owned-bootkc-staging-contract.md`. The host builds the
+in `docs/x86_64-linux-owned-bootkc-staging-contract.md`; with
+`FKI_CONTIG_PROBE=1`, the same manifest is also applied twice inside
+FKI-owned contiguous allocations. The host builds the
 synthetic collection from the fixture's single source bytes and a versioned
 binary manifest whose destinations are offsets relative to the staged image.
 The guest verifies both digests before module load. The module validates the

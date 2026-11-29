@@ -38,7 +38,7 @@ test -s "$kernel" && test -x "$busybox" || {
 }
 
 mkdir -p "$stage/module" "$stage/rootfs"/{bin,dev,sys}
-cp "$repo/tests/x86_64/carveout-probe/"{Makefile,carveout_probe_main.c,bootkc_stage.c,bootkc_stage.h} "$stage/module/"
+cp "$repo/tests/x86_64/carveout-probe/"{Makefile,carveout_probe_main.c,bootkc_stage.c,bootkc_stage.h,bootkc_manifest.c,bootkc_manifest.h} "$stage/module/"
 cp "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout}.{c,h} "$stage/module/"
 make -C "$kdir" ARCH=x86_64 M="$stage/module" CONFIG_DEBUG_INFO_BTF_MODULES= modules
 cc -std=c11 -Wall -Wextra -Werror -I "$repo/xnu-ko" \
@@ -53,13 +53,27 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   make -C "$kdir" ARCH=x86_64 M="$stage/fki-ko" CONFIG_DEBUG_INFO_BTF_MODULES= modules
   mkdir "$stage/fki-probe"
   cp "$repo/tests/x86_64/fki-contig-probe/"{Makefile,fki_contig_probe_main.c} "$stage/fki-probe/"
-  cp "$stage/module/"{bootkc_stage.c,bootkc_stage.h,x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h} "$stage/fki-probe/"
+  cp "$stage/module/"{bootkc_stage.c,bootkc_stage.h,bootkc_manifest.c,bootkc_manifest.h,x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h} "$stage/fki-probe/"
   cp "$repo/fki-ko/fki.h" "$stage/fki-probe/"
   make -C "$kdir" ARCH=x86_64 M="$stage/fki-probe" \
     KBUILD_EXTRA_SYMBOLS="$stage/fki-ko/Module.symvers" CONFIG_DEBUG_INFO_BTF_MODULES= modules
   install -m 0644 "$stage/fki-ko/fki.ko" "$stage/rootfs/fki.ko"
   install -m 0644 "$stage/fki-probe/fki_contig_probe.ko" "$stage/rootfs/fki_contig_probe.ko"
 fi
+if [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
+  [[ $profile == full ]] || { echo "BootKC manifest staging requires the full profile" >&2; exit 1; }
+  cc -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -I "$repo/xnu-ko"     "$repo/tests/x86_64/test-x86-boot-kc.c" "$repo/xnu-ko/macho_parse_x86_64.c"     "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout,x86_64_boot_kc,x86_64_boot_ptd,x86_64_page_table_audit}.c     -o "$stage/test-x86-boot-kc"
+  "$stage/test-x86-boot-kc" --dump-collection "$stage/collection.bin"
+  "$stage/test-x86-boot-kc" --metadata > "$stage/metadata.txt"
+  mkdir -p "$stage/rootfs/lib/firmware/lixnu" "$stage/rootfs/manifest-cases"
+  install -m 0600 "$stage/collection.bin" "$stage/rootfs/lib/firmware/lixnu/bootkc-collection.bin"
+  for case_name in valid bad-version trailing zero-length moved-destination truncated; do
+    python3 "$repo/tests/x86_64/build-bootkc-manifest.py" --metadata "$stage/metadata.txt"       --collection "$stage/collection.bin" --output "$stage/manifest-$case_name.bin" --mutate "$case_name" >/dev/null
+    install -m 0600 "$stage/manifest-$case_name.bin" "$stage/rootfs/manifest-cases/$case_name"
+  done
+  sha256sum "$stage/collection.bin" | awk '{print $1}' > "$stage/rootfs/collection.sha256"
+fi
+
 if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
   [[ $profile == full ]] || { echo "BootKC staging requires the full profile" >&2; exit 1; }
   [[ ${BOOTKC_STAGED_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || {
@@ -88,6 +102,7 @@ exec </dev/console >/dev/console 2>&1
 /bin/busybox mount -t sysfs sysfs /sys
 bytes=$(/bin/busybox cat /bytes)
 stage_arg=
+fki_copy_arg=
 
 if [ -f /staged.sha256 ]; then
   expected=$(/bin/busybox cat /staged.sha256)
@@ -96,6 +111,17 @@ if [ -f /staged.sha256 ]; then
   test "$actual" = "$expected"
   echo "LIXNU_BOOTKC_SOURCE sha256=$actual"
   stage_arg=stage_bootkc=1
+  fki_copy_arg=copy_image=1
+fi
+if [ -f /collection.sha256 ]; then
+  expected=$(/bin/busybox cat /collection.sha256)
+  actual=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-collection.bin)
+  actual=${actual%% *}
+  test "$actual" = "$expected"
+  echo "LIXNU_BOOTKC_COLLECTION sha256=$actual"
+  manifest_sum=$(/bin/busybox sha256sum /manifest-cases/valid)
+  stage_arg="stage_manifest=1 manifest_sha256=${manifest_sum%% *}"
+  fki_copy_arg="copy_manifest=1 manifest_sha256=${manifest_sum%% *}"
 fi
 
 if [ "$bytes" = 2097152 ]; then
@@ -115,15 +141,54 @@ if /bin/busybox insmod /carveout_probe.ko bytes="$bytes" max_base=0; then
   exit 1
 fi
 test ! -e /sys/module/carveout_probe
-if [ -n "$stage_arg" ]; then
+if [ -f /collection.sha256 ]; then
+  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
+    echo 'unexpected successful manifest staging without manifest'
+    exit 1
+  fi
+  test ! -e /sys/module/carveout_probe
+  /bin/busybox mv /lib/firmware/lixnu/bootkc-collection.bin /lib/firmware/lixnu/bootkc-collection.saved
+  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
+    echo 'unexpected successful manifest staging with missing source'
+    exit 1
+  fi
+  test ! -e /sys/module/carveout_probe
+  printf 'truncated' > /lib/firmware/lixnu/bootkc-collection.bin
+  /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
+  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
+    echo 'unexpected successful manifest staging with truncated source'
+    exit 1
+  fi
+  test ! -e /sys/module/carveout_probe
+  /bin/busybox rm /lib/firmware/lixnu/bootkc-collection.bin
+  /bin/busybox mv /lib/firmware/lixnu/bootkc-collection.saved /lib/firmware/lixnu/bootkc-collection.bin
+  for case_name in bad-version trailing zero-length moved-destination truncated; do
+    /bin/busybox cp "/manifest-cases/$case_name" /lib/firmware/lixnu/bootkc-manifest.bin
+    case_sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
+    if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=${case_sum%% *}" 2>&1); then
+      echo "unexpected successful manifest staging with $case_name"
+      exit 1
+    fi
+    test ! -e /sys/module/carveout_probe
+  done
+  /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
+  for digest in '' abc; do
+    if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=$digest" 2>&1); then
+      echo 'unexpected successful manifest staging with a short digest'
+      exit 1
+    fi
+    test ! -e /sys/module/carveout_probe
+  done
+fi
+if [ -f /staged.sha256 ]; then
   /bin/busybox mv /lib/firmware/lixnu/staged-bootkc.bin /lib/firmware/lixnu/staged-bootkc.saved
-  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" "$stage_arg" 2>&1); then
+  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
     echo 'unexpected successful staging with missing source'
     exit 1
   fi
   test ! -e /sys/module/carveout_probe
   printf 'truncated' > /lib/firmware/lixnu/staged-bootkc.bin
-  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" "$stage_arg" 2>&1); then
+  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
     echo 'unexpected successful staging with truncated source'
     exit 1
   fi
@@ -133,7 +198,7 @@ if [ -n "$stage_arg" ]; then
 fi
 for attempt in 1 2; do
   if [ -n "$stage_arg" ]; then
-    /bin/busybox insmod /carveout_probe.ko bytes="$bytes" "$stage_arg"
+    /bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg
   else
     /bin/busybox insmod /carveout_probe.ko bytes="$bytes"
   fi
@@ -141,15 +206,18 @@ for attempt in 1 2; do
   /bin/busybox rmmod carveout_probe
   test ! -e /sys/module/carveout_probe
 done
-if [ -n "$stage_arg" ]; then
+if [ -f /staged.sha256 ]; then
   actual=$(/bin/busybox sha256sum /lib/firmware/lixnu/staged-bootkc.bin)
+  test "${actual%% *}" = "$expected"
+elif [ -f /collection.sha256 ]; then
+  actual=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-collection.bin)
   test "${actual%% *}" = "$expected"
 fi
 if [ -f /fki_contig_probe.ko ]; then
   /bin/busybox insmod /fki.ko
   if [ "$bytes" = 134217728 ]; then
-    if [ -n "$stage_arg" ]; then
-      /bin/busybox insmod /fki_contig_probe.ko expect_large=1 copy_image=1
+    if [ -n "$fki_copy_arg" ]; then
+      /bin/busybox insmod /fki_contig_probe.ko expect_large=1 $fki_copy_arg
     else
       /bin/busybox insmod /fki_contig_probe.ko expect_large=1
     fi
@@ -223,6 +291,15 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
     for base in "${fki_copies[@]}"; do
       "$stage/check-layout" "$base" 134217728
     done
+  elif [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
+    mapfile -t fki_manifests < <(sed -n 's/^.*LIXNU_FKI_BOOTKC manifest pa=\([^ ]*\) entries=[0-9]* copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected$/\1/p' "$stage/serial.txt")
+    if (( ${#fki_manifests[@]} != 2 )); then
+      echo "expected two BootKC manifest stagings through the FKI allocator" >&2
+      exit 1
+    fi
+    for base in "${fki_manifests[@]}"; do
+      "$stage/check-layout" "$base" 134217728
+    done
   fi
 fi
 
@@ -241,7 +318,7 @@ if (( index == 0 )); then
   echo "missing rejection and release sequence" >&2
   exit 1
 fi
-if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
+if [[ -n ${BOOTKC_STAGED_IMAGE:-} || ${BOOTKC_MANIFEST:-0} == 1 ]]; then
   for expected_error in -2 -22; do
     failed=0
     while [[ ${events[index]-} == stage_failed\ base=*" bytes=$bytes error=$expected_error" ]]; do
@@ -261,7 +338,7 @@ if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
 fi
 for attempt in 1 2; do
   staged=
-  if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
+  if [[ -n ${BOOTKC_STAGED_IMAGE:-} || ${BOOTKC_MANIFEST:-0} == 1 ]]; then
     staged=${events[index]-}
     index=$((index + 1))
   fi
@@ -278,6 +355,11 @@ for attempt in 1 2; do
   if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
     if [[ $staged != "staged base=$base image_bytes=67600384 readback=matched omission=detected corruption=detected" ]]; then
       echo "missing staged readback for allocation $attempt" >&2
+      exit 1
+    fi
+  elif [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
+    if [[ $staged != staged\ base=$base\ entries=*" image_bytes=67600384 copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected" ]]; then
+      echo "missing manifest staged readback for allocation $attempt" >&2
       exit 1
     fi
   fi

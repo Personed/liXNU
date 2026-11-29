@@ -6,12 +6,17 @@
 #include <linux/sizes.h>
 #include <linux/string.h>
 #include "bootkc_stage.h"
+#include "bootkc_manifest.h"
 #include "fki.h"
 
 static bool expect_large;
 module_param(expect_large, bool, 0400);
 static bool copy_image;
 module_param(copy_image, bool, 0400);
+static bool copy_manifest;
+module_param(copy_manifest, bool, 0400);
+static char *manifest_sha256;
+module_param(manifest_sha256, charp, 0400);
 
 static int exercise_region(unsigned long requested, unsigned long expected)
 {
@@ -21,6 +26,7 @@ static int exercise_region(unsigned long requested, unsigned long expected)
 	unsigned long i;
 	fki_u64 physical = 0;
 	bool image_written = false;
+	u32 manifest_entries = 0;
 	int err;
 
 	err = fki_contig_alloc(requested, &region);
@@ -45,6 +51,14 @@ static int exercise_region(unsigned long requested, unsigned long expected)
 			goto out;
 		pr_info("LIXNU_FKI_BOOTKC copied pa=%#llx bytes=%lu omission=detected readback=matched\n",
 			(unsigned long long)region.pa, BOOTKC_IMAGE_BYTES);
+	} else if (copy_manifest && expected == SZ_128M) {
+		err = test_stage_bootkc_manifest(region.va, region.pa, region.size,
+						 &image_written, manifest_sha256,
+						 &manifest_entries);
+		if (err)
+			goto out;
+		pr_info("LIXNU_FKI_BOOTKC manifest pa=%#llx entries=%u copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected\n",
+			(unsigned long long)region.pa, manifest_entries);
 	}
 	pr_info("LIXNU_FKI_CONTIG acquired pa=%#llx bytes=%llu\n",
 		(unsigned long long)region.pa, (unsigned long long)region.size);
@@ -85,6 +99,8 @@ static int __init fki_contig_probe_init(void)
 	struct fki_region untouched = { .pa = 123, .size = 456 };
 	int err, i;
 
+	if (copy_image && copy_manifest)
+		return -EINVAL;
 	if (fki_contig_alloc(0, &untouched) != -EINVAL ||
 	    fki_contig_alloc(1, NULL) != -EINVAL ||
 	    fki_contig_alloc(SZ_2G + 1UL, &untouched) != -E2BIG ||

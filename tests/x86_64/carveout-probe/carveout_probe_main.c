@@ -7,6 +7,7 @@
 #include <linux/sizes.h>
 #include <asm/io.h>
 #include "bootkc_stage.h"
+#include "bootkc_manifest.h"
 
 static unsigned long bytes = SZ_2M;
 module_param(bytes, ulong, 0400);
@@ -14,6 +15,10 @@ static unsigned long max_base = 0x3a400000;
 module_param(max_base, ulong, 0400);
 static bool stage_bootkc;
 module_param(stage_bootkc, bool, 0400);
+static bool stage_manifest;
+module_param(stage_manifest, bool, 0400);
+static char *manifest_sha256;
+module_param(manifest_sha256, charp, 0400);
 
 static u8 *memory;
 static phys_addr_t base;
@@ -45,6 +50,20 @@ static int stage_bootkc_image(void)
 		return err;
 	pr_info("LIXNU_BOOTKC staged base=%#llx image_bytes=%lu readback=matched omission=detected corruption=detected\n",
 		(unsigned long long)base, BOOTKC_IMAGE_BYTES);
+	return 0;
+}
+
+static int stage_bootkc_manifest_image(void)
+{
+	u32 entries = 0;
+	int err;
+
+	err = test_stage_bootkc_manifest(memory, base, bytes, &image_written,
+					 manifest_sha256, &entries);
+	if (err)
+		return err;
+	pr_info("LIXNU_BOOTKC staged base=%#llx entries=%u image_bytes=%lu copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected\n",
+		(unsigned long long)base, entries, BOOTKC_IMAGE_BYTES);
 	return 0;
 }
 
@@ -97,14 +116,19 @@ static int __init carveout_probe_init(void)
 		release_owned_pages();
 		return -EIO;
 	}
-	if (stage_bootkc) {
+	if (stage_bootkc && stage_manifest)
+		err = -EINVAL;
+	else if (stage_bootkc)
 		err = stage_bootkc_image();
-		if (err) {
-			pr_info("LIXNU_CARVEOUT stage_failed base=%#llx bytes=%lu error=%d\n",
-				(unsigned long long)base, bytes, err);
-			release_owned_pages();
-			return err;
-		}
+	else if (stage_manifest)
+		err = stage_bootkc_manifest_image();
+	else
+		err = 0;
+	if (err) {
+		pr_info("LIXNU_CARVEOUT stage_failed base=%#llx bytes=%lu error=%d\n",
+			(unsigned long long)base, bytes, err);
+		release_owned_pages();
+		return err;
 	}
 	pr_info("LIXNU_CARVEOUT acquired base=%#llx bytes=%lu\n",
 		(unsigned long long)base, bytes);

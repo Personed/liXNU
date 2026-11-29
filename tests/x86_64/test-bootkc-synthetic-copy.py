@@ -11,7 +11,7 @@ PLAN, ALIAS, SLIDE, RESERVE = H["PLAN"], H["ALIAS"], H["SLIDE"], H["RESERVE"]
 def name_of(p): return bytes.fromhex(p["name_bytes_hex"]).split(b"\0",1)[0]
 
 def materialize(plan, collection, mutate=None):
-    mem = bytearray(RESERVE); errors=[]
+    mem = bytearray([0xaa]) * RESERVE; errors=[]
     boot=plan["boot_args_fields"]; end=boot["kaddr"]+boot["ksize"]
     for p in plan["placements"]:
         p=dict(p)
@@ -21,6 +21,7 @@ def materialize(plan, collection, mutate=None):
         if dst < boot["kaddr"] or dst+total > end or dst+total > SLIDE+RESERVE:
             errors.append(name_of(p).decode()+b" span outside image".decode()); continue
         rel=dst-SLIDE
+        mem[rel:rel+total]=b"\0"*total
         mem[rel:rel+size]=collection[off:off+size]
     return mem,errors
 
@@ -69,8 +70,11 @@ class SyntheticCopyTest(unittest.TestCase):
         dirty=bytearray(mem)
         data=H["placement_by_name"](self.plan,b"__DATA"); rel=data["destination_pa"]-SLIDE+data["copy_bytes"]
         dirty[rel]=1; cases.append(("dirty zero-fill",validate(dirty,self.plan,self.bytes,self.meta),"dirty zero fill"))
-        moved=bytearray(RESERVE); src=H["placement_by_name"](self.plan,b"__TEXT")
-        moved[src["destination_pa"]-SLIDE+8:src["destination_pa"]-SLIDE+8+src["copy_bytes"]]=self.bytes[:src["copy_bytes"]]
+        moved=bytearray(mem); src=H["placement_by_name"](self.plan,b"__TEXT")
+        correct=src["destination_pa"]-SLIDE
+        moved[correct:correct+src["copy_bytes"]]=b"\0"*src["copy_bytes"]
+        moved[correct+8:correct+8+src["copy_bytes"]]=self.bytes[:src["copy_bytes"]]
+        self.assertEqual(moved[correct+8:correct+24], self.bytes[:16])
         cases.append(("__TEXT copy mismatch",validate(moved,self.plan,self.bytes,self.meta),"moved destination"))
         badplan=eval(repr(self.plan)); badplan["placements"][0]["destination_pa"]+=0x5000000
         _,errs=materialize(badplan,self.bytes); cases.append(("span outside image",errs,"span outside"))

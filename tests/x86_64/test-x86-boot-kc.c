@@ -203,11 +203,13 @@ int main(int argc, char **argv)
 
 		if (!out)
 			return 2;
-		if (fwrite(collection, 1, sizeof(collection), out) != sizeof(collection) || fclose(out)) {
-			fclose(out);
-			return 2;
+		{
+			int bad = fwrite(collection, 1, sizeof(collection), out) != sizeof(collection);
+
+			if (fclose(out))
+				bad = 1;
+			return bad ? 2 : 0;
 		}
-		return 0;
 	}
 
 	if (argc == 2 && !strcmp(argv[1], "--metadata")) {

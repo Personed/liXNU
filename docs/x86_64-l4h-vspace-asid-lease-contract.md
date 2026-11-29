@@ -17,9 +17,10 @@ The finite borrowed pool is **not sufficient** for the production foreign-domain
 ## Roles and ownership model
 
 1. The **host/vmmgr** is the ultimate owner of ASID-bearing VSpace roots and allocation policy. In the bounded prototype this role is represented by the preassigned pool and its existing guest-kernel lender.
-2. The **provider wrapper** is the only authority that may create, validate, revoke, or destroy a lease. It serializes operations and mediates host/vmmgr or pool access.
-3. The **Linux/FKI supervisor** is a lease client. It may request operations and own domain policy, but it does not own the raw VSpace root, ASID, or capability namespace.
-4. A **foreign domain** is the execution/memory object using the lease. It never receives raw ownership of the root or authority to allocate additional roots.
+2. The **downstream prototype lease manager** is bounded harness/module code that wraps the existing finite borrowed pool. It is not an upstream provider feature, not a production authorization boundary, and not evidence of dynamic VSpace creation.
+3. The **future upstream provider wrapper** is the production-facing authority that may create, validate, revoke, or destroy a lease through the host/vmmgr interface. It must serialize operations and mediate host/vmmgr access. The prototype manager and future provider wrapper may share semantics but must not be conflated: only the upstream-reviewed wrapper can be part of the production boundary.
+4. The **Linux/FKI supervisor** is a lease client. It may request operations and own domain policy, but it does not own the raw VSpace root, ASID, or capability namespace.
+5. A **foreign domain** is the execution/memory object using the lease. It never receives raw ownership of the root or authority to allocate additional roots.
 
 A lease handle is `{lease_id, generation, owner_token, revoke_token, quota_class}`. The raw root cptr is provider-private; clients receive only the handle and, where strictly necessary for the prototype, a scoped root reference whose lifetime is subordinate to the handle. A stale handle, wrong owner token, wrong generation, or wrong revoke token must fail closed without mutation.
 
@@ -38,9 +39,13 @@ The future implementation must expose these semantic operations even if their na
 
 Memory operations are subordinate operations on the same handle: map, unmap, protect, flush, and inspect mappings. They must fail after revoke, during incompatible teardown stages, or with a stale generation. No operation may mutate partially when its resource bundle cannot be fully reserved.
 
+Enter, stop, resume, and inspect are not self-contained memory operations. They depend externally on execution scheduling/notification/fault/timer ownership. The bounded prototype may rely only on the validated harness assumptions: finite supervisor threads, a dedicated control vCPU, existing module-owned user-context primitives, attributed foreign notification bits, restored shared timer deadlines, bounded polling, and explicit cleanup of callbacks. Those assumptions do not establish production scheduling/priority control, production event multiplexing, inactive-domain wakeup, or general timer ownership. A production implementation must not claim enter/stop/resume semantics until the scheduling-context binding, notification routing, fault-endpoint ownership, timer multiplexing/deadline ownership, cross-vCPU interruption, and inactive delivery contracts are independently satisfied or explicitly rejected as upstream gaps.
+
 Minimum state machine:
 
 `EMPTY -> RESERVED -> CONFIGURED -> ENTERABLE -> RUNNING -> STOPPED -> TEARDOWN -> RELEASED`
+
+This is the aggregate lease state, not proof that the domain has only one execution context. Each execution context must have its own state (`created/configured/running/stopped/faulted/destroyed`), owner, generation, stop reason, and cleanup ordering. The bounded prototype may clamp `active_execution_contexts` to one per lease, but the contract must represent plurality explicitly and fail closed if a second context would be created. Production multi-vCPU or multi-thread domains require per-context quorum rules: `RUNNING` means at least one owned context is active, `STOPPED` means every owned context is stopped and synchronized, and teardown cannot proceed while any context is running, preempted with unsynchronized state, inside a hostcall, or waiting on an uncompleted callback.
 
 `FAULTED` is a stop substate, not a terminal state. `REVOKING` is part of `TEARDOWN`. Resume is valid only from `STOPPED` or a repairable `FAULTED` substate after explicit repair. Enter is valid only from `ENTERABLE` or a valid stopped state. Destroy is valid from any state, but its ordering depends on whether execution is active.
 

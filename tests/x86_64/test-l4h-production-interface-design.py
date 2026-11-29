@@ -51,7 +51,7 @@ def main() -> None:
         "Host/vmmgr-mediated create/lease/revoke",
         "Reserve foreign bits in the existing vCPU notification word",
         "Integrated provider scheduling operation",
-        "Provider deadline queue/multiplexed timer service",
+        "Provider-mediated multiplexed timer service with kernel-owned state",
         "stop new activations",
         "cancel foreign timers",
         "unbind/release scheduling policy",

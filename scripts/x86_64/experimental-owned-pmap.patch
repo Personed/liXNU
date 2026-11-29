@@ -383,6 +383,24 @@ diff --git a/osfmk/x86_64/loose_ends.c b/osfmk/x86_64/loose_ends.c
  	if (__improbable(!physmap_enclosed(paddr))) {
  		panic("%s: 0x%llx out of bounds", __FUNCTION__, paddr);
  	}
+@@ -798,6 +830,17 @@
+ 	addr64_t  linesize = cpuid_info()->cache_linesize;
+ 	addr64_t  bound = (pa + count + linesize - 1) & ~(linesize - 1);
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* The owned reservation is page-aligned. Refuse the whole operation
++	 * before any flush, and require cache lines to fit within a page. */
++	if (!count) {
++		return;
++	}
++	if (!linesize || linesize > PAGE_SIZE || (linesize & (linesize - 1)) ||
++	    !linux_hosted_phys_contains(pa, count)) {
++		panic("cache flush outside hosted reservation");
++	}
++#endif
+ 	mfence();
+ 
+ 	while (pa < bound) {
 diff --git a/osfmk/x86_64/copyio.c b/osfmk/x86_64/copyio.c
 --- a/osfmk/x86_64/copyio.c
 +++ b/osfmk/x86_64/copyio.c

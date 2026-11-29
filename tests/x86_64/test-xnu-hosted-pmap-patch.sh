@@ -451,6 +451,64 @@ for profile in hosted native; do
   "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/copyio-test.c" -o "$STAGE/copyio-test"
   "$STAGE/copyio-test"
 done
+python3 - "$LOOSE" "$STAGE/cache-flush-test.c" <<'PY'
+import re
+import sys
+from pathlib import Path
+src = Path(sys.argv[1]).read_text()
+match = re.search(r'void\ndcache_incoherent_io_store64\(addr64_t pa, unsigned int count\)\n\{.*?\n\}', src, re.S)
+assert match
+fixture = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <setjmp.h>
+#include <stdlib.h>
+typedef uint64_t addr64_t;
+#define PAGE_SIZE 4096
+static struct { uint64_t cache_linesize; } cpu = {64};
+#define cpuid_info() (&cpu)
+static int flushes, fences;
+static uint64_t addresses[4];
+static jmp_buf failure;
+#define panic(...) longjmp(failure, 1)
+#define mfence() (++fences)
+#define PHYSMAP_PTOV(p) ((void *)(uintptr_t)(p))
+static void __clflush(void *p) { assert(flushes < 4); addresses[flushes++] = (uintptr_t)p; }
+static int linux_hosted_phys_contains(uint64_t p, uint64_t n) { return p >= 0x400000 && p < 0x800000 && n && n <= 0x800000 - p; }
+'''
+fixture += match.group(0)
+fixture += r'''
+int main(void) {
+  dcache_incoherent_io_store64(0x7fff80, 128);
+  assert(flushes == 2 && fences == 2);
+  assert(addresses[0] == 0x7fff80 && addresses[1] == 0x7fffc0);
+#ifdef XNU_LINUX_HOSTED_PMAP
+  dcache_incoherent_io_store64(0, 0);
+  assert(flushes == 2 && fences == 2);
+  if (!setjmp(failure)) { dcache_incoherent_io_store64(0x7fff80, 129); assert(0); }
+  if (!setjmp(failure)) { dcache_incoherent_io_store64(UINT64_MAX, 2); assert(0); }
+  cpu.cache_linesize = 3;
+  if (!setjmp(failure)) { dcache_incoherent_io_store64(0x400000, 1); assert(0); }
+  cpu.cache_linesize = 8192;
+  if (!setjmp(failure)) { dcache_incoherent_io_store64(0x400000, 1); assert(0); }
+  cpu.cache_linesize = 0;
+  if (!setjmp(failure)) { dcache_incoherent_io_store64(0x400000, 1); assert(0); }
+  assert(flushes == 2 && fences == 2);
+#else
+  (void)failure;
+  (void)linux_hosted_phys_contains;
+#endif
+  return 0;
+}
+'''
+Path(sys.argv[2]).write_text(fixture)
+PY
+for profile in hosted native; do
+  flags=()
+  if [ "$profile" = hosted ]; then flags=(-DXNU_LINUX_HOSTED_PMAP=1); fi
+  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/cache-flush-test.c" -o "$STAGE/cache-flush-test"
+  "$STAGE/cache-flush-test"
+done
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"
 check_source
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -

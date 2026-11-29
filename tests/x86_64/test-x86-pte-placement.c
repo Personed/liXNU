@@ -215,6 +215,11 @@ static void test_containment_and_format_negatives(void)
 	assert(xnu_x86_pte_validate_table_placement(&input) == -EINVAL);
 
 	make_input(&input, objects);
+	input.identity = input.early_table_region;
+	input.identity.size = TABLE_BYTES + XNU_X86_PTE_PAGE_BYTES;
+	assert(xnu_x86_pte_validate_table_placement(&input) == -EINVAL);
+
+	make_input(&input, objects);
 	input.root_pa += TABLE_BYTES;
 	assert(xnu_x86_pte_validate_table_placement(&input) == -ERANGE);
 

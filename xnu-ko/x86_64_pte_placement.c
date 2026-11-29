@@ -65,6 +65,7 @@ int xnu_x86_pte_validate_table_placement(
 
 	if (input->identity.size != 0 &&
 	    (!span_valid(input->identity) ||
+	     !span_equal(input->identity, input->table_image) ||
 	     !span_contains(input->owned, input->identity)))
 		return -EINVAL;
 

@@ -66,10 +66,12 @@ thread state, the mapping is `thread_state_unavailable`; the raw
 `0xffffff00003e8000`; it does not fall within any of the 14 VM segments exposed
 for `com.apple.kernel` (whose `__TEXT` begins at `0xffffff80002e8000`). The
 auditor records this as `mapping_status: "unmapped"` rather than assuming an
-address conversion. The initial report and its downloadable artifact are
-available in [the pinned OTA CI run](https://github.com/Personed/liXNU/actions/runs/46309400720/job/141492126320).
-This is declared Mach-O metadata and does not establish that XNU has been
-loaded or entered.
+address conversion. The outer fileset independently declares RIP
+`0xffffff8000100000`, which maps to executable `__HIB` bytes at collection
+offset `0x126c000` (`initprot: 7`). The successful [pinned OTA CI run](https://github.com/Personed/liXNU/actions/runs/46311615807/job/141499057032)
+preserves both results in its report artifact and sets `boot_verified: false`.
+These are declared Mach-O mappings; they do not establish that XNU was loaded
+or entered.
 
 Reproduce both steps from the checkout with a local copy of the OTA:
 

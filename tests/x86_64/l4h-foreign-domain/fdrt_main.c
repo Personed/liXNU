@@ -320,7 +320,10 @@ static int fdrt_foreign_claim(struct fdrt_state *s, unsigned long mask, unsigned
 		pr_err("FDRT: FAIL foreign collision accepted cpu=%d mask=%lx\n", s->cpu, mask);
 		return -EIO;
 	}
-	if (l4h_foreign_events_release(mask, owner) || l4h_foreign_events_claim(mask, owner)) {
+	if (l4h_foreign_events_release(mask, owner) ||
+	    l4h_foreign_events_claim(mask, FDRT_FOREIGN_WRONG_OWNER) ||
+	    l4h_foreign_events_release(mask, FDRT_FOREIGN_WRONG_OWNER) ||
+	    l4h_foreign_events_claim(mask, owner)) {
 		pr_err("FDRT: FAIL foreign release/reclaim cpu=%d mask=%lx owner=%lx\n", s->cpu, mask, owner);
 		return -EIO;
 	}

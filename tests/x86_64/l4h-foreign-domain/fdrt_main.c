@@ -2000,6 +2000,7 @@ static int fdrt_md_cleanup_thread(void *data)
 static int fdrt_md_cleanup(struct fdrt_md_domain *d)
 {
 	struct task_struct *t;
+	int err;
 
 	if (!d->s)
 		return 0;
@@ -2013,9 +2014,11 @@ static int fdrt_md_cleanup(struct fdrt_md_domain *d)
 	kthread_bind(t, d->cpu);
 	wake_up_process(t);
 	if (!wait_for_completion_timeout(&d->cleanup_done, FDRT_MD_TIMEOUT))
-		d->cleanup_result = -ETIMEDOUT;
+		err = -ETIMEDOUT;
+	else
+		err = d->cleanup_result;
 	kthread_stop(t);
-	return d->cleanup_result;
+	return err;
 }
 
 static int fdrt_md_cleanup_pair(struct fdrt_md_domain *a, struct fdrt_md_domain *b)

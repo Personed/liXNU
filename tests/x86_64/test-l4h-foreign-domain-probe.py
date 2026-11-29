@@ -296,6 +296,7 @@ def main() -> None:
         "fdrt_lease_map_frame(struct fdrt_state *s, const struct fdrt_lease_handle *h",
         "fdrt_lease_protect_frame(struct fdrt_state *s, const struct fdrt_lease_handle *h",
         "fdrt_lease_unmap_frame(struct fdrt_state *s, const struct fdrt_lease_handle *h",
+        "if (s->shared_flush_seen)", "if (s->timer_seen)", "err = -ETIMEDOUT",
         "struct l4h_uctx *uctx", "s->lease.uctx = u", "!u->tcb || !u->reply || !u->fault_ep",
     ]:
         need(runtime, phrase, f"lease lifecycle integration missing {phrase}")

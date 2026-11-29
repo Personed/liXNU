@@ -59,8 +59,8 @@ int xnu_x86_pte_validate_table_placement(
 	if (!span_contains(input->owned, input->early_table_region) ||
 	    !span_contains(input->early_table_region, input->table_image) ||
 	    input->root_pa < input->table_image.pa ||
-	    input->root_pa + XNU_X86_PTE_PAGE_BYTES >
-		    input->table_image.pa + input->table_image.size)
+	    input->root_pa - input->table_image.pa >
+	    input->table_image.size - XNU_X86_PTE_PAGE_BYTES)
 		return -ERANGE;
 
 	if (input->identity.size != 0 &&

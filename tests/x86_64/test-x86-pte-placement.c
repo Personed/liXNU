@@ -217,6 +217,15 @@ static void test_containment_and_format_negatives(void)
 	make_input(&input, objects);
 	input.root_pa += TABLE_BYTES;
 	assert(xnu_x86_pte_validate_table_placement(&input) == -ERANGE);
+
+	/* A wrapped root end must not make a root just after the image valid. */
+	input = (struct xnu_x86_pte_placement_input) {
+		.owned = { ~0ULL - 0x2fff, 0x2000 },
+		.early_table_region = { ~0ULL - 0x2fff, 0x2000 },
+		.table_image = { ~0ULL - 0x2fff, 0x2000 },
+		.root_pa = ~0ULL - 0xfff,
+	};
+	assert(xnu_x86_pte_validate_table_placement(&input) == -ERANGE);
 }
 
 int main(void)

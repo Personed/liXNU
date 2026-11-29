@@ -59,6 +59,8 @@ fdrt_user_spin_only:
 	movq	$1, 8(%r13)		/* rendezvous: the user is spinning */
 fdrt_user_spin_only_loop:
 1:	movq	(%r13), %r12		/* release flag written by the supervisor */
+	cmpq	$2, %r12		/* 2: enter a controlled fatal fault */
+	je	fdrt_user_ud2_fault
 	testq	%r12, %r12
 	jnz	2f
 	incq	64(%r13)		/* heartbeat proves the user is inside this loop */

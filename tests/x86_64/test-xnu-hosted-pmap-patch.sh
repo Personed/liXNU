@@ -511,14 +511,14 @@ int main(void) {
   if (!setjmp(failure)) { cache_flush_page_phys(0x7ff); assert(0); }
   cpu.cache_linesize = 64;
   assert(flushes == 2 && fences == 2 && irq_changes == 0);
-  flushes = fences = 0;
-  cache_flush_page_phys(0x7ff);
-  assert(flushes == 64 && fences == 2 && irq_changes == 2);
-  assert(addresses[0] == 0x7ff000 && addresses[63] == 0x7fffc0);
 #else
   (void)failure;
   (void)linux_hosted_phys_contains;
 #endif
+  flushes = fences = 0;
+  cache_flush_page_phys(0x7ff);
+  assert(flushes == 64 && fences == 2 && irq_changes == 2);
+  assert(addresses[0] == 0x7ff000 && addresses[63] == 0x7fffc0);
   return 0;
 }
 '''

@@ -5,28 +5,36 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/osfmk/i386"
+mkdir -p "$STAGE/osfmk/i386" "$STAGE/osfmk/kdp"
 PIN=ac9718fb1af618d5ce8678d0dc6e8a58f252216f
 SOURCE="$STAGE/osfmk/i386/i386_init.c"
 PAL="$STAGE/osfmk/i386/pal_routines.c"
+KDP="$STAGE/osfmk/kdp/kdp_udp.c"
 PATCH="$REPO/scripts/x86_64/experimental-owned-pmap.patch"
 
 if [ "$#" -eq 0 ]; then
   curl --fail --silent --show-error --location --max-time 60 \
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/i386_init.c" \
     -o "$SOURCE"
-elif [ "$#" -eq 1 ] || [ "$#" -eq 2 ]; then
+elif [ "$#" -ge 1 ] && [ "$#" -le 3 ]; then
   cp -- "$1" "$SOURCE"
 else
-  echo "usage: $0 [PINNED_I386_INIT_C [PINNED_PAL_ROUTINES_C]]" >&2
+  echo "usage: $0 [PINNED_I386_INIT_C [PINNED_PAL_ROUTINES_C [PINNED_KDP_UDP_C]]]" >&2
   exit 2
 fi
-if [ "$#" -eq 2 ]; then
+if [ "$#" -ge 2 ]; then
   cp -- "$2" "$PAL"
 else
   curl --fail --silent --show-error --location --max-time 60 \
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/pal_routines.c" \
     -o "$PAL"
+fi
+if [ "$#" -eq 3 ]; then
+  cp -- "$3" "$KDP"
+else
+  curl --fail --silent --show-error --location --max-time 60 \
+    "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/kdp/kdp_udp.c" \
+    -o "$KDP"
 fi
 
 check_source() {
@@ -36,6 +44,7 @@ check_source() {
 
 check_source
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -
+printf '%s  %s\n' 'a26bc6a8911fb64c4e0cec429fcf75b74a2918c5bc1de20fad627565a4152c1c' "$KDP" | sha256sum -c -
 git -C "$STAGE" init -q
 git -C "$STAGE" apply --whitespace=error "$PATCH"
 # Check the actual patched vstart call in both configurations.
@@ -58,6 +67,27 @@ if grep -q 'serial_init();' "$STAGE/pal-hosted.c"; then
   exit 1
 fi
 grep -q 'return serial_init();' "$STAGE/pal-native.c"
+sed -n '/^kdp_serial_setmode(boolean_t active)$/,/^}$/p' "$KDP" > "$STAGE/kdp-serial.c"
+"${CC:-cc}" -E -P -x c -DXNU_LINUX_HOSTED_PMAP "$STAGE/kdp-serial.c" > "$STAGE/kdp-hosted.c"
+"${CC:-cc}" -E -P -x c "$STAGE/kdp-serial.c" > "$STAGE/kdp-native.c"
+grep -q 'return FALSE;' "$STAGE/kdp-hosted.c"
+if grep -q 'return FALSE;' "$STAGE/kdp-native.c"; then
+  echo "native serial KDP behavior changed" >&2
+  exit 1
+fi
+# The KDP caller ignores setmode's return, so registration must be guarded too.
+python3 - "$KDP" <<'PY'
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text()
+guard = ("#if defined(XNU_LINUX_HOSTED_PMAP)\n"
+         "\t/* Do not register a serial transport without a host-owned UART. */\n"
+         "\treturn;\n#endif")
+start = source.index(guard)
+assert start < source.index("kdp_register_link(NULL, kdp_serial_setmode);", start)
+assert start < source.index("kdp_register_send_receive(kdp_serial_send, kdp_serial_receive);", start)
+PY
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes \
   -I"$STAGE/osfmk" "$REPO/tests/x86_64/test-xnu-hosted-boot-memory.c" \
   -o "$STAGE/test-boot-memory"
@@ -65,4 +95,5 @@ grep -q 'return serial_init();' "$STAGE/pal-native.c"
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"
 check_source
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -
+printf '%s  %s\n' 'a26bc6a8911fb64c4e0cec429fcf75b74a2918c5bc1de20fad627565a4152c1c' "$KDP" | sha256sum -c -
 test ! -e "$STAGE/osfmk/i386/linux_hosted_boot_memory.h"

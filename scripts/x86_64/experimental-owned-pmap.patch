@@ -142,6 +142,33 @@ diff --git a/osfmk/i386/pal_routines.c b/osfmk/i386/pal_routines.c
  }
  
  void
+diff --git a/osfmk/kdp/kdp_udp.c b/osfmk/kdp/kdp_udp.c
+--- a/osfmk/kdp/kdp_udp.c
++++ b/osfmk/kdp/kdp_udp.c
+@@ -2185,6 +2185,11 @@ kdp_serial_setmode(boolean_t active)
+ 		return TRUE;
+ 	}
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* There is no host-owned serial KDP transport yet. */
++	return FALSE;
++#endif
++
+ 	if (!needs_serial_init) {
+ 		return TRUE;
+ 	}
+@@ -2294,6 +2299,11 @@ kdp_init(void)
+ 	}
+ #endif /* defined(__arm64__) */
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* Do not register a serial transport without a host-owned UART. */
++	return;
++#endif
++
+ 	kprintf("Initializing serial KDP\n");
+ 
+ 	kdp_register_callout(kdp_serial_callout, NULL);
 diff --git a/osfmk/i386/linux_hosted_boot_memory.h b/osfmk/i386/linux_hosted_boot_memory.h
 new file mode 100644
 index 0000000..7609246

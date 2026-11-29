@@ -225,20 +225,29 @@ class OtaInventoryTests(unittest.TestCase):
                     expected_sha256=hashlib.sha256(archive_bytes).hexdigest(), **kwargs,
                 )
 
-            argv = [
-                "audit-tahoe-ota.py", "--archive", str(archive_path),
-                "--fileset-inspector", str(Path(temporary) / "unused-inspector"),
-                "--audit-kernel-entry", "--require-entry-window",
-            ]
-            output = io.StringIO()
-            with mock.patch.dict(AUDIT["main"].__globals__, {
-                "inspect": inspect_fixture,
-                "inspect_boot_collection": report_incomplete_window,
-            }), mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
-                result = AUDIT["main"]()
+            def run_cli(require_entry_window):
+                argv = [
+                    "audit-tahoe-ota.py", "--archive", str(archive_path),
+                    "--fileset-inspector", str(Path(temporary) / "unused-inspector"),
+                    "--audit-kernel-entry",
+                ]
+                if require_entry_window:
+                    argv.append("--require-entry-window")
+                output = io.StringIO()
+                with mock.patch.dict(AUDIT["main"].__globals__, {
+                    "inspect": inspect_fixture,
+                    "inspect_boot_collection": report_incomplete_window,
+                }), mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+                    result = AUDIT["main"]()
+                return result, output.getvalue()
 
-        self.assertEqual(result, 1)
-        self.assertIn("pinned BootKC entry window", output.getvalue())
+            strict_result, strict_output = run_cli(require_entry_window=True)
+            relaxed_result, relaxed_output = run_cli(require_entry_window=False)
+
+        self.assertEqual(strict_result, 1)
+        self.assertIn("pinned BootKC entry window", strict_output)
+        self.assertEqual(relaxed_result, 0)
+        self.assertIn('"window_status": "short"', relaxed_output)
 
     def test_installed_delta_requires_the_matching_base_digest(self):
         base = b"prerequisite boot collection"

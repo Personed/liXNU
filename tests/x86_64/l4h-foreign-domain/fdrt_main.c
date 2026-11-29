@@ -591,7 +591,7 @@ struct fdrt_md_domain {
 	atomic_t signal_arm;
 	atomic_t signal_sent;
 	atomic_t noise_arm;
-	atomic_t noise_runs;
+	struct completion noise_done;
 	int noise_sent;
 	int signal_cpu;
 	int sig_result;
@@ -610,7 +610,6 @@ static int fdrt_md_setup(struct fdrt_md_domain *d, enum fdrt_md_inject inject)
 	atomic_set(&d->signal_arm, 0);
 	atomic_set(&d->signal_sent, 0);
 	atomic_set(&d->noise_arm, 0);
-	atomic_set(&d->noise_runs, 0);
 	d->noise_sent = 0;
 	d->signal_cpu = -1;
 	d->sig_result = 0;
@@ -679,58 +678,36 @@ static void fdrt_md_noise_fn(void *data)
 {
 	struct fdrt_md_domain *d = data;
 
-	atomic_inc(&d->noise_runs);
+	complete(&d->noise_done);
 }
 
-struct fdrt_md_noise_drain_job {
-	struct fdrt_md_domain *d;
-	struct completion done;
-};
-
-static int fdrt_md_noise_drain_thread(void *data)
+static void fdrt_md_noise_barrier_fn(void *data)
 {
-	struct fdrt_md_noise_drain_job *job = data;
-	struct fdrt_md_domain *d = job->d;
-
-	for (int i = 0; i < 500; i++) {
-		l4h_poll_events();
-		if (!atomic_read(&d->noise_arm) || atomic_read(&d->noise_runs))
-			break;
-		msleep(1);
-	}
-	complete(&job->done);
-	return 0;
+	(void)data;
 }
 
-/* smp_call_function_single(..., wait=0) carries a pointer to the domain
- * until the target vCPU dequeues and runs the callback.  Do not let cleanup
- * reuse/free that memory before the callback has observably executed, even
- * when the probe itself failed before its normal successful event drain. */
+/* smp_call_function_single(..., wait=0) drops its CSD lock before the
+ * asynchronous callback returns.  Completion of the callback is therefore
+ * necessary but not sufficient: the module text must also be unreachable
+ * before domain memory is released.  After joining the runner, wait for the
+ * callback completion and then finish a second synchronous empty call on the
+ * same target.  That second call cannot execute until the earlier callback
+ * has fully returned on that vCPU.  If completion never happens, keep the
+ * domain memory alive and fail closed instead of reusing it. */
 static int fdrt_md_noise_drain(struct fdrt_md_domain *d)
 {
-	struct fdrt_md_noise_drain_job job;
-	struct task_struct *t;
+	int err = 0;
 
-	if (!atomic_read(&d->noise_arm) || atomic_read(&d->noise_runs))
+	if (!atomic_read(&d->noise_arm))
 		return 0;
-	init_completion(&job.done);
-	job.d = d;
-	t = kthread_create(fdrt_md_noise_drain_thread, &job, "fdrt_md_drain%d", d->id);
-	if (IS_ERR(t))
-		return PTR_ERR(t);
-	kthread_bind(t, d->cpu);
-	wake_up_process(t);
-	if (!wait_for_completion_timeout(&job.done, msecs_to_jiffies(700))) {
-		kthread_stop(t);
-		pr_err("FDRT: FAIL md Linux IPI callback drain timeout cpu=%d\n", d->cpu);
-		return -ETIMEDOUT;
+	if (!wait_for_completion_timeout(&d->noise_done, FDRT_MD_TIMEOUT)) {
+		pr_err("FDRT: FAIL md Linux IPI callback completion timeout cpu=%d\n", d->cpu);
+		wait_for_completion(&d->noise_done);
+		err = -ETIMEDOUT;
 	}
-	kthread_stop(t);
-	if (!atomic_read(&d->noise_runs)) {
-		pr_err("FDRT: FAIL md Linux IPI callback undelivered cpu=%d\n", d->cpu);
-		return -EIO;
-	}
-	return 0;
+	if (smp_call_function_single(d->cpu, fdrt_md_noise_barrier_fn, NULL, 1) && !err)
+		err = -EIO;
+	return err;
 }
 
 static int fdrt_md_runner(void *data)
@@ -891,7 +868,6 @@ static int fdrt_md_start_signaler(struct fdrt_md_domain *d, int origin_cpu)
 	reinit_completion(&d->sig_done);
 	atomic_set(&d->signal_sent, 0);
 	atomic_set(&d->noise_arm, 0);
-	atomic_set(&d->noise_runs, 0);
 	d->noise_sent = 0;
 	d->signal_cpu = -1;
 	d->sig_result = -EIO;
@@ -974,7 +950,6 @@ static int fdrt_md_run_to_exit(struct fdrt_md_domain *d)
 	atomic_set(&d->signal_arm, 0);
 	atomic_set(&d->signal_sent, 0);
 	atomic_set(&d->noise_arm, 0);
-	atomic_set(&d->noise_runs, 0);
 	d->noise_sent = 0;
 	d->signal_cpu = -1;
 	int err = fdrt_md_start_runner(d, FDRT_MD_RUN_EXIT);
@@ -1417,6 +1392,7 @@ static void fdrt_md_init_domain(struct fdrt_md_domain *d, int id, int cpu,
 	init_completion(&d->run_done);
 	init_completion(&d->sig_done);
 	init_completion(&d->cleanup_done);
+	init_completion(&d->noise_done);
 }
 
 struct fdrt_md_job {

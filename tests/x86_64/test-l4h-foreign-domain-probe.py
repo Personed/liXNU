@@ -61,6 +61,7 @@ def compile_check() -> None:
             "static inline void reinit_completion(struct completion *c) { c->done = 0; }\n"
             "static inline void complete(struct completion *c) { c->done = 1; }\n"
             "static inline unsigned long wait_for_completion_timeout(struct completion *c, unsigned long timeout) { (void)c; return timeout; }\n"
+            "static inline void wait_for_completion(struct completion *c) { (void)c; }\n"
         )
         (inc / "linux/cpu.h").write_text(
             "#pragma once\n#define nr_cpu_ids 4\n#define for_each_online_cpu(c) for ((c) = 0; (c) < 4; (c)++)\n"
@@ -289,7 +290,7 @@ def main() -> None:
         "multi-domain preempted cancel PASS", "reverse = cycle & 1", "l4h_vcpus[d->cpu].sc_owner",
         "FDRT_MD_FOREIGN_BADGE_SHIFT 32", "L4H_VCPU_NTFN", "s->foreign_signal",
         "l4h_signal(s->foreign_signal)", "md linux IPI deferred", "fdrt_md_noise_fn", "smp_call_function_single",
-        "fdrt_md_noise_drain", "L4H_RIGHT_WRITE",
+        "fdrt_md_noise_drain", "fdrt_md_noise_barrier_fn", "noise_done", "L4H_RIGHT_WRITE",
     ]:
         need(runtime, phrase, f"multi-domain probe missing {phrase}")
     md_cleanup = runtime.split("static int fdrt_md_cleanup_thread", 1)[1].split("static void fdrt_md_cleanup", 1)[0]

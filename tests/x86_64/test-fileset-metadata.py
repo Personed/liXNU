@@ -58,6 +58,16 @@ def verify(binary, image, expected):
         assert path.read_bytes() == image
 
 
+def segment_report(name, va, vs, fo, fs, maxprot, initprot, flags):
+    return {
+        "name_bytes_hex": name.ljust(16, b"\0").hex(),
+        "vmaddr": f"0x{va:016x}", "vmsize": f"0x{vs:016x}",
+        "fileoff": f"0x{fo:016x}", "filesize": f"0x{fs:016x}",
+        "section_count": 0,
+        "maxprot": maxprot, "initprot": initprot, "flags": flags,
+    }
+
+
 def make_segmented_fileset():
     image = make_fileset()
     image.extend(bytes(0x120 - len(image)))
@@ -86,6 +96,7 @@ def verify_segment_bounds(binary):
         "load_command_bytes": 56,
         "fileset_entry_count": 1,
         "chained_fixups": None,
+        "outer": {"segment_result": 0, "segments": []},
         "kernel": {
             "file_type": 2,
             "cpu_subtype": 3,
@@ -179,6 +190,7 @@ def verify_fixup_extents(binary):
         }
 
     inner_report = fixup_report(nested_va, 704, 736)
+    outer_segment = segment_report(b"__LINKEDIT", outer_va, 64, 512, 64, 1, 1, 0)
     expected = {
         "status": "accepted",
         "parser_result": 0,
@@ -188,6 +200,7 @@ def verify_fixup_extents(binary):
         "load_command_bytes": 144,
         "fileset_entry_count": 1,
         "chained_fixups": fixup_report(outer_va, 512, 544),
+        "outer": {"segment_result": 0, "segments": [outer_segment]},
         "kernel": {
             "file_type": 2, "cpu_subtype": 3,
             "load_command_count": 2, "load_command_bytes": 88,
@@ -205,7 +218,12 @@ def verify_fixup_extents(binary):
     # Match the pinned XNU's name comparison through the first NUL.
     padded_linkedit = bytearray(image)
     struct.pack_into("<16s", padded_linkedit, outer + 8, b"__LINKEDIT\0tail")
-    verify(binary, padded_linkedit, expected)
+    verify(binary, padded_linkedit, {
+        **expected,
+        "outer": {"segment_result": 0, "segments": [
+            {**outer_segment, "name_bytes_hex": b"__LINKEDIT\0tail\0".hex()},
+        ]},
+    })
 
     # An unrelated outer segment is outside this metadata check, even when
     # the collection has a valid fixup command. Its framing still has to fit.
@@ -215,6 +233,7 @@ def verify_fixup_extents(binary):
                      LC_SEGMENT_64, 72, b"__DATA", outer_va, 64, 9999, 64, 1, 1, 0, 0)
     verify(binary, unrelated_outer, {
         **expected, "load_command_count": 4, "load_command_bytes": 216,
+        "outer": {"segment_result": -8, "segments": []},
     })
 
     # With no outer fixups, don't read the outer __LINKEDIT extent.
@@ -224,6 +243,19 @@ def verify_fixup_extents(binary):
     verify(binary, no_outer_fixups, {
         **expected, "load_command_count": 2, "load_command_bytes": 128,
         "chained_fixups": None,
+        "outer": {"segment_result": -8, "segments": []},
+    })
+
+    # Bounded outer metadata keeps command order even when VM order differs.
+    two_segments = bytearray(unrelated_outer)
+    lower_va = outer_va - 0x2000
+    struct.pack_into("<II16sQQQQIIII", two_segments, outer_fixups + 16,
+                     LC_SEGMENT_64, 72, b"__TEXT", lower_va, 256, 0, 248, 7, 5, 0, 4)
+    verify(binary, two_segments, {
+        **expected, "load_command_count": 4, "load_command_bytes": 216,
+        "outer": {"segment_result": 0, "segments": [
+            outer_segment, segment_report(b"__TEXT", lower_va, 256, 0, 248, 7, 5, 4),
+        ]},
     })
 
     rejected = {"status": "parser_rejected", "parser_result": -8}
@@ -255,6 +287,46 @@ def verify_fixup_extents(binary):
     mixed_padding = bytearray(duplicate_linkedit)
     struct.pack_into("<16s", mixed_padding, nested_linkedit + 72 + 8, b"__LINKEDIT\0tail")
     verify(binary, mixed_padding, rejected)
+
+
+def verify_outer_segment_limit(binary):
+    minimal = make_fileset()
+    va = 0xFFFFFF8000200000
+    member = 0x13000
+    template_segment = struct.pack("<II16sQQQQIIII", LC_SEGMENT_64, 72, b"__TEXT",
+                                   va, 4096, 0, 4096, 5, 5, 0, 0)
+    expected = {
+        "status": "accepted",
+        "parser_result": 0,
+        "file_type": 12,
+        "cpu_subtype": 3,
+        "fileset_entry_count": 1,
+        "chained_fixups": None,
+        "kernel": {
+            "file_type": 2,
+            "cpu_subtype": 3,
+            "load_command_count": 1,
+            "load_command_bytes": 24,
+            "fileoff": f"0x{member:016x}",
+            "vmaddr": "0xffffff8000200000",
+            "chained_fixups": None,
+            "segments": [],
+        },
+    }
+    # Accept a userspace fileset beyond the kernel parser's limit of 24.
+    segment = segment_report(b"__TEXT", va, 4096, 0, 4096, 5, 5, 0)
+    for count, result in ((25, 0), (1024, 0), (1025, -95)):
+        image = bytearray(member + len(minimal) - 128)
+        image[:88] = minimal[:88]
+        image[member:] = minimal[128:]
+        image[88 : 88 + len(template_segment) * count] = template_segment * count
+        command_bytes = 56 + len(template_segment) * count
+        struct.pack_into("<II", image, 16, 1 + count, command_bytes)
+        struct.pack_into("<Q", image, 48, member)
+        verify(binary, image, {
+            **expected, "load_command_count": 1 + count, "load_command_bytes": command_bytes,
+            "outer": {"segment_result": result, "segments": [] if result else [segment] * count},
+        })
 
 
 def verify_system_volume_audit():
@@ -360,6 +432,7 @@ def main():
             "load_command_bytes": 56,
             "fileset_entry_count": 1,
             "chained_fixups": None,
+            "outer": {"segment_result": 0, "segments": []},
             "kernel": {
                 "file_type": 2,
                 "cpu_subtype": 3,
@@ -382,6 +455,7 @@ def main():
     verify(binary, image, {"status": "not_fileset", "parser_result": None})
     verify_segment_bounds(binary)
     verify_fixup_extents(binary)
+    verify_outer_segment_limit(binary)
     verify_system_volume_audit()
     print("Recovery fileset metadata fixtures passed")
 

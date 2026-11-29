@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define HIGH_ALIAS 0xffffff8000000000ULL
@@ -100,11 +101,13 @@ static void make_outer_commands(void)
 {
 	unsigned char *entry = collection + MACH_HEADER_BYTES;
 	unsigned char *text = entry + FILESET_ENTRY_BYTES;
-	unsigned char *linkedit = text + SEGMENT_COMMAND_BYTES;
+	unsigned char *hib = text + SEGMENT_COMMAND_BYTES;
+	unsigned char *data = hib + SEGMENT_COMMAND_BYTES;
+	unsigned char *linkedit = data + SEGMENT_COMMAND_BYTES;
 	unsigned char *fixups = linkedit + SEGMENT_COMMAND_BYTES;
 
-	put_header(collection, 12, 4, FILESET_ENTRY_BYTES +
-		   2 * SEGMENT_COMMAND_BYTES + FIXUPS_COMMAND_BYTES);
+	put_header(collection, 12, 6, FILESET_ENTRY_BYTES +
+		   4 * SEGMENT_COMMAND_BYTES + FIXUPS_COMMAND_BYTES);
 	put_u32(entry, 0x80000035); /* LC_FILESET_ENTRY */
 	put_u32(entry + 4, FILESET_ENTRY_BYTES);
 	put_u64(entry + 8, KERNEL_VA);
@@ -112,6 +115,8 @@ static void make_outer_commands(void)
 	put_u32(entry + 24, 32);
 	memcpy(entry + 32, "com.apple.kernel", sizeof("com.apple.kernel"));
 	put_segment(text, "__TEXT", OUTER_TEXT_VA, 4096, 0, 4096);
+	put_segment(hib, "__HIB", HIGH_ALIAS + 0x100000ULL, 4096, 4096, 4096);
+	put_segment(data, "__DATA", KERNEL_VA, 0xa00000, KERNEL_FILEOFF, 0x9ff128);
 	put_segment(linkedit, "__LINKEDIT", LINKEDIT_VA, LINKEDIT_BYTES,
 		    LINKEDIT_FILEOFF, LINKEDIT_BYTES);
 	put_u32(fixups, 0x80000034); /* LC_DYLD_CHAINED_FIXUPS */
@@ -138,7 +143,7 @@ static void make_kernel_commands(int segment_first)
 	put_segment(segment, "__TEXT", KERNEL_VA, 0xa00000, KERNEL_FILEOFF, 0x9ff128);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	const struct xnu_x86_boot_args_core core = {
 		.command_line = "",
@@ -174,6 +179,14 @@ int main(void)
 
 	args.kslide = OWNED_PA;
 	args.KC_hdrs_vaddr = OUTER_PA;
+	if (argc == 5) {
+		args.kslide = strtoull(argv[1], NULL, 0);
+		args.KC_hdrs_vaddr = strtoull(argv[2], NULL, 0);
+		args.kaddr = strtoull(argv[3], NULL, 0);
+		args.ksize = strtoull(argv[4], NULL, 0);
+	} else if (argc != 1) {
+		return 2;
+	}
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&observed_layout, OUTER_TEXT_VA) == -EOPNOTSUPP);
 	args.Revision = 1;

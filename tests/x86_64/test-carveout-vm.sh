@@ -158,7 +158,7 @@ if ! grep -Fx LIXNU_CARVEOUT_VM_PASS "$stage/serial.txt" >/dev/null ||
 fi
 grep -E 'LIXNU_CARVEOUT|LIXNU_BOOTKC|reboot: Power down' "$stage/serial.txt"
 
-mapfile -t events < <(sed -n 's/^.*LIXNU_CARVEOUT \(.*\)$/\1/p' "$stage/serial.txt")
+mapfile -t events < <(sed -n -E 's/^.*LIXNU_(CARVEOUT|BOOTKC) (rejected|released|stage_failed|acquired|staged) /\2 /p' "$stage/serial.txt")
 # Some insmod implementations retry a rejected finit_module via init_module.
 index=0
 while [[ ${events[index]-} == rejected\ base=*" bytes=$bytes "max_base=* ]]; do
@@ -169,6 +169,10 @@ while [[ ${events[index]-} == rejected\ base=*" bytes=$bytes "max_base=* ]]; do
   fi
   index=$((index + 2))
 done
+if (( index == 0 )); then
+  echo "missing rejection and release sequence" >&2
+  exit 1
+fi
 if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
   for expected_error in -2 -22; do
     failed=0
@@ -187,22 +191,30 @@ if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
     fi
   done
 fi
-if (( index == 0 || ${#events[@]} - index != 4 )); then
-  echo "missing rejection and release sequence" >&2
-  exit 1
-fi
-for ((i=index; i<${#events[@]}; i+=2)); do
-  acquired=${events[i]}
+for attempt in 1 2; do
+  staged=
+  if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
+    staged=${events[index]-}
+    index=$((index + 1))
+  fi
+  acquired=${events[index]-}
   if [[ $acquired != acquired\ base=*" bytes=$bytes" ||
-        ${events[i+1]} != "released ${acquired#acquired }" ]]; then
+        ${events[index+1]-} != "released ${acquired#acquired }" ]]; then
     echo "missing acquisition and release pair" >&2
     exit 1
   fi
+  index=$((index + 2))
   base=${acquired#acquired base=}
   base=${base% bytes=*}
   "$stage/check-layout" "$base" "$bytes"
   if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
-    grep -F "LIXNU_BOOTKC staged base=$base image_bytes=67600384 readback=matched omission=detected corruption=detected" \
-      "$stage/serial.txt" >/dev/null
+    if [[ $staged != "staged base=$base image_bytes=67600384 readback=matched omission=detected corruption=detected" ]]; then
+      echo "missing staged readback for allocation $attempt" >&2
+      exit 1
+    fi
   fi
 done
+if (( index != ${#events[@]} )); then
+  echo "unexpected carveout event after the final release" >&2
+  exit 1
+fi

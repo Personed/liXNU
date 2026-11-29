@@ -136,10 +136,10 @@ its temporary boot member.
 ```sh
 cc -std=c11 -Wall -Wextra -Werror \
   tools/dev/x86_64/xnu-fileset-metadata.c xnu-ko/macho_parse_x86_64.c \
-  -o /tmp/xnu-fileset-metadata
-python3 scripts/x86_64/audit-tahoe-ota.py --download \
-  --fileset-inspector /tmp/xnu-fileset-metadata --rehearse-staging \
-  > tahoe-intel-ota.json
+  -o /tmp/xnu-fileset-metadata &&
+  python3 scripts/x86_64/audit-tahoe-ota.py --download \
+    --fileset-inspector /tmp/xnu-fileset-metadata --rehearse-staging \
+    > tahoe-intel-ota.json
 ```
 
 To choose a different reservation or slide, save a local copy of the pinned
@@ -152,11 +152,10 @@ python3 scripts/x86_64/audit-tahoe-ota.py --archive tahoe-intel-ota.zip \
   --fileset-inspector /tmp/xnu-fileset-metadata > tahoe-intel-ota.json &&
   unzip -p tahoe-intel-ota.zip \
     AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc \
-    > BootKernelExtensions.kc
-
-python3 tools/dev/x86_64/plan-bootkc-stage.py tahoe-intel-ota.json \
-  --bootkc BootKernelExtensions.kc \
-  --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000
+    > BootKernelExtensions.kc &&
+  python3 tools/dev/x86_64/plan-bootkc-stage.py tahoe-intel-ota.json \
+    --bootkc BootKernelExtensions.kc \
+    --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000
 ```
 
 With `--bootkc`, the planner requires the collection's inventoried size and

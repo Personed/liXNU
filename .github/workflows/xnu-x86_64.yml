@@ -68,6 +68,8 @@ jobs:
         run: python3 tests/x86_64/test-l4h-execution-ownership-contract.py
       - name: Check L4H upstream design-review package
         run: python3 tests/x86_64/test-l4h-upstream-design-review-package.py
+      - name: Check L4H execution design-review package
+        run: python3 tests/x86_64/test-l4h-upstream-execution-design-review-package.py
       - name: Run source-pinned x86 EFI map ownership fixtures
         run: bash tests/x86_64/test-x86-efi-map.sh
       - name: Verify module license

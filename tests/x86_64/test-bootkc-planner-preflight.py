@@ -69,6 +69,25 @@ def expected_positions(metadata, slide):
     }
 
 
+def preflight_values(boot, plan, metadata):
+    positions = actual_positions(plan, metadata)
+    text = placement_by_name(plan, b"__TEXT")
+    return [hex(boot["kslide"]), hex(boot["KC_hdrs_vaddr"]),
+            hex(boot["kaddr"]), hex(boot["ksize"]),
+            hex(text["destination_pa"]), hex(positions["kernel"]),
+            hex(positions["fixups"])]
+
+
+def segment_expectations(metadata):
+    return {
+        b"__TEXT": (metadata["text_fileoff"], metadata["text_bytes"], metadata["text_bytes"]),
+        b"__HIB": (metadata["hib_fileoff"], metadata["hib_bytes"], metadata["hib_bytes"]),
+        b"__DATA": (metadata["data_fileoff"], metadata["data_filesize"], metadata["data_vmsize"]),
+        b"__LINKEDIT": (metadata["linkedit_fileoff"], metadata["linkedit_bytes"],
+                        metadata["linkedit_bytes"]),
+    }
+
+
 def compile_preflight(binary):
     subprocess.run([
         "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wstrict-prototypes",
@@ -105,17 +124,26 @@ class PlannerPreflightConsistencyTest(unittest.TestCase):
 
         text = placement_by_name(result, b"__TEXT")
         self.assertEqual(text["destination_pa"], boot["KC_hdrs_vaddr"])
-        data = placement_by_name(result, b"__DATA")
-        self.assertEqual(data["source_file_offset"], metadata["data_fileoff"])
+        self.assertEqual(result["placement_count"], 4)
         self.assertEqual(actual_positions(result, metadata), expected_positions(metadata, SLIDE))
+        image_end = boot["kaddr"] + boot["ksize"]
+        physical_ends = []
+        for name, (fileoff, filesize, vmsize) in segment_expectations(metadata).items():
+            placement = placement_by_name(result, name)
+            self.assertEqual(placement["source_file_offset"], fileoff)
+            self.assertEqual(placement["copy_bytes"], filesize)
+            self.assertEqual(placement["zero_fill_bytes"], vmsize - filesize)
+            self.assertGreaterEqual(placement["destination_pa"], boot["kaddr"])
+            self.assertLessEqual(placement["destination_pa"] + vmsize, image_end)
+            physical_ends.append(placement["destination_pa"] + vmsize)
+        self.assertEqual(image_end, max(physical_ends))
         linkedit = placement_by_name(result, b"__LINKEDIT")
         fixups_pa = actual_positions(result, metadata)["fixups"]
         self.assertLessEqual(fixups_pa + metadata["fixups_bytes"],
                              linkedit["destination_pa"] + linkedit["copy_bytes"])
 
-        values = [hex(boot["kslide"]), hex(boot["KC_hdrs_vaddr"]),
-                  hex(boot["kaddr"]), hex(boot["ksize"])]
-        completed = subprocess.run([str(self.binary), *values], text=True, capture_output=True)
+        completed = subprocess.run([str(self.binary), *preflight_values(boot, result, metadata)],
+                                   text=True, capture_output=True)
         self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
 
     def test_independent_planner_negative_cases(self):
@@ -151,16 +179,27 @@ class PlannerPreflightConsistencyTest(unittest.TestCase):
                 key = "kernel" if name == b"__DATA" else "fixups"
                 self.assertNotEqual(actual_positions(result, self.metadata)[key],
                                     expected_positions(self.metadata, SLIDE)[key])
-                self.assertEqual(expected_positions(self.metadata, SLIDE)[key],
-                                 self.metadata[unslid_key] + SLIDE +
-                                 (self.metadata["fixups_fileoff"] - self.metadata["linkedit_fileoff"]
-                                  if key == "fixups" else 0))
+                failed = subprocess.run(
+                    [str(self.binary), *preflight_values(result["boot_args_fields"], result,
+                                                         self.metadata)],
+                    text=True, capture_output=True)
+                self.assertEqual(failed.returncode, 34, failed.stderr + failed.stdout)
+                self.assertIn("preflight_result=-34", failed.stdout)
+
+    def test_planner_fixup_position_divergence_returns_erange(self):
+        metadata = self.metadata
+        result = PLAN(inventory(metadata), SLIDE, SLIDE, RESERVE)
+        values = preflight_values(result["boot_args_fields"], result, metadata)
+        diverged = values.copy()
+        diverged[6] = hex(int(values[6], 16) + 8)
+        failed = subprocess.run([str(self.binary), *diverged], text=True, capture_output=True)
+        self.assertEqual(failed.returncode, 34, failed.stderr + failed.stdout)
+        self.assertIn("preflight_result=-34", failed.stdout)
 
     def test_wrong_slide_breaks_preflight_consistency(self):
         result = PLAN(inventory(self.metadata), SLIDE, SLIDE, RESERVE)
         boot = result["boot_args_fields"]
-        values = [hex(boot["kslide"]), hex(boot["KC_hdrs_vaddr"]),
-                  hex(boot["kaddr"]), hex(boot["ksize"])]
+        values = preflight_values(boot, result, self.metadata)
         wrong = values.copy()
         wrong[0] = hex(boot["kslide"] + 0x1000)
         self.assertNotEqual(wrong, values)

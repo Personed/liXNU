@@ -328,6 +328,13 @@ for attempt in 1 2; do
   test -d /sys/module/carveout_probe
   /bin/busybox rmmod carveout_probe
   test ! -e /sys/module/carveout_probe
+  if [ "$attempt" = 1 ]; then
+    if /bin/busybox insmod /carveout_probe.ko bytes="$bytes" max_base=0; then
+      echo 'unexpected acquisition with a zero ceiling between successful staging attempts'
+      exit 1
+    fi
+    test ! -e /sys/module/carveout_probe
+  fi
 done
 if [ -f /staged.sha256 ]; then
   actual=$(/bin/busybox sha256sum /lib/firmware/lixnu/staged-bootkc.bin)

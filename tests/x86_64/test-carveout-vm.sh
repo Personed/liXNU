@@ -496,14 +496,17 @@ fi
 mapfile -t events < <(sed -n -E 's/^.*LIXNU_(CARVEOUT|BOOTKC) (rejected|released|stage_failed|acquired|staged) /\2 /p' "$stage/serial.txt")
 # Some insmod implementations retry a rejected finit_module via init_module.
 index=0
-while [[ ${events[index]-} == rejected\ base=*" bytes=$bytes "max_base=* ]]; do
-  range=${events[index]#rejected }
-  if [[ ${events[index+1]-} != "released ${range% max_base=*}" ]]; then
-    echo "rejected carveout was not released" >&2
-    exit 1
-  fi
-  index=$((index + 2))
-done
+consume_rejections() {
+  while [[ ${events[index]-} == rejected\ base=*" bytes=$bytes "max_base=* ]]; do
+    range=${events[index]#rejected }
+    if [[ ${events[index+1]-} != "released ${range% max_base=*}" ]]; then
+      echo "rejected carveout was not released" >&2
+      exit 1
+    fi
+    index=$((index + 2))
+  done
+}
+consume_rejections
 if (( index == 0 )); then
   echo "missing rejection and release sequence" >&2
   exit 1
@@ -531,6 +534,11 @@ if [[ -n ${BOOTKC_STAGED_IMAGE:-} || -n $manifest_profile ]]; then
   done
 fi
 for attempt in 1 2; do
+  # A fault-injection case rejects an out-of-range address between the two
+  # successful staging attempts.
+  if (( attempt > 1 )); then
+    consume_rejections
+  fi
   staged=
   if [[ -n ${BOOTKC_STAGED_IMAGE:-} || -n $manifest_profile ]]; then
     staged=${events[index]-}

@@ -75,7 +75,7 @@ chmod 0755 "$stage/rootfs/init"
 ) | gzip -n > "$stage/initrd.gz"
 
 run_case() {
-  local name=$1 mode=$2 extra=$3 cpu=${4:-qemu64} memory=${5:-1024}
+  local name=$1 mode=$2 extra=$3 cpu=${4:-qemu64} memory=${5:-1024} expected_base=${6:-}
   if ! timeout 180 qemu-system-x86_64 -machine q35 -accel "$qemu_accel" -cpu "$cpu" -smp 2 -m "$memory" \
     -nodefaults -display none -serial stdio -monitor none -no-reboot \
     -kernel "$kernel" -initrd "$stage/initrd.gz" \
@@ -97,6 +97,11 @@ run_case() {
     echo "duplicate reservation negative lacks exact provider evidence: $name" >&2
     return 1
   fi
+  if [[ -n $expected_base ]] && ! grep -F "liXNU: bounded boot reservation base=$expected_base" "$stage/$name.txt" >/dev/null; then
+    cat "$stage/$name.txt" >&2
+    echo "reservation negative lacks expected base $expected_base: $name" >&2
+    return 1
+  fi
   if [[ $mode == valid ]]; then
     python3 "$repo/tests/x86_64/validate-fki-lease-fallback.py" "$stage/$name.txt"
   else
@@ -112,4 +117,4 @@ run_case duplicate invalid 'expect_fallback_error=enodev lixnu_reserve=0x0800000
 run_case undersized invalid 'expect_fallback_error=erange lixnu_reserve=0x04000000:0x200000:0x3e800000'
 run_case unavailable invalid 'expect_fallback_error=enodev lixnu_reserve=0x1000:0x1000:0x2000'
 run_case above_aperture invalid 'expect_fallback_error=erange lixnu_reserve=0x08000000:0x200000:0x100000000' qemu64 2048
-run_case crossing_aperture invalid 'expect_fallback_error=erange lixnu_reserve=0x08000000:0x200000:0x40400000' qemu64 2048
+run_case crossing_aperture invalid 'expect_fallback_error=erange lixnu_reserve=0x08000000:0x200000:0x40400000' qemu64 2048 0x0000000038400000

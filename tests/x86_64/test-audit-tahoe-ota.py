@@ -15,6 +15,10 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT = runpy.run_path(str(ROOT / "scripts/x86_64/audit-tahoe-ota.py"))
+KERNEL_BANNER = (
+    b"Darwin Kernel Version 25.6.0: Fri Nov  6 22:08:05 PST 2026; "
+    b"root:xnu-12377.161.15.701.48~2/RELEASE_X86_64\0"
+)
 
 
 class OtaInventoryTests(unittest.TestCase):
@@ -89,6 +93,24 @@ class OtaInventoryTests(unittest.TestCase):
             self.assertEqual(report["sha256"], hashlib.sha256(image).hexdigest())
             self.assertEqual(report["sha1"], hashlib.sha1(image).hexdigest())
             self.assertEqual(report["xnu_release_candidates"], ["12377.161.15.701.48~2"])
+            self.assertNotIn("embedded_kernel_identity", report)
+
+            # Exercise the optional path with ranges from the real C inspector.
+            identified = fixtures["make_segmented_fileset"]()[:0x100] + KERNEL_BANNER
+            struct.pack_into("<Q", identified, 128 + 32 + 48, len(KERNEL_BANNER))
+            identified += KERNEL_BANNER.replace(b"12377.161.15.701.48~2", b"1.2.3")
+            path = directory / "identified-fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], identified)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](archive, helper, report, len(identified),
+                                                audit_kernel_identity=True)
+            self.assertEqual(report["xnu_release_candidates"], ["1.2.3", "12377.161.15.701.48~2"])
+            self.assertEqual(report["embedded_kernel_identity"], {
+                "darwin_release": "25.6.0", "xnu_release": "12377.161.15.701.48~2",
+                "banner_counts_by_segment": {"__TEXT": 1},
+            })
 
             # Extend the fixture with the outer layout used by the staging audit.
             staged = bytearray(0x4000)
@@ -117,6 +139,30 @@ class OtaInventoryTests(unittest.TestCase):
             self.assertEqual(rehearsal["copy_rehearsal"]["source_sha256"], report["sha256"])
             self.assertEqual(rehearsal["copy_rehearsal"]["verified_positions"], {
                 "outer_header": 0x2200000, "kernel_header": 0x2200800, "outer_fixups": 0x2300100,
+            })
+
+    def test_embedded_kernel_identity_rejects_unattributed_or_invalid_banners(self):
+        image = b"\0" * 16 + KERNEL_BANNER
+        segment = {"name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),
+                   "fileoff": "0x10", "filesize": hex(len(KERNEL_BANNER)), "vmsize": "0x1000"}
+        cases = (
+            (image, {**segment, "fileoff": "0", "filesize": "0x10"}, "no Darwin release banner"),
+            (image, {**segment, "filesize": hex(len(KERNEL_BANNER) - 1)}, "no Darwin release banner"),
+            (image, {**segment, "filesize": hex(len(KERNEL_BANNER) + 1)}, "exceeds bounds"),
+            (image, {**segment, "vmsize": "0x10"}, "exceeds bounds"),
+            (image, {**segment, "fileoff": "-0x1"}, "exceeds bounds"),
+        )
+        for data, metadata, message in cases:
+            with self.subTest(metadata=metadata):
+                with self.assertRaisesRegex(AUDIT["AuditError"], message):
+                    AUDIT["inspect_kernel_identity"](data, {"segments": [metadata]})
+
+        other = KERNEL_BANNER.replace(b"701.48~2", b"701.48~3")
+        with self.assertRaisesRegex(AUDIT["AuditError"], "does not match the 25G342 pin"):
+            AUDIT["inspect_kernel_identity"](b"\0" * 16 + other, {"segments": [segment]})
+        with self.assertRaisesRegex(AUDIT["AuditError"], "conflicting Darwin release banners"):
+            AUDIT["inspect_kernel_identity"](image + other, {
+                "segments": [{**segment, "filesize": hex(len(KERNEL_BANNER) + len(other))}],
             })
 
     def test_verified_directory_distinguishes_collection_from_delta(self):

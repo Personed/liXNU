@@ -109,12 +109,21 @@ struct fdrt_lease_handle {
 	unsigned int quota_class;
 };
 
+#define FDRT_LEASE_MAX_FRAMES 8
+
 struct fdrt_lease {
 	struct fdrt_lease_handle h;
 	unsigned long root;
 	unsigned int state;
 	unsigned int active_contexts;
 	unsigned int mappings;
+	bool context_present;
+	bool context_running;
+	bool context_stopped;
+	bool context_regs_synced;
+	unsigned int context_stop;
+	struct fdrt_frame *frames[FDRT_LEASE_MAX_FRAMES];
+	unsigned int nr_frames;
 	bool revoked;
 	bool released;
 };
@@ -174,11 +183,14 @@ static int fdrt_lease_create(struct fdrt_state *s, unsigned int quota_class)
 {
 	unsigned long root;
 
-	if (s->lease.h.lease_id || quota_class != FDRT_LEASE_QUOTA_SINGLE)
+	if (quota_class != FDRT_LEASE_QUOTA_SINGLE)
 		return -EINVAL;
+	if (s->lease.h.lease_id && !s->lease.released)
+		return -EBUSY;
 	root = l4h_vspace_get();
 	if (!root)
 		return -ENOMEM;
+	memset(&s->lease, 0, sizeof(s->lease));
 	s->lease.h = (struct fdrt_lease_handle) {
 		.lease_id = atomic_inc_return(&fdrt_lease_next_id),
 		.generation = atomic_inc_return(&fdrt_lease_next_generation),
@@ -192,6 +204,44 @@ static int fdrt_lease_create(struct fdrt_state *s, unsigned int quota_class)
 	return 0;
 }
 
+static int fdrt_lease_frame_index(struct fdrt_lease *lease, struct fdrt_frame *f)
+{
+	for (unsigned int i = 0; i < lease->nr_frames; i++)
+		if (lease->frames[i] == f)
+			return (int)i;
+	return -1;
+}
+
+static int fdrt_lease_frame_add(struct fdrt_state *s, struct fdrt_frame *f)
+{
+	if (fdrt_lease_frame_index(&s->lease, f) >= 0)
+		return 0;
+	if (s->lease.nr_frames >= FDRT_LEASE_MAX_FRAMES)
+		return -ENOMEM;
+	s->lease.frames[s->lease.nr_frames++] = f;
+	return 0;
+}
+
+static void fdrt_lease_frame_remove(struct fdrt_state *s, struct fdrt_frame *f)
+{
+	int i = fdrt_lease_frame_index(&s->lease, f);
+
+	if (i < 0)
+		return;
+	s->lease.frames[i] = s->lease.frames[--s->lease.nr_frames];
+}
+
+static void fdrt_lease_note_stop(struct fdrt_state *s, unsigned long *gp)
+{
+	l4h_user_sync_regs(&s->u, gp);
+	s->lease.context_running = false;
+	s->lease.context_stopped = true;
+	s->lease.context_regs_synced = true;
+	s->lease.context_stop = s->u.stop;
+}
+
+static int fdrt_lease_resume(struct fdrt_state *s, const struct fdrt_lease_handle *h);
+
 static int fdrt_lease_enter(struct fdrt_state *s, const struct fdrt_lease_handle *h)
 {
 	int err = fdrt_lease_check(s, h);
@@ -199,10 +249,31 @@ static int fdrt_lease_enter(struct fdrt_state *s, const struct fdrt_lease_handle
 	if (err)
 		return err;
 	if (s->lease.active_contexts >= FDRT_LEASE_QUOTA_SINGLE ||
-	    s->lease.state == FDRT_LEASE_RUNNING)
+	    s->lease.state == FDRT_LEASE_RUNNING || s->lease.context_present ||
+	    s->u.vspace != s->lease.root || !s->u.regs_valid)
 		return -EINVAL;
 	s->lease.active_contexts++;
+	s->lease.context_present = true;
+	s->lease.context_running = true;
+	s->lease.context_stopped = false;
+	s->lease.context_regs_synced = false;
+	s->lease.context_stop = L4H_STOP_NONE;
 	s->lease.state = FDRT_LEASE_RUNNING;
+	return 0;
+}
+
+static int fdrt_lease_run(struct fdrt_state *s, unsigned long *gp)
+{
+	int err;
+
+	if (!s->lease.context_running)
+		err = fdrt_lease_resume(s, &s->lease.h);
+	else
+		err = fdrt_lease_check(s, &s->lease.h);
+	if (err)
+		return err;
+	l4h_user_run(&s->u, gp, 1);
+	fdrt_lease_note_stop(s, gp);
 	return 0;
 }
 
@@ -212,8 +283,12 @@ static int fdrt_lease_stop(struct fdrt_state *s, const struct fdrt_lease_handle 
 
 	if (err)
 		return err;
-	if (!s->lease.active_contexts || s->lease.state != FDRT_LEASE_RUNNING)
+	if (!s->lease.active_contexts || !s->lease.context_present ||
+	    s->lease.state != FDRT_LEASE_RUNNING || s->lease.context_running ||
+	    !s->lease.context_stopped || !s->lease.context_regs_synced)
 		return -EINVAL;
+	if (s->fpu && s->fpu_size && l4h_fpu_read(&s->u, s->fpu, s->fpu_size))
+		return -EIO;
 	s->lease.state = FDRT_LEASE_STOPPED;
 	return 0;
 }
@@ -224,9 +299,15 @@ static int fdrt_lease_resume(struct fdrt_state *s, const struct fdrt_lease_handl
 
 	if (err)
 		return err;
-	if (s->lease.state != FDRT_LEASE_STOPPED || !s->lease.active_contexts)
+	if (!s->lease.active_contexts || !s->lease.context_present ||
+	    (s->lease.state != FDRT_LEASE_RUNNING && s->lease.state != FDRT_LEASE_STOPPED) ||
+	    s->lease.context_running || !s->lease.context_stopped ||
+	    !s->lease.context_regs_synced)
 		return -EINVAL;
 	s->lease.state = FDRT_LEASE_RUNNING;
+	s->lease.context_running = true;
+	s->lease.context_stopped = false;
+	s->lease.context_regs_synced = false;
 	return 0;
 }
 
@@ -237,20 +318,71 @@ static int fdrt_lease_flush(struct fdrt_state *s, const struct fdrt_lease_handle
 	return err ? err : l4h_vspace_flush(s->lease.root);
 }
 
+static void fdrt_lease_cleanup_objects(struct fdrt_state *s)
+{
+	while (s->nr_slots) {
+		s->nr_slots--;
+		if (s->slot_filled[s->nr_slots])
+			l4h_slot_delete(s->slots[s->nr_slots]);
+		else
+			l4h_slot_free(s->slots[s->nr_slots]);
+	}
+	while (s->nr_objs)
+		l4h_obj_free(&s->objs[--s->nr_objs]);
+}
+
 static int fdrt_lease_destroy(struct fdrt_state *s, const struct fdrt_lease_handle *h,
 			      unsigned int revoke_token)
 {
+	int err = 0;
+
 	if (!h || !fdrt_lease_match(&s->lease, h) ||
 	    h->revoke_token != revoke_token || s->lease.released)
 		return -EINVAL;
-	if (s->lease.state == FDRT_LEASE_RUNNING)
+	if (s->lease.state == FDRT_LEASE_TEARDOWN)
 		return -EBUSY;
+
+	if (s->lease.context_present) {
+		if (s->lease.context_running) {
+			if (s->u.tcb && l4h_tcb_suspend(s->u.tcb) && !err)
+				err = -EIO;
+			if (s->u.sc_vcpu >= 0)
+				l4h_user_deschedule(&s->u);
+			s->lease.context_running = false;
+			s->lease.context_stopped = true;
+		}
+		if (s->u.tcb && l4h_tcb_suspend(s->u.tcb) && !err)
+			err = -EIO;
+		if (s->u.sc_vcpu >= 0)
+			l4h_user_deschedule(&s->u);
+		if (s->fpu && s->fpu_size && s->lease.context_regs_synced &&
+		    l4h_fpu_read(&s->u, s->fpu, s->fpu_size))
+			err = -EIO;
+	}
+
 	s->lease.state = FDRT_LEASE_TEARDOWN;
 	s->lease.revoked = true;
+	for (unsigned int i = 0; i < s->lease.nr_frames; i++) {
+		struct fdrt_frame *f = s->lease.frames[i];
+
+		if (f && f->user_mapped) {
+			if (l4h_page_unmap(f->obj.cptr) && !err)
+				err = -EIO;
+			f->user_mapped = false;
+		}
+		s->lease.frames[i] = NULL;
+	}
+	s->lease.nr_frames = 0;
+	if (l4h_vspace_flush(s->lease.root) && !err)
+		err = -EIO;
+	fdrt_lease_cleanup_objects(s);
+	l4h_vspace_put(s->lease.root);
+	s->vspace = 0;
 	s->lease.released = true;
 	s->lease.state = FDRT_LEASE_RELEASED;
-	return 0;
+	return err;
 }
+
 
 static unsigned long fdrt_obj(struct fdrt_state *s, int type)
 {
@@ -306,11 +438,18 @@ static void fdrt_frame_put(struct fdrt_frame *f)
 	memset(f, 0, sizeof(*f));
 }
 
+static int fdrt_lease_map_frame(struct fdrt_state *s, struct fdrt_frame *f,
+				unsigned long va, int prot);
+static int fdrt_lease_protect_frame(struct fdrt_state *s, struct fdrt_frame *f,
+				    unsigned long va, int prot);
+static int fdrt_lease_unmap_frame(struct fdrt_state *s, struct fdrt_frame *f);
+
 static int fdrt_lease_negative_tests(struct fdrt_state *s)
 {
 	struct fdrt_state *tmp;
+	struct fdrt_frame frame;
 	struct fdrt_lease_handle good, bad;
-	int err = 0;
+	int err = 0, step = 0;
 
 	(void)s;
 	tmp = kzalloc(sizeof(*tmp), GFP_KERNEL);
@@ -320,7 +459,19 @@ static int fdrt_lease_negative_tests(struct fdrt_state *s)
 		kfree(tmp);
 		return -ENOMEM;
 	}
+	tmp->u.fault_ep_vcpu = -1;
+	tmp->u.sc_vcpu = -1;
+	tmp->u.vspace = tmp->lease.root;
+	tmp->u.regs_valid = 1;
+	memset(&frame, 0, sizeof(frame));
+	if (fdrt_frame_get(&frame)) {
+		fdrt_lease_destroy(tmp, &tmp->lease.h, tmp->lease.h.revoke_token);
+		kfree(tmp);
+		return -ENOMEM;
+	}
 	good = tmp->lease.h;
+	step = 1;
+
 	bad = good;
 	bad.generation++;
 	if (!fdrt_lease_flush(tmp, &bad))
@@ -331,48 +482,114 @@ static int fdrt_lease_negative_tests(struct fdrt_state *s)
 		err = -EIO;
 	if (!err && !fdrt_lease_destroy(tmp, &good, good.revoke_token + 1))
 		err = -EIO;
+
+	if (!err)
+		step = 2;
 	if (!err && fdrt_lease_enter(tmp, &good))
 		err = -EIO;
 	if (!err && !fdrt_lease_enter(tmp, &good))
 		err = -EIO;
+	if (!err && !fdrt_lease_stop(tmp, &good))
+		err = -EIO;
+	if (!err) {
+		tmp->lease.context_running = false;
+		tmp->lease.context_stopped = true;
+		tmp->lease.context_regs_synced = true;
+	}
 	if (!err && fdrt_lease_stop(tmp, &good))
 		err = -EIO;
 	if (!err && fdrt_lease_resume(tmp, &good))
 		err = -EIO;
-	if (!err && fdrt_lease_stop(tmp, &good))
+	if (!err) {
+		tmp->lease.context_running = false;
+		tmp->lease.context_stopped = true;
+		tmp->lease.context_regs_synced = true;
+	}
+
+	if (!err)
+		step = 3;
+	if (!err)
+		err = fdrt_lease_map_frame(tmp, &frame, FDRT_FAULT_VA,
+					   L4H_PROT_READ | L4H_PROT_WRITE);
+	if (!err)
+		err = fdrt_lease_protect_frame(tmp, &frame, FDRT_FAULT_VA, L4H_PROT_READ);
+	if (!err)
+		err = fdrt_lease_unmap_frame(tmp, &frame);
+	if (!err && !fdrt_lease_protect_frame(tmp, &frame, FDRT_FAULT_VA, L4H_PROT_READ))
 		err = -EIO;
+
+	if (!err)
+		step = 4;
 	if (!err && fdrt_lease_destroy(tmp, &good, good.revoke_token))
 		err = -EIO;
 	if (!err && !fdrt_lease_flush(tmp, &good))
 		err = -EIO;
+	if (!err && !fdrt_lease_map_frame(tmp, &frame, FDRT_FAULT_VA, L4H_PROT_READ))
+		err = -EIO;
+	if (!err && !fdrt_lease_unmap_frame(tmp, &frame))
+		err = -EIO;
+	if (!err && !fdrt_lease_protect_frame(tmp, &frame, FDRT_FAULT_VA, L4H_PROT_READ))
+		err = -EIO;
+	if (!err && !fdrt_lease_enter(tmp, &good))
+		err = -EIO;
+	if (!err && frame.user_mapped)
+		err = -EIO;
 	if (!err && !fdrt_lease_destroy(tmp, &good, good.revoke_token))
 		err = -EIO;
-	l4h_vspace_put(tmp->lease.root);
+
+	if (!err)
+		step = 51;
+	/* Repeated create/destroy must reset generation-scoped lease state. */
+	if (!err && fdrt_lease_create(tmp, FDRT_LEASE_QUOTA_SINGLE))
+		err = -EIO;
+	if (!err) {
+		step = 52;
+		good = tmp->lease.h;
+		tmp->u.vspace = tmp->lease.root;
+		tmp->u.regs_valid = 1;
+		if (fdrt_lease_enter(tmp, &good))
+			err = -EIO;
+	}
+	if (!err)
+		step = 53;
+	if (!err && !fdrt_lease_destroy(tmp, &good, good.revoke_token + 1))
+		err = -EIO;
+	if (!err && tmp->lease.state != FDRT_LEASE_RUNNING)
+		err = -EIO;
+	if (!err)
+		step = 54;
+	if (!err && fdrt_lease_destroy(tmp, &good, good.revoke_token))
+		err = -EIO;
+	if (!err)
+		step = 55;
+	if (!err && !fdrt_lease_destroy(tmp, &good, good.revoke_token))
+		err = -EIO;
+
+	if (tmp->lease.h.lease_id && !tmp->lease.released)
+		fdrt_lease_destroy(tmp, &tmp->lease.h, tmp->lease.h.revoke_token);
+	fdrt_frame_put(&frame);
 	kfree(tmp);
-	if (err)
+	if (err) {
+		pr_err("FDRT: FAIL lease negatives step=%d err=%d\n", step, err);
 		return err;
+	}
 	pr_info("FDRT: lease token/state negatives PASS\n");
 	return 0;
 }
 
+
 static void fdrt_cleanup(struct fdrt_state *s)
 {
-	while (s->nr_slots) {
-		s->nr_slots--;
-		if (s->slot_filled[s->nr_slots])
-			l4h_slot_delete(s->slots[s->nr_slots]);
-		else
-			l4h_slot_free(s->slots[s->nr_slots]);
-	}
-	while (s->nr_objs)
-		l4h_obj_free(&s->objs[--s->nr_objs]);
 	if (s->lease.h.lease_id && !s->lease.released)
 		fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token);
+	if (!s->lease.h.lease_id)
+		fdrt_lease_cleanup_objects(s);
 	if (s->vspace) {
 		l4h_vspace_put(s->vspace);
 		s->vspace = 0;
 	}
 }
+
 
 
 static void fdrt_kthread_wait_stop(void);
@@ -454,8 +671,15 @@ static int fdrt_lease_map_frame(struct fdrt_state *s, struct fdrt_frame *f,
 	if (err)
 		return err;
 	err = fdrt_map_frame(s, f, va, prot);
-	if (!err)
+	if (!err) {
+		err = fdrt_lease_frame_add(s, f);
+		if (err) {
+			l4h_page_unmap(f->obj.cptr);
+			f->user_mapped = false;
+			return err;
+		}
 		s->lease.mappings++;
+	}
 	return err;
 }
 
@@ -466,6 +690,8 @@ static int fdrt_lease_protect_frame(struct fdrt_state *s, struct fdrt_frame *f,
 
 	if (err)
 		return err;
+	if (fdrt_lease_frame_index(&s->lease, f) < 0)
+		return -EINVAL;
 	err = l4h_page_map(f->obj.cptr, s->lease.root, va, prot | L4H_PROT_DEFER_FLUSH);
 	if (!err)
 		err = fdrt_lease_flush(s, &s->lease.h);
@@ -483,6 +709,7 @@ static int fdrt_lease_unmap_frame(struct fdrt_state *s, struct fdrt_frame *f)
 		if (s->lease.mappings)
 			s->lease.mappings--;
 		f->user_mapped = false;
+		fdrt_lease_frame_remove(s, f);
 	}
 	return err;
 }
@@ -1002,7 +1229,8 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 	l4h_user_mark_dirty(&s->u, 1);
 
 	for (int iter = 0; iter < 1024; iter++) {
-		l4h_user_run(&s->u, gp, 1);
+		if (fdrt_lease_run(s, gp))
+			return -EIO;
 		if (s->u.stop == L4H_STOP_INTERRUPT) {
 			unsigned long pending = READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending);
 			bool timer_was_armed = s->timer_armed && !s->timer_seen;
@@ -1146,11 +1374,12 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 				       s->u.fault_code);
 				return -EIO;
 			}
-			err = fdrt_lease_stop(s, &s->lease.h);
-			if (!err)
-				err = fdrt_lease_map_frame(s, zero, FDRT_FAULT_VA, L4H_PROT_READ);
-			if (!err)
-				err = fdrt_lease_resume(s, &s->lease.h);
+			if ((s->u.fault_code & 0x13) != 0x3) {
+				pr_err("FDRT: FAIL write-protection fault code=%lx\n", s->u.fault_code);
+				return -EIO;
+			}
+			err = fdrt_lease_protect_frame(s, zero, FDRT_FAULT_VA,
+						       L4H_PROT_READ | L4H_PROT_WRITE);
 			if (err)
 				return err;
 			stage = 3;
@@ -1404,13 +1633,16 @@ static int fdrt_md_runner(void *data)
 		goto out;
 	if (s->foreign_isolation_test && fdrt_foreign_isolation_test(s, d->id))
 		goto out;
+	if (!s->lease.context_present && fdrt_lease_enter(s, &s->lease.h))
+		goto out;
 
 	for (int iter = 0; iter < 256; iter++) {
 		unsigned long pending = READ_ONCE(l4h_vcpus[d->cpu].ntfn_pending);
 
 		if (!(atomic_read(&d->signal_arm) &&
 		      ((pending | fdrt_foreign_pending_read(d->cpu)) & FDRT_MD_FOREIGN_BADGE(d->id)))) {
-			l4h_user_run(&s->u, d->gp, 1);
+			if (fdrt_lease_run(s, d->gp))
+				goto out;
 			if (s->u.stop != L4H_STOP_INTERRUPT) {
 				if (s->u.stop == L4H_STOP_SYSCALL && d->gp[L4H_GP_AX] == FDRT_SYS_EXIT &&
 				    d->gp[L4H_GP_DI] == d->magic) {
@@ -1659,12 +1891,9 @@ static int fdrt_md_cleanup_thread(void *data)
 	struct fdrt_md_domain *d = data;
 	struct fdrt_state *s = d->s;
 
-	if (s) {
-		if (s->u.tcb)
-			l4h_tcb_suspend(s->u.tcb);
-		if (s->u.sc_vcpu >= 0)
-			l4h_user_deschedule(&s->u);
-	}
+	if (s && s->lease.h.lease_id &&
+	    fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token))
+		pr_err("FDRT: FAIL md lease destroy domain=%d\n", d->id);
 	fdrt_frame_put(&d->shared);
 	fdrt_frame_put(&d->prog);
 	if (s) {
@@ -2189,6 +2418,7 @@ static int __init fdrt_init(void)
 	struct fdrt_frame prog = { 0 }, zero = { 0 }, shared = { 0 };
 	struct fdrt_state *s;
 	unsigned long after_getpid, abi_sync, ud2_ip, ud2_fault_ip;
+	bool pinned = false;
 	int err;
 
 	s = kzalloc(sizeof(*s), GFP_KERNEL);
@@ -2227,11 +2457,24 @@ static int __init fdrt_init(void)
 	if (!err)
 		err = fdrt_lease_map_frame(s, &shared, FDRT_SHARED_VA, L4H_PROT_READ | L4H_PROT_WRITE);
 	if (!err)
+		err = fdrt_lease_protect_frame(s, &shared, FDRT_SHARED_VA, L4H_PROT_READ);
+	if (!err)
 		err = fdrt_lease_protect_frame(s, &shared, FDRT_SHARED_VA, L4H_PROT_READ | L4H_PROT_WRITE);
 	if (!err)
-		err = fdrt_lease_map_frame(s, &zero, FDRT_FAULT_VA, L4H_PROT_READ);
+		err = fdrt_lease_map_frame(s, &zero, FDRT_FAULT_VA,
+					   L4H_PROT_READ | L4H_PROT_WRITE);
+	if (!err)
+		err = fdrt_lease_protect_frame(s, &zero, FDRT_FAULT_VA, L4H_PROT_READ);
+	if (!err)
+		err = fdrt_lease_protect_frame(s, &zero, FDRT_FAULT_VA,
+					       L4H_PROT_READ | L4H_PROT_WRITE);
 	if (!err)
 		err = fdrt_lease_unmap_frame(s, &zero);
+	if (!err)
+		err = fdrt_lease_map_frame(s, &zero, FDRT_FAULT_VA,
+					   L4H_PROT_READ | L4H_PROT_WRITE);
+	if (!err)
+		err = fdrt_lease_protect_frame(s, &zero, FDRT_FAULT_VA, L4H_PROT_READ);
 	if (!err)
 		pr_info("FDRT: lease memory ops PASS\n");
 	if (err)
@@ -2247,12 +2490,14 @@ static int __init fdrt_init(void)
 		goto out;
 	}
 
-	preempt_disable();
-	err = fdrt_prepare_context(s, l4h_this_vcpu_id(), true);
+	err = fdrt_lease_negative_tests(s);
+	if (!err) {
+		preempt_disable();
+		pinned = true;
+		err = fdrt_prepare_context(s, l4h_this_vcpu_id(), true);
+	}
 	if (!err)
 		err = fdrt_foreign_negative_tests(s);
-	if (!err)
-		err = fdrt_lease_negative_tests(s);
 	if (!err) {
 		int other = -1, c;
 
@@ -2303,19 +2548,24 @@ static int __init fdrt_init(void)
 		if (release_err && !err)
 			err = release_err;
 	}
-	if (s->u.tcb)
-		l4h_tcb_suspend(s->u.tcb);
-	if (s->u.sc_vcpu >= 0)
-		l4h_user_deschedule(&s->u);
-	preempt_enable();
-	if (s->signaler)
-		kthread_stop(s->signaler);
-
-out:
 	if (!err)
 		pr_info("FDRT: lease inspect PASS id=%u generation=%u state=%u mappings=%u root=%lx\n",
 			s->lease.h.lease_id, s->lease.h.generation, s->lease.state,
 			s->lease.mappings, s->lease.root);
+	if (s->lease.h.lease_id && !s->lease.released) {
+		int destroy_err = fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token);
+
+		if (destroy_err && !err)
+			err = destroy_err;
+	}
+	preempt_enable();
+	pinned = false;
+	if (s->signaler)
+		kthread_stop(s->signaler);
+
+out:
+	if (!pinned && s->lease.h.lease_id && !s->lease.released)
+		fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token);
 	fdrt_frame_put(&shared);
 	fdrt_frame_put(&zero);
 	fdrt_frame_put(&prog);

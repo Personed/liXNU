@@ -275,6 +275,20 @@ def main() -> None:
     need(runtime, "WRITE_ONCE(s->shared_words[0], 1UL)", "runtime probe lacks timer release marker")
     need(runtime, "fdrt_rdtsc() < s->timer_deadline", "runtime probe lacks timer deadline causality")
     need(runtime, "l4h_timer_arm(s->timer_saved_deadline)", "runtime probe does not restore the Linux vCPU deadline")
+    init_body = runtime.split("static int __init fdrt_init", 1)[1]
+    if init_body.index("err = fdrt_lease_negative_tests(s)") > init_body.index("preempt_disable()"):
+        fail("lease negative tests allocate temporary state while preemption is disabled")
+    if init_body.index("FDRT: lease inspect PASS") > init_body.index("fdrt_lease_destroy(s, &s->lease.h"):
+        fail("positive lease inspect does not precede synchronous lease teardown")
+    if init_body.index("fdrt_lease_destroy(s, &s->lease.h") > init_body.index("preempt_enable()"):
+        fail("positive lease destroy does not mediate TCB/scheduling teardown on the pinned vCPU")
+    for phrase in [
+        "fdrt_lease_run(s, gp)", "fdrt_lease_note_stop(s, gp)", "l4h_user_sync_regs(&s->u, gp)",
+        "(s->u.fault_code & 0x13) != 0x3", "FDRT_LEASE_MAX_FRAMES", "fdrt_lease_frame_add",
+        "fdrt_lease_frame_remove", "fdrt_lease_cleanup_objects", "l4h_vspace_put(s->lease.root)",
+        "tmp->u.sc_vcpu = -1", "if (quota_class != FDRT_LEASE_QUOTA_SINGLE)",
+    ]:
+        need(runtime, phrase, f"lease lifecycle integration missing {phrase}")
     sd_signal = runtime.split("static int fdrt_signal_thread", 1)[1].split("static const int fdrt_pt_level_obj", 1)[0]
     if "l4h_signal(s->foreign_signal)" not in sd_signal or "L4H_VCPU_IPI" in sd_signal:
         fail("single-domain probe does not use the attributed foreign notification cap")
@@ -325,8 +339,7 @@ def main() -> None:
         need(runtime, phrase, f"multi-domain probe missing {phrase}")
     md_cleanup = runtime.split("static int fdrt_md_cleanup_thread", 1)[1].split("static void fdrt_md_cleanup", 1)[0]
     md_ordered = [
-        "l4h_tcb_suspend(s->u.tcb)",
-        "l4h_user_deschedule(&s->u)",
+        "fdrt_lease_destroy(s, &s->lease.h, s->lease.h.revoke_token)",
         "fdrt_frame_put(&d->shared)",
         "fdrt_frame_put(&d->prog)",
         "fdrt_cleanup(s)",

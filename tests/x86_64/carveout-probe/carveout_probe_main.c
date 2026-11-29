@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Exercise Linux-owned physical pages in a disposable x86_64 VM. */
 #include <linux/gfp.h>
-#include <linux/firmware.h>
 #include <linux/mm.h>
 #include <linux/module.h>
-#include <linux/slab.h>
 #include <linux/topology.h>
 #include <linux/sizes.h>
 #include <asm/io.h>
+#include "bootkc_stage.h"
 #include "bootkc_manifest.h"
-#include "x86_64_boot_layout.h"
-
 
 static unsigned long bytes = SZ_2M;
 module_param(bytes, ulong, 0400);
@@ -46,75 +43,28 @@ static void release_owned_pages(void)
 
 static int stage_bootkc_image(void)
 {
-	struct xnu_x86_boot_args *args;
-	const struct xnu_x86_boot_layout layout = {
-		.carveout_pa = base, .carveout_size = bytes, .boot_args_pa = base,
-		.bootstrap_bytes = 0x203000, .hib_bytes = SZ_1M,
-		.idle_kernel_pt_pages = 500,
-	};
-	const struct firmware *firmware;
-	u8 *image = memory + BOOTKC_IMAGE_OFFSET;
-	unsigned long test_offset = BOOTKC_IMAGE_BYTES / 2;
-	unsigned long i;
 	int err;
 
-	if (bytes != SZ_128M)
-		return -EINVAL;
-	args = kzalloc(sizeof(*args), GFP_KERNEL);
-	if (!args)
-		return -ENOMEM;
-	args->Version = 2;
-	args->Revision = 1;
-	args->efiMode = 64;
-	args->kaddr = base + BOOTKC_IMAGE_OFFSET;
-	args->ksize = BOOTKC_IMAGE_BYTES;
-	args->kslide = base;
-	args->KC_hdrs_vaddr = base + 2 * SZ_1M;
-	args->MemoryMap = base + SZ_4K;
-	args->MemoryMapSize = sizeof(struct xnu_x86_efi_memory_range);
-	args->MemoryMapDescriptorSize = sizeof(struct xnu_x86_efi_memory_range);
-	args->deviceTreeP = base + 2 * SZ_4K;
-	args->deviceTreeLength = 48;
-	args->PhysicalMemorySize = bytes;
-	err = xnu_x86_boot_layout_validate(args, &layout);
-	kfree(args);
+	err = test_stage_bootkc(memory, base, bytes, &image_written);
 	if (err)
 		return err;
-	err = request_firmware_direct(&firmware, "lixnu/staged-bootkc.bin", NULL);
+	pr_info("LIXNU_BOOTKC staged base=%#llx image_bytes=%lu readback=matched omission=detected corruption=detected\n",
+		(unsigned long long)base, BOOTKC_IMAGE_BYTES);
+	return 0;
+}
+
+static int stage_bootkc_manifest_image(void)
+{
+	u32 entries = 0;
+	int err;
+
+	err = test_stage_bootkc_manifest(memory, base, bytes, &image_written,
+					 manifest_sha256, &entries);
 	if (err)
 		return err;
-	if (firmware->size != BOOTKC_IMAGE_BYTES) {
-		err = -EINVAL;
-		goto out;
-	}
-	image_written = true;
-	for (i = 0; i < BOOTKC_IMAGE_BYTES; i++)
-		image[i] = firmware->data[i] ^ 0xff;
-	memcpy(image, firmware->data, BOOTKC_IMAGE_BYTES - 1);
-	if (!memcmp(image, firmware->data, BOOTKC_IMAGE_BYTES)) {
-		err = -EIO;
-		goto out;
-	}
-	image[BOOTKC_IMAGE_BYTES - 1] = firmware->data[BOOTKC_IMAGE_BYTES - 1];
-	if (memcmp(image, firmware->data, BOOTKC_IMAGE_BYTES)) {
-		err = -EIO;
-		goto out;
-	}
-	image[test_offset] ^= 1;
-	if (!memcmp(image, firmware->data, BOOTKC_IMAGE_BYTES)) {
-		err = -EIO;
-		goto out;
-	}
-	image[test_offset] ^= 1;
-	if (memcmp(image, firmware->data, BOOTKC_IMAGE_BYTES)) {
-		err = -EIO;
-		goto out;
-	}
-	pr_info("LIXNU_BOOTKC staged base=%#llx image_bytes=%llu readback=matched omission=detected corruption=detected\n",
-		(unsigned long long)base, (unsigned long long)BOOTKC_IMAGE_BYTES);
-out:
-	release_firmware(firmware);
-	return err;
+	pr_info("LIXNU_BOOTKC staged base=%#llx entries=%u image_bytes=%lu copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected\n",
+		(unsigned long long)base, entries, BOOTKC_IMAGE_BYTES);
+	return 0;
 }
 
 static int __init carveout_probe_init(void)
@@ -171,7 +121,7 @@ static int __init carveout_probe_init(void)
 	else if (stage_bootkc)
 		err = stage_bootkc_image();
 	else if (stage_manifest)
-		err = test_stage_bootkc_manifest(memory, base, bytes, &image_written, manifest_sha256);
+		err = stage_bootkc_manifest_image();
 	else
 		err = 0;
 	if (err) {

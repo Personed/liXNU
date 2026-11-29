@@ -107,7 +107,7 @@ static bool sha256_hex_matches(const u8 digest[32], const char *text)
 }
 
 int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
-				       const char *expected_sha256)
+				       const char *expected_sha256, u32 *entry_count)
 {
 	const struct firmware *source = NULL, *manifest = NULL;
 	const u8 *entries, *collection;
@@ -270,8 +270,8 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 			goto io_error;
 		break;
 	}
-	pr_info("LIXNU_BOOTKC staged base=%#llx entries=%u image_bytes=%llu copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected\n",
-		(unsigned long long)base, count, (unsigned long long)image_size);
+	if (entry_count)
+		*entry_count = count;
 	err = 0;
 	goto out;
 io_error:

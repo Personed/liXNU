@@ -34,6 +34,19 @@ The generic `reserve_mem=size:align:label` option is present in both packages wi
 
 ## Disposable Linux VM probe
 
+The x86 FKI backend exposes `fki_contig_alloc` and `fki_contig_free` for
+non-executable, zero-initialized contiguous memory below 4 GiB. It rounds
+requests to powers of two and returns the actual allocated size and physical
+base. Requests up to 2 MiB use `alloc_pages_exact`. Larger requests use
+`alloc_contig_pages` only when the target kernel exports that function and
+`free_contig_range`; otherwise they return `-EOPNOTSUPP`. A caller must pass
+the returned base and size through the artifact-specific boot layout checks.
+Set `FKI_CONTIG_PROBE=1` when running either VM profile to load the FKI and
+exercise its exported allocator, including retry after a refused request and
+unload after all allocations are released. With a verified staged image, the
+same probe also validates the actual FKI allocation against the boot layout
+and compares the image copied into it.
+
 `tests/x86_64/test-carveout-vm.sh KDIR full` tests the page-search allocator
 on Ubuntu generic headers that export `alloc_contig_pages`. It asks Linux
 for a power-of-two 128 MiB allocation for alignment and uses the geometry

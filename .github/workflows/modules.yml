@@ -37,7 +37,7 @@ jobs:
       - name: Probe the full BootKC carveout in an Ubuntu VM
         run: |
           sudo apt-get install -y -qq qemu-system-x86 busybox-static cpio
-          tests/x86_64/test-carveout-vm.sh "$KDIR" full
+          FKI_CONTIG_PROBE=1 tests/x86_64/test-carveout-vm.sh "$KDIR" full
   x86_64-vms-debian13:
     runs-on: ubuntu-24.04
     container:
@@ -121,7 +121,7 @@ jobs:
           (cd "$stage" && sha256sum --check --strict SHA256SUMS)
           X86_BOUNDARY_FKI_ARTIFACT_DIR="$stage" tests/x86_64/test-boundary-probe-vm.sh "$KDIR"
       - name: Probe the small carveout in a Debian VM
-        run: tests/x86_64/test-carveout-vm.sh "$KDIR" small
+        run: FKI_CONTIG_PROBE=1 tests/x86_64/test-carveout-vm.sh "$KDIR" small
   build:
     runs-on: ubuntu-24.04-arm
     steps:

@@ -214,9 +214,11 @@ int main(int argc, char **argv)
 		printf("text_unslid=%llx\n", (unsigned long long)(text->vmaddr - HIGH_ALIAS));
 		printf("text_fileoff=%llx\n", (unsigned long long)text->fileoff);
 		printf("text_bytes=%llx\n", (unsigned long long)text->filesize);
+		printf("text_vmsize=%llx\n", (unsigned long long)text->vmsize);
 		printf("hib_unslid=%llx\n", (unsigned long long)(hib->vmaddr - HIGH_ALIAS));
 		printf("hib_fileoff=%llx\n", (unsigned long long)hib->fileoff);
 		printf("hib_bytes=%llx\n", (unsigned long long)hib->filesize);
+		printf("hib_vmsize=%llx\n", (unsigned long long)hib->vmsize);
 		printf("data_unslid=%llx\n", (unsigned long long)(data->vmaddr - HIGH_ALIAS));
 		printf("data_fileoff=%llx\n", (unsigned long long)data->fileoff);
 		printf("data_vmsize=%llx\n", (unsigned long long)data->vmsize);
@@ -224,6 +226,7 @@ int main(int argc, char **argv)
 		printf("linkedit_unslid=%llx\n", (unsigned long long)(linkedit->vmaddr - HIGH_ALIAS));
 		printf("linkedit_fileoff=%llx\n", (unsigned long long)linkedit->fileoff);
 		printf("linkedit_bytes=%llx\n", (unsigned long long)linkedit->filesize);
+		printf("linkedit_vmsize=%llx\n", (unsigned long long)linkedit->vmsize);
 		printf("fixups_fileoff=%x\n", observed_layout.fileset_fixups.dataoff);
 		printf("fixups_bytes=%x\n", observed_layout.fileset_fixups.datasize);
 		return 0;

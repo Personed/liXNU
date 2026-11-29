@@ -31,13 +31,13 @@ def inventory(metadata):
         "status": "accepted", "file_type": 12,
         "load_command_bytes": metadata["load_command_bytes"],
         "outer": {"segment_result": 0, "segments": [
-            segment("__TEXT", metadata["text_unslid"], metadata["text_bytes"],
+            segment("__TEXT", metadata["text_unslid"], metadata["text_vmsize"],
                     metadata["text_fileoff"], metadata["text_bytes"]),
-            segment("__HIB", metadata["hib_unslid"], metadata["hib_bytes"],
+            segment("__HIB", metadata["hib_unslid"], metadata["hib_vmsize"],
                     metadata["hib_fileoff"], metadata["hib_bytes"]),
             segment("__DATA", metadata["data_unslid"], metadata["data_vmsize"],
                     metadata["data_fileoff"], metadata["data_filesize"]),
-            segment("__LINKEDIT", metadata["linkedit_unslid"], metadata["linkedit_bytes"],
+            segment("__LINKEDIT", metadata["linkedit_unslid"], metadata["linkedit_vmsize"],
                     metadata["linkedit_fileoff"], metadata["linkedit_bytes"]),
         ]},
     }}}
@@ -80,11 +80,11 @@ def preflight_values(boot, plan, metadata):
 
 def segment_expectations(metadata):
     return {
-        b"__TEXT": (metadata["text_fileoff"], metadata["text_bytes"], metadata["text_bytes"]),
-        b"__HIB": (metadata["hib_fileoff"], metadata["hib_bytes"], metadata["hib_bytes"]),
+        b"__TEXT": (metadata["text_fileoff"], metadata["text_bytes"], metadata["text_vmsize"]),
+        b"__HIB": (metadata["hib_fileoff"], metadata["hib_bytes"], metadata["hib_vmsize"]),
         b"__DATA": (metadata["data_fileoff"], metadata["data_filesize"], metadata["data_vmsize"]),
         b"__LINKEDIT": (metadata["linkedit_fileoff"], metadata["linkedit_bytes"],
-                        metadata["linkedit_bytes"]),
+                        metadata["linkedit_vmsize"]),
     }
 
 

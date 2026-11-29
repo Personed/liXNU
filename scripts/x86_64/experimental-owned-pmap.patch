@@ -127,6 +127,21 @@ index d66e3f8..44ad514 100644
  
  	kernel_section_t *thdescsect = getsectbynamefromheader(&_mh_execute_header, "__HIB", "__text");
  	vm_offset_t thdescb = thdescsect->addr;
+diff --git a/osfmk/i386/pal_routines.c b/osfmk/i386/pal_routines.c
+--- a/osfmk/i386/pal_routines.c
++++ b/osfmk/i386/pal_routines.c
+@@ -75,6 +75,11 @@ int
+ pal_serial_init(void)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* No physical UART is owned by the hosted bootstrap. */
++	return 0;
++#else
+ 	return serial_init();
++#endif
+ }
+ 
+ void
 diff --git a/osfmk/i386/linux_hosted_boot_memory.h b/osfmk/i386/linux_hosted_boot_memory.h
 new file mode 100644
 index 0000000..7609246

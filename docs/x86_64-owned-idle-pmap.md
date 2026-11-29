@@ -17,10 +17,11 @@ and within `K64_MAXMEM`. The loader must validate the EFI allocator boundary and
 initial `BootPTD` separately. The patch checks these addresses at the
 start of `vstart()`, before the page table allocator runs.
 
-The hosted variant skips `pal_serial_init()` in `vstart()`. The pinned
-routine reads platform boot arguments before they are initialized and probes
-physical UART addresses that the owned bootstrap tables do not map. Hosted
-console output needs a separate host-owned transport.
+The hosted variant skips `pal_serial_init()` in `vstart()` and makes later
+calls to it report that no UART is available. The pinned routine reads
+platform boot arguments before they are initialized and probes physical UART
+addresses that the owned bootstrap tables do not map. Hosted console output
+needs a separate host-owned transport.
 
 `ALLOCPAGES()` refuses writes outside the reservation or allocations
 that would leave the next free pointer at 4 GiB. The initial kernel alias

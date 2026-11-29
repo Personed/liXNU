@@ -1042,11 +1042,10 @@ else
   tail -n 100 "$XNU_EXPORT_HEADERS_LOG" >&2
   fail "XNU exporthdrs failed; full log: $XNU_EXPORT_HEADERS_LOG"
 fi
-if [[ "$HOSTED_PMAP" == 1 ]] &&
-   grep -Fq 'linux_hosted_phys_contains' "$SOURCE_DIR/osfmk/i386/pmap.h"; then
+if [[ "$HOSTED_PMAP" == 1 ]]; then
   exported_pmap="$XNU_EXPORTED_OSFMK_HEADERS_DIR/i386/pmap.h"
-  [[ -s "$exported_pmap" ]] && grep -Fq 'linux_hosted_phys_contains' "$exported_pmap" \
-    || fail 'exported i386/pmap.h is missing the hosted physical-range guard'
+  [[ -s "$exported_pmap" ]] && cmp -s "$SOURCE_DIR/osfmk/i386/pmap.h" "$exported_pmap" \
+    || fail 'exported i386/pmap.h does not match the hosted source'
 fi
 printf 'Installing private headers from XNU %s before Firehose build\n' "$XNU_TAG"
 if make -C "$SOURCE_DIR" installhdrs \

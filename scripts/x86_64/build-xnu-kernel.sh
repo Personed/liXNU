@@ -957,6 +957,8 @@ python3 "$SCRIPT_DIR/verify-xnu-cpuid-vendor-guard.py" \
   --source-root "$SOURCE_DIR" --patch "$XNU_SOURCE_PATCH_PATH" --apply
 if [[ "$HOSTED_PMAP" == 1 ]]; then
   verify_hosted_patch
+  git -C "$SOURCE_DIR" apply --whitespace=error "$HOSTED_PMAP_PATCH"
+  trap 'rc=$?; trap - EXIT; git -C "$SOURCE_DIR" apply --whitespace=error -R "$HOSTED_PMAP_PATCH" || exit 1; exit "$rc"' EXIT
 fi
 
 if [[ ! -d "$LIBDISPATCH_SOURCE_DIR/.git" && ! -f "$LIBDISPATCH_SOURCE_DIR/.git" ]]; then
@@ -1039,6 +1041,12 @@ if make -C "$SOURCE_DIR" exporthdrs \
 else
   tail -n 100 "$XNU_EXPORT_HEADERS_LOG" >&2
   fail "XNU exporthdrs failed; full log: $XNU_EXPORT_HEADERS_LOG"
+fi
+if [[ "$HOSTED_PMAP" == 1 ]] &&
+   grep -Fq 'linux_hosted_phys_contains' "$SOURCE_DIR/osfmk/i386/pmap.h"; then
+  exported_pmap="$XNU_EXPORTED_OSFMK_HEADERS_DIR/i386/pmap.h"
+  [[ -s "$exported_pmap" ]] && grep -Fq 'linux_hosted_phys_contains' "$exported_pmap" \
+    || fail 'exported i386/pmap.h is missing the hosted physical-range guard'
 fi
 printf 'Installing private headers from XNU %s before Firehose build\n' "$XNU_TAG"
 if make -C "$SOURCE_DIR" installhdrs \
@@ -1209,10 +1217,6 @@ EOF
 # Retain the inputs and preflight state if compilation or verification fails.
 write_build_environment
 
-if [[ "$HOSTED_PMAP" == 1 ]]; then
-  git -C "$SOURCE_DIR" apply --whitespace=error "$HOSTED_PMAP_PATCH"
-  trap 'rc=$?; trap - EXIT; git -C "$SOURCE_DIR" apply --whitespace=error -R "$HOSTED_PMAP_PATCH" || exit 1; exit "$rc"' EXIT
-fi
 printf 'Building XNU %s for X86_64/NONE with %s\n' "$XNU_TAG" "$ACTUAL_XCODE_VERSION"
 rm -rf -- "$OBJROOT" "$SYMROOT" "$DSTROOT"
 # Xcode 26.6 enables three source-level warning classes for the pinned x86

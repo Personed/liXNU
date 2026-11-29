@@ -17,9 +17,9 @@ test -s "$kernel" && test -x "$busybox"
 
 mkdir -p "$stage/module" "$stage/rootfs"/{bin,dev,proc,sys}
 cp "$repo/tests/x86_64/boot-reservation/lixnu_boot_stage_test_main.c" "$stage/module/"
-printf '%s\n' 'obj-m += lixnu_boot_stage_test.o' 'lixnu_boot_stage_test-y := lixnu_boot_stage_test_main.o bootkc_stage.o bootkc_manifest.o x86_64_boot_args.o x86_64_boot_layout.o x86_64_bootkc_layout.o' > "$stage/module/Makefile"
-cp "$repo/tests/x86_64/carveout-probe/"{bootkc_stage.c,bootkc_stage.h,bootkc_manifest.c,bootkc_manifest.h} "$stage/module/"
-cp "$repo/xnu-ko/"{x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h,x86_64_bootkc_layout.c,x86_64_bootkc_layout.h} "$stage/module/"
+printf '%s\n' 'obj-m += lixnu_boot_stage_test.o' 'lixnu_boot_stage_test-y := lixnu_boot_stage_test_main.o bootkc_stage.o bootkc_manifest.o bootkc_pte.o x86_64_boot_args.o x86_64_boot_layout.o x86_64_bootkc_layout.o x86_64_boot_ptd.o x86_64_page_table_audit.o x86_64_pte_placement.o' > "$stage/module/Makefile"
+cp "$repo/tests/x86_64/carveout-probe/"{bootkc_stage.c,bootkc_stage.h,bootkc_manifest.c,bootkc_manifest.h,bootkc_pte.c,bootkc_pte.h} "$stage/module/"
+cp "$repo/xnu-ko/"{x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h,x86_64_bootkc_layout.c,x86_64_bootkc_layout.h,x86_64_boot_ptd.c,x86_64_boot_ptd.h,x86_64_page_table_audit.c,x86_64_page_table_audit.h,x86_64_pte_placement.c,x86_64_pte_placement.h} "$stage/module/"
 make -C "$kdir" ARCH=x86_64 M="$stage/module" modules
 install -m 0755 "$busybox" "$stage/rootfs/bin/busybox"
 install -m 0644 "$stage/module/lixnu_boot_stage_test.ko" "$stage/rootfs/boot_stage.ko"
@@ -85,6 +85,19 @@ test "${actual_whole%% *}" = "$expected_whole"
 /bin/busybox insmod /boot_stage.ko stage_whole=1 "whole_sha256=$expected_whole"
 /bin/busybox rmmod lixnu_boot_stage_test
 echo 'LIXNU_BOOT_STAGE unload_ordered mode=whole'
+/bin/busybox insmod /boot_stage.ko stage_pte=1 "whole_sha256=$expected_whole"
+/bin/busybox rmmod lixnu_boot_stage_test
+echo 'LIXNU_BOOT_STAGE unload_ordered mode=pte'
+echo 'LIXNU_BOOT_STAGE pte_cleanup_case name=after-table-write'
+if error=$(/bin/busybox insmod /boot_stage.ko stage_pte=1 pte_fail_after_write=1 "whole_sha256=$expected_whole" 2>&1); then
+  echo 'unexpected successful synthetic PTE cleanup-failure injection'
+  exit 1
+fi
+case "$error" in
+  *'Input/output error'*) ;;
+  *) echo "$error"; exit 1 ;;
+esac
+test ! -e /sys/module/lixnu_boot_stage_test
 
 run_manifest_positive() {
   /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
@@ -153,6 +166,7 @@ run_case() {
     echo "lease-backed staging VM case failed: $name" >&2
     return 1
   fi
+  printf '%s: ' "$name"
   python3 "$repo/tests/x86_64/validate-boot-reserve-staging.py" "$stage/$name.txt" "$mode"
 }
 

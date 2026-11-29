@@ -7,11 +7,13 @@ This is a validation-only contract for constructing and auditing synthetic x86_6
 - `xnu-ko/x86_64_page_table_audit.c` audits a private stable snapshot for physical coverage, malformed entries, ownership bounds, a bounded work limit, and effective permissions of expected mappings.
 - #292 establishes lease-backed or Linux-owned contiguous-memory ownership evidence. It does not establish XNU execution, page-table installation, translation cleanup, or foreign-kernel quiescence.
 
-This document defines how a later implementation may validate permissions and mappings in synthetic tables. It does not implement that validation.
+This document defines how implementations may validate permissions and mappings in synthetic tables. It does not implement or authorize boot-table installation, CR3 use, XNU execution, or production memory ownership.
 
 ## Current validation-only implementation status
 
-The first bounded implementation lane provides the shared userspace/kernel helper `xnu-ko/x86_64_pte_placement.c` and a hardened `xnu_x86_page_table_audit` implementation. The current userspace fixtures exercise same-path cycle rejection, independent low/high cross-path table sharing, partial physical leaf overlap rejection, exact same-leaf structural aliases, planned table-image placement, post-rebase rechecking, object overlap negatives, wrong-byte versus wrong-permission separation, and mutation-after-validation rejection. This coverage remains validation-only and does not yet integrate leases, FKI, disposable VMs, real owned-memory placement evidence, CR3, XNU execution, chained fixups, or production boot tables.
+The first bounded implementation lane provides the shared userspace/kernel helper `xnu-ko/x86_64_pte_placement.c` and a hardened `xnu_x86_page_table_audit` implementation. Userspace fixtures exercise same-path cycle rejection, independent low/high cross-path table sharing, partial physical leaf overlap rejection, exact same-leaf structural aliases, planned table-image placement, post-rebase rechecking, object overlap negatives, wrong-byte versus wrong-permission separation, and mutation-after-validation rejection.
+
+The follow-up lease-backed disposable-VM lane integrates those helpers with real owned-memory placement evidence in the patched upstream 6.12 test kernel. The probe acquires the exact 128 MiB lease, validates the pinned layout/aperture and final pre-image table placement before writing, stages the synthetic BootKC image, builds a private seven-page synthetic table image inside the lease, audits the final lease-derived physical addresses, checks low/high mappings and effective permissions, separates byte identity from permission evidence, exercises placement/mapping/audit negatives, then scrubs and releases the exact lease generation. This remains validation-only: it does not integrate the generic FKI allocation backend and does not install or use real boot tables, write CR3, execute chained fixups or XNU, or support production/physical-host claims.
 
 ## Meaning of synthetic
 

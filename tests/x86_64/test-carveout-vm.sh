@@ -38,7 +38,7 @@ test -s "$kernel" && test -x "$busybox" || {
 }
 
 mkdir -p "$stage/module" "$stage/rootfs"/{bin,dev,sys}
-cp "$repo/tests/x86_64/carveout-probe/"{Makefile,carveout_probe_main.c} "$stage/module/"
+cp "$repo/tests/x86_64/carveout-probe/"{Makefile,carveout_probe_main.c,bootkc_stage.c,bootkc_stage.h} "$stage/module/"
 cp "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout}.{c,h} "$stage/module/"
 make -C "$kdir" ARCH=x86_64 M="$stage/module" CONFIG_DEBUG_INFO_BTF_MODULES= modules
 cc -std=c11 -Wall -Wextra -Werror -I "$repo/xnu-ko" \
@@ -48,6 +48,18 @@ cc -std=c11 -Wall -Wextra -Werror -I "$repo/xnu-ko" \
 install -m 0755 "$busybox" "$stage/rootfs/bin/busybox"
 install -m 0644 "$stage/module/carveout_probe.ko" "$stage/rootfs/carveout_probe.ko"
 printf '%s\n' "$bytes" > "$stage/rootfs/bytes"
+if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
+  cp -a "$repo/fki-ko" "$stage/fki-ko"
+  make -C "$kdir" ARCH=x86_64 M="$stage/fki-ko" CONFIG_DEBUG_INFO_BTF_MODULES= modules
+  mkdir "$stage/fki-probe"
+  cp "$repo/tests/x86_64/fki-contig-probe/"{Makefile,fki_contig_probe_main.c} "$stage/fki-probe/"
+  cp "$stage/module/"{bootkc_stage.c,bootkc_stage.h,x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h} "$stage/fki-probe/"
+  cp "$repo/fki-ko/fki.h" "$stage/fki-probe/"
+  make -C "$kdir" ARCH=x86_64 M="$stage/fki-probe" \
+    KBUILD_EXTRA_SYMBOLS="$stage/fki-ko/Module.symvers" CONFIG_DEBUG_INFO_BTF_MODULES= modules
+  install -m 0644 "$stage/fki-ko/fki.ko" "$stage/rootfs/fki.ko"
+  install -m 0644 "$stage/fki-probe/fki_contig_probe.ko" "$stage/rootfs/fki_contig_probe.ko"
+fi
 if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
   [[ $profile == full ]] || { echo "BootKC staging requires the full profile" >&2; exit 1; }
   [[ ${BOOTKC_STAGED_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || {
@@ -133,6 +145,25 @@ if [ -n "$stage_arg" ]; then
   actual=$(/bin/busybox sha256sum /lib/firmware/lixnu/staged-bootkc.bin)
   test "${actual%% *}" = "$expected"
 fi
+if [ -f /fki_contig_probe.ko ]; then
+  /bin/busybox insmod /fki.ko
+  if [ "$bytes" = 134217728 ]; then
+    if [ -n "$stage_arg" ]; then
+      /bin/busybox insmod /fki_contig_probe.ko expect_large=1 copy_image=1
+    else
+      /bin/busybox insmod /fki_contig_probe.ko expect_large=1
+    fi
+  else
+    /bin/busybox insmod /fki_contig_probe.ko expect_large=0
+  fi
+  if /bin/busybox rmmod fki >/dev/null 2>&1; then
+    echo 'FKI unloaded while the probe still held its symbols'
+    exit 1
+  fi
+  /bin/busybox rmmod fki_contig_probe
+  /bin/busybox rmmod fki
+  test ! -e /sys/module/fki
+fi
 echo LIXNU_CARVEOUT_VM_PASS
 /bin/busybox poweroff -f
 INIT
@@ -156,7 +187,20 @@ if ! grep -Fx LIXNU_CARVEOUT_VM_PASS "$stage/serial.txt" >/dev/null ||
   echo "VM did not report the carveout pass and power-down markers" >&2
   exit 1
 fi
-grep -E 'LIXNU_CARVEOUT|LIXNU_BOOTKC|reboot: Power down' "$stage/serial.txt"
+grep -E 'LIXNU_CARVEOUT|LIXNU_BOOTKC|LIXNU_FKI_CONTIG|LIXNU_FKI_BOOTKC|reboot: Power down' "$stage/serial.txt"
+if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
+  grep -F 'LIXNU_FKI_CONTIG_VM_PASS' "$stage/serial.txt" >/dev/null
+  if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
+    mapfile -t fki_copies < <(sed -n 's/^.*LIXNU_FKI_BOOTKC copied pa=\([^ ]*\) bytes=67600384 omission=detected readback=matched$/\1/p' "$stage/serial.txt")
+    if (( ${#fki_copies[@]} != 2 )); then
+      echo "expected two BootKC copies through the FKI allocator" >&2
+      exit 1
+    fi
+    for base in "${fki_copies[@]}"; do
+      "$stage/check-layout" "$base" 134217728
+    done
+  fi
+fi
 
 mapfile -t events < <(sed -n -E 's/^.*LIXNU_(CARVEOUT|BOOTKC) (rejected|released|stage_failed|acquired|staged) /\2 /p' "$stage/serial.txt")
 # Some insmod implementations retry a rejected finit_module via init_module.

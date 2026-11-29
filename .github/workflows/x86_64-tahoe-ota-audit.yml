@@ -117,5 +117,5 @@ jobs:
           print('Planned placements:', plan['placement_count'])
           PY
           staged_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["copy_rehearsal"]["staged_sha256"])' "$work/staging-plan.json")
-          BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \
+          FKI_CONTIG_PROBE=1 BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \
             tests/x86_64/test-carveout-vm.sh "$KDIR" full

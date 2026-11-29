@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Verify the hosted define on the XNU source files changed by the patch."""
+"""Verify the hosted define across XNU kernel C and C++ compile commands."""
 import json
 import shlex
 import sys
@@ -31,11 +31,14 @@ def verify(objroot, source_root):
             if not source.is_absolute():
                 source = directory / source
             source = str(source.resolve())
-            if source not in expected:
-                continue
             args = item.get("arguments")
             if args is None:
                 args = shlex.split(item["command"])
+            is_kernel_c = "-mkernel" in args and Path(source).suffix.lower() in {
+                ".c", ".cc", ".cpp", ".cxx", ".m", ".mm"
+            }
+            if source not in expected and not is_kernel_c:
+                continue
             definitions = []
             for index, arg in enumerate(args):
                 if arg in ("-D", "-U") and index + 1 < len(args):
@@ -46,7 +49,8 @@ def verify(objroot, source_root):
                         if arg[2:].split("=", 1)[0] == DEFINE_NAME]
             if not relevant or relevant[-1] != f"-D{DEFINE_NAME}=1":
                 raise ValueError(f"hosted define missing from {source}")
-            seen.add(source)
+            if source in expected:
+                seen.add(source)
     missing = expected - seen
     if missing:
         raise ValueError(f"hosted compile commands missing: {sorted(missing)}")

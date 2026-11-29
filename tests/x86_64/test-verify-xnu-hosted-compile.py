@@ -28,6 +28,19 @@ class HostedCompileTest(unittest.TestCase):
                 fragment.write_text(json.dumps(record) + ",", encoding="utf-8")
                 fragments.append((fragment, record))
             VERIFIER["verify"](obj, source)
+            consumer = obj / "consumer.o.json"
+            consumer_record = {
+                "directory": str(source),
+                "file": "bsd/kern/consumer.c",
+                "arguments": ["clang", "-mkernel", "-c", "bsd/kern/consumer.c"],
+            }
+            consumer.write_text(json.dumps(consumer_record), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "define missing"):
+                VERIFIER["verify"](obj, source)
+            consumer_record["arguments"].append("-DXNU_LINUX_HOSTED_PMAP=1")
+            consumer.write_text(json.dumps(consumer_record), encoding="utf-8")
+            VERIFIER["verify"](obj, source)
+            consumer.unlink()
             fragment, record = fragments[0]
             record["arguments"] = ["clang", "-D", "XNU_LINUX_HOSTED_PMAP=1", "-c", record["file"]]
             fragment.write_text(json.dumps(record), encoding="utf-8")

@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Shared pinned synthetic BootKC layout validation for kernel test consumers. */
+#include <linux/errno.h>
+#include <linux/slab.h>
+#include <linux/sizes.h>
+#include "x86_64_bootkc_layout.h"
+#include "x86_64_boot_layout.h"
+
+#define XNU_X86_BOOTKC_BYTES SZ_128M
+#define XNU_X86_BOOTKC_IMAGE_BYTES 0x4078000UL
+#define XNU_X86_BOOTKC_IMAGE_OFFSET SZ_1M
+#define XNU_X86_BOOTKC_ALIGN SZ_2M
+
+int xnu_x86_bootkc_validate_layout(u64 base, u64 bytes)
+{
+	struct xnu_x86_boot_args *args;
+	const struct xnu_x86_boot_layout layout = {
+		.carveout_pa = base, .carveout_size = bytes, .boot_args_pa = base,
+		.bootstrap_bytes = 0x203000, .hib_bytes = SZ_1M,
+		.idle_kernel_pt_pages = XNU_X86_BOOTKC_NKPT,
+	};
+	int err;
+
+	if (bytes != XNU_X86_BOOTKC_BYTES || !base ||
+	    !IS_ALIGNED(base, XNU_X86_BOOTKC_ALIGN) ||
+	    base > U32_MAX - 2 * SZ_1M)
+		return -EINVAL;
+	args = kzalloc(sizeof(*args), GFP_KERNEL);
+	if (!args)
+		return -ENOMEM;
+	args->Version = 2;
+	args->Revision = 1;
+	args->efiMode = 64;
+	args->kaddr = base + XNU_X86_BOOTKC_IMAGE_OFFSET;
+	args->ksize = XNU_X86_BOOTKC_IMAGE_BYTES;
+	args->kslide = base;
+	args->KC_hdrs_vaddr = base + 2 * SZ_1M;
+	args->MemoryMap = base + SZ_4K;
+	args->MemoryMapSize = sizeof(struct xnu_x86_efi_memory_range);
+	args->MemoryMapDescriptorSize = sizeof(struct xnu_x86_efi_memory_range);
+	args->deviceTreeP = base + 2 * SZ_4K;
+	args->deviceTreeLength = 48;
+	args->PhysicalMemorySize = bytes;
+	err = xnu_x86_boot_layout_validate(args, &layout);
+	kfree(args);
+	return err;
+}

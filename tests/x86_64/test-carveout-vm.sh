@@ -39,7 +39,7 @@ test -s "$kernel" && test -x "$busybox" || {
 
 mkdir -p "$stage/module" "$stage/rootfs"/{bin,dev,sys}
 cp "$repo/tests/x86_64/carveout-probe/"{Makefile,carveout_probe_main.c,bootkc_stage.c,bootkc_stage.h,bootkc_manifest.c,bootkc_manifest.h} "$stage/module/"
-cp "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout}.{c,h} "$stage/module/"
+cp "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout,x86_64_bootkc_layout}.{c,h} "$stage/module/"
 make -C "$kdir" ARCH=x86_64 M="$stage/module" CONFIG_DEBUG_INFO_BTF_MODULES= modules
 cc -std=c11 -Wall -Wextra -Werror -I "$repo/xnu-ko" \
   "$repo/tests/x86_64/carveout-probe/check_bootkc_layout.c" \
@@ -53,7 +53,7 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   make -C "$kdir" ARCH=x86_64 M="$stage/fki-ko" CONFIG_DEBUG_INFO_BTF_MODULES= modules
   mkdir "$stage/fki-probe"
   cp "$repo/tests/x86_64/fki-contig-probe/"{Makefile,fki_contig_probe_main.c} "$stage/fki-probe/"
-  cp "$stage/module/"{bootkc_stage.c,bootkc_stage.h,bootkc_manifest.c,bootkc_manifest.h,x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h} "$stage/fki-probe/"
+  cp "$stage/module/"{bootkc_stage.c,bootkc_stage.h,bootkc_manifest.c,bootkc_manifest.h,x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h,x86_64_bootkc_layout.c,x86_64_bootkc_layout.h} "$stage/fki-probe/"
   cp "$repo/fki-ko/fki.h" "$stage/fki-probe/"
   make -C "$kdir" ARCH=x86_64 M="$stage/fki-probe" \
     KBUILD_EXTRA_SYMBOLS="$stage/fki-ko/Module.symvers" CONFIG_DEBUG_INFO_BTF_MODULES= modules

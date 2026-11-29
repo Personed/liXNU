@@ -6,7 +6,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include "bootkc_stage.h"
-#include "x86_64_boot_layout.h"
+#include "x86_64_bootkc_layout.h"
 
 static int hex_value(char c)
 {
@@ -34,36 +34,7 @@ static bool sha256_hex_matches(const u8 digest[32], const char *text)
 
 int bootkc_validate_pinned_layout(u64 base, u64 bytes)
 {
-	struct xnu_x86_boot_args *args;
-	const struct xnu_x86_boot_layout layout = {
-		.carveout_pa = base, .carveout_size = bytes, .boot_args_pa = base,
-		.bootstrap_bytes = 0x203000, .hib_bytes = SZ_1M,
-		.idle_kernel_pt_pages = 500,
-	};
-	int err;
-
-	if (bytes != SZ_128M || !base || !IS_ALIGNED(base, BOOTKC_RESERVATION_ALIGN) ||
-	    base > U32_MAX - 2 * SZ_1M)
-		return -EINVAL;
-	args = kzalloc(sizeof(*args), GFP_KERNEL);
-	if (!args)
-		return -ENOMEM;
-	args->Version = 2;
-	args->Revision = 1;
-	args->efiMode = 64;
-	args->kaddr = base + BOOTKC_IMAGE_OFFSET;
-	args->ksize = BOOTKC_IMAGE_BYTES;
-	args->kslide = base;
-	args->KC_hdrs_vaddr = base + 2 * SZ_1M;
-	args->MemoryMap = base + SZ_4K;
-	args->MemoryMapSize = sizeof(struct xnu_x86_efi_memory_range);
-	args->MemoryMapDescriptorSize = sizeof(struct xnu_x86_efi_memory_range);
-	args->deviceTreeP = base + 2 * SZ_4K;
-	args->deviceTreeLength = 48;
-	args->PhysicalMemorySize = bytes;
-	err = xnu_x86_boot_layout_validate(args, &layout);
-	kfree(args);
-	return err;
+	return xnu_x86_bootkc_validate_layout(base, bytes);
 }
 
 int test_stage_bootkc_digest(void *memory, u64 base, u64 bytes, bool *written,

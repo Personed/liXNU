@@ -13,8 +13,13 @@ on:
       - 'tests/x86_64/build-bootkc-staged-image.py'
       - 'tests/x86_64/build-bootkc-manifest.py'
       - 'tests/x86_64/carveout-probe/bootkc_*'
+      - 'tests/x86_64/fki-lease-probe/**'
+      - 'tests/x86_64/test-fki-lease-fallback-vm.sh'
+      - 'tests/x86_64/validate-fki-lease-fallback.py'
+      - 'fki-ko/**'
       - 'xnu-ko/x86_64_boot_args.*'
       - 'xnu-ko/x86_64_boot_layout.*'
+      - 'xnu-ko/x86_64_bootkc_layout.*'
       - '.github/workflows/x86_64-boot-reservation.yml'
   pull_request:
     paths:
@@ -27,8 +32,13 @@ on:
       - 'tests/x86_64/build-bootkc-staged-image.py'
       - 'tests/x86_64/build-bootkc-manifest.py'
       - 'tests/x86_64/carveout-probe/bootkc_*'
+      - 'tests/x86_64/fki-lease-probe/**'
+      - 'tests/x86_64/test-fki-lease-fallback-vm.sh'
+      - 'tests/x86_64/validate-fki-lease-fallback.py'
+      - 'fki-ko/**'
       - 'xnu-ko/x86_64_boot_args.*'
       - 'xnu-ko/x86_64_boot_layout.*'
+      - 'xnu-ko/x86_64_bootkc_layout.*'
       - '.github/workflows/x86_64-boot-reservation.yml'
 
 jobs:
@@ -52,3 +62,5 @@ jobs:
         run: bash tests/x86_64/test-boot-reserve-vm.sh "$RUNNER_TEMP/linux-build" "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)"
       - name: Verify lease-backed BootKC staging in disposable VMs
         run: bash tests/x86_64/test-boot-reserve-staging-vm.sh "$RUNNER_TEMP/linux-build" "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)"
+      - name: Verify compile-time lease-backed FKI fallback in disposable VMs
+        run: bash tests/x86_64/test-fki-lease-fallback-vm.sh "$RUNNER_TEMP/linux-build" "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)"

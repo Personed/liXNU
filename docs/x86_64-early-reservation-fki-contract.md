@@ -19,7 +19,7 @@ At most one lease is active at a time. A held lease makes later acquisition fail
 The early-reservation path is a fallback only when all of these conditions hold:
 
 1. the host is x86_64 and runs a kernel built from the audited patched source profile;
-2. the kernel command line contains one valid opt-in `lixnu_reserve=SIZE:ALIGN:LIMIT` argument;
+2. the kernel command line contains exactly one valid opt-in `lixnu_reserve=SIZE:ALIGN:LIMIT` argument, and duplicate arguments disable leasing fail-closed;
 3. the provider acquired a memblock reservation before the buddy allocator started and exported the lease API;
 4. Kbuild evidence for that exact kernel shows that the runtime page-search wrapper needed by the normal FKI path is unavailable, or another explicitly documented compile-time allocator condition selects this fallback;
 5. the selected artifact profile requires a physically contiguous extent compatible with the reservation.
@@ -94,6 +94,14 @@ An implementation PR must add disposable-VM evidence on a patched upstream kerne
 - no reuse after a leaked or ambiguous release.
 
 The normal `alloc_contig_pages` FKI tests must remain green so the fallback does not regress the primary runtime-allocation path.
+
+## Compile-time fallback implementation boundary
+
+The x86 FKI backend may use the boot lease only when the kernel build evidence simultaneously shows that the normal `alloc_contig_pages`/`free_contig_range` wrapper is unavailable and both `lixnu_boot_reserve_acquire` and `lixnu_boot_reserve_release` are exported. If the normal wrapper exists, it remains the only large-allocation path even when lease symbols are also present. There is no opportunistic fallback after a runtime allocation failure.
+
+Under that compile-time condition, only an exact 128 MiB allocation request may use the lease. Rounded-up requests such as 80 MiB and small 4 KiB/2 MiB requests must not consume it. The backend validates the leased extent, reserved pages, BootKC alignment, bounds, generation, and pinned layout before any write; explicitly zeroes and verifies the complete extent before exposing it; keeps exactly one mapping for the allocation lifetime; scrubs and verifies the complete extent before unmapping and exact-generation release; and prevents further use of stale regions. Provider `-ENODEV`, `-EBUSY`, and `-EINVAL` acquisition errors are propagated without collapsing them into generic allocation failure or retrying without bound.
+
+The implementation evidence is allocator/fallback evidence only. It does not make the lease ABI stable or production-safe, and it does not weaken the staging, XNU-execution, page-table, quiescence, or physical-host limitations in this contract.
 
 ## Explicit non-goals
 

@@ -49,7 +49,7 @@ The table image must fit inside the owned extent. The audit snapshot must descri
 
 The placement plan must assign one explicit page-aligned early-table region inside the owned extent before table construction. The synthetic table image must be page-aligned, nonzero-sized, and wholly contained in that planned region; bytes outside the image but inside the region are unused padding only; other objects must use separate planned regions. A table image outside the planned early-table region is invalid even when it remains inside the broader owned extent.
 
-The region may be a validation-only pre-image metadata region or an artifact-compatible bootstrap/early-tables region. If it is inside the bootstrap budget, the placement plan must account for it explicitly rather than using unaccounted slack. It must either be the exact assigned span of the pinned early tables represented by the synthetic image, or be disjoint validation memory with evidence that it cannot collide with the pinned fixed tables, physmap tables, double-map tables, or other bootstrap allocations modeled for the selected artifact. This contract does not solve real boot-table allocation order; it only prevents ambiguous overlap in synthetic validation evidence.
+The region may be a validation-only pre-image metadata region or an artifact-compatible bootstrap/early-tables region. The synthetic table image is validation storage in this lane: even when it models the static `__HIB,__bootPT` contents or a future installed table, its bytes must be separate from the BootKC image bytes. If the region is inside the bootstrap budget, the placement plan must account for it explicitly rather than using unaccounted slack. It must either be the exact assigned span of post-image pinned early tables represented by the synthetic image, or be disjoint validation memory with evidence that it cannot collide with the pinned fixed tables, physmap tables, double-map tables, or other bootstrap allocations modeled for the selected artifact. This contract does not solve real boot-table allocation order or in-place use of `__HIB,__bootPT`; it only prevents ambiguous overlap in synthetic validation evidence.
 
 The early-table region and the final rebased table image must not overlap any of the following physical spans:
 
@@ -57,7 +57,9 @@ The early-table region and the final rebased table image must not overlap any of
 - boot arguments, MemoryMap, ADT/device-tree, and any other boot metadata;
 - entry code, entry stack, handoff data, outer/kernel headers, fixup blob, or other handoff objects;
 - copy destinations, zero-fill destinations, scratch/readback areas, or source bytes staged inside the owned extent;
-- pinned fixed tables, physmap tables, double-map tables, or bootstrap allocations when those spans are part of the selected artifact model, except that an exactly identified span represented by the synthetic table image is identity rather than overlap.
+- pinned fixed tables, physmap tables, double-map tables, or bootstrap allocations when those spans are part of the selected artifact model, except that an exactly identified post-image span represented by the synthetic table image is identity rather than overlap.
+
+No identity exception in this section permits overlap with the BootKC image span in this validation lane.
 
 Overlap checking must use final physical addresses after the single rebase to the acquired base and must complete successfully before the first table-image write. A plan that overlaps an already prepared object must be rejected without overwriting those bytes. Passing overlap checks on a template before rebase is insufficient. The final rebased image must preserve the same separation, and any later mutation of table base, image base, boot layout, or object placements requires a fresh containment and overlap check before audit evidence is valid.
 

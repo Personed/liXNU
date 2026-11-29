@@ -40,6 +40,8 @@ def main():
         "fixed-size versioned header and bounded entries",
         "must not carry final reservation base, slide, or absolute destination addresses",
         "offsets relative to the staged image base",
+        "acquired allocation base plus the manifest image offset",
+        "image extent is aligned and contained in the owned extent",
         "rebases each offset exactly once",
         "zero-length copy, file-backed, or zero-fill ranges",
         "retains both firmware references",

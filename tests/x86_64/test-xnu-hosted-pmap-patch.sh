@@ -219,6 +219,10 @@ static jmp_buf on_panic;
 #define FALSE 0
 typedef int boolean_t;
 typedef uint64_t addr64_t;
+boolean_t linux_hosted_phys_contains(uint64_t pa, uint64_t bytes)
+{
+  return linux_hosted_boot_contains(&linux_hosted_memory, pa, bytes);
+}
 static void panic(const char *format, ...) { (void)format; longjmp(on_panic, 1); }
 static boolean_t
 C
@@ -283,6 +287,9 @@ Path(sys.argv[3]).write_text("""
 #define EFAULT 14
 static struct linux_hosted_boot_memory linux_hosted_memory;
 static jmp_buf on_panic;
+int linux_hosted_phys_contains(uint64_t pa, uint64_t bytes) {
+    return linux_hosted_boot_contains(&linux_hosted_memory, pa, bytes);
+}
 static void panic(const char *s) { (void)s; longjmp(on_panic, 1); }
 static int copy_guard(uint64_t src64, uint64_t dst64, uint64_t bytes) {
 """ + guard(phys, "ml_copy_phys(") + """

@@ -26,20 +26,26 @@ The early-reservation path is a fallback only when all of these conditions hold:
 
 A runtime allocation failure, fragmentation, or an unsuccessful `alloc_contig_pages` attempt is not fallback eligibility when the wrapper is exported. The fallback must not silently replace the normal path on kernels where the runtime allocator is available. Selection is a compile-time/host-profile decision with explicit evidence, not opportunistic probing after a runtime failure.
 
-The initial integration profile should require the lease extent to match the tested BootKC staging profile exactly: 128 MiB, nonzero base, at least the required 2 MiB reservation alignment, below the effective `NKPT` aperture, and inside the validated physical bound. Undersized, oversized, misaligned, zero-based, out-of-aperture, or overflowing leases fail closed. A future profile may accept a different size only after its layout validator and tests define that profile.
+The initial integration profile is only the large BootKC staging allocation. It must require the lease extent to match the tested profile exactly: 128 MiB, nonzero base, at least the required 2 MiB reservation alignment, below the effective `NKPT` aperture, and inside the validated physical bound. Undersized, oversized, misaligned, zero-based, out-of-aperture, or overflowing leases fail closed. A future profile may accept a different size only after its layout validator and tests define that profile.
+
+Small synthetic allocations must not consume the boot lease. They continue to use the existing small-page allocator path or fail exactly as they do today. In particular, a 4 KiB or 2 MiB probe must not acquire, fragment, or hold the 128 MiB reservation. The lease-backed path is entered only for the exact large allocation profile.
 
 ## Validation before use
 
 After acquiring a lease and before any write, the owner must independently validate:
 
 - start and size match the active lease exactly;
-- the base is nonzero and satisfies both the command-line alignment and the BootKC reservation alignment requirement;
+- the base is nonzero and independently satisfies the BootKC 2 MiB reservation alignment requirement;
 - the full extent is below the effective aperture and does not overflow the configured physical limit;
 - the pinned boot-layout validator accepts the actual base and size for the selected artifact metadata;
 - every page belongs to the originally reserved extent as evidenced by the lease, while understanding that `PageReserved` checks are test evidence, not a proof against all kernel misuse;
 - the generation is nonzero and remains unchanged until release.
 
-The memory must not be assumed zero. Early reservations can contain firmware, loader, or prior test data. Every planned zero-fill range must be written explicitly, and whole-image input zero bytes must remain classified as copied input data rather than owner-generated zero-fill evidence.
+The current provider validates the command-line alignment while handling `lixnu_reserve=` but does not export that original alignment value. The initial integration must not claim independent validation of the command-line alignment unless a future audited provider interface exposes it. Until then, command-line-alignment correctness is an explicitly trusted provider obligation, while the consumer independently validates the BootKC 2 MiB alignment, bounds, extent, generation, and layout. This trust boundary must be recorded in test evidence rather than hidden as a consumer check.
+
+Lease acquisition errors must remain semantically distinct: `-ENODEV` means no valid reservation exists, `-EBUSY` means the reservation is already leased, and `-EINVAL` means the caller supplied an invalid lease object. These errors must not be collapsed into generic allocation failure in test evidence, and `-EBUSY` must not trigger silent reuse or an unbounded retry loop.
+
+The memory must not be assumed zero. Early reservations can contain firmware, loader, or prior test data. After validation succeeds and before the extent is exposed as an FKI allocation or staging buffer, the owner must explicitly zero the complete leased extent once and verify that this initialization completed. This initial zeroing is distinct from the final scrub before release. It does not replace placement-aware explicit zero-fill operations: every planned zero-fill range must still be written as part of staging, and whole-image input zero bytes remain copied input data rather than owner-generated zero-fill evidence.
 
 ## Staging compatibility
 
@@ -77,7 +83,8 @@ After any future foreign-kernel execution, release requires separate proof of ex
 
 An implementation PR must add disposable-VM evidence on a patched upstream kernel for at least:
 
-- valid Intel and AMD virtual CPU profiles acquiring the lease and validating bounds/alignment;
+- valid Intel and AMD virtual CPU profiles acquiring the lease, validating bounds/alignment, and proving complete initial zeroing before staging;
+- small 4 KiB/2 MiB FKI probe allocations continuing through their existing path without acquiring the boot lease;
 - absent, duplicate, malformed, undersized, misaligned, and unavailable reservations failing closed;
 - exclusive acquisition, concurrent `-EBUSY`, stale/altered release refusal, reacquisition with a new generation, and release-after-retry behavior;
 - whole-image staging into the lease with correct readback, corruption/omission detection, scrub, release, and unload;

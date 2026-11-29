@@ -58,7 +58,8 @@ static int fki_validate_bootkc_lease(const struct lixnu_boot_lease *lease)
 
 	if (lease->start < PAGE_SIZE || lease->start % FKI_BOOTKC_ALIGN ||
 	    lease->size != FKI_BOOTKC_BYTES || !lease->generation ||
-	    lease->start > SZ_4G - lease->size)
+	    lease->start > SZ_4G - lease->size ||
+	    lease->start > XNU_X86_BOOTKC_APERTURE_BYTES - lease->size)
 		return -ERANGE;
 	end_pfn = (lease->start + lease->size) >> PAGE_SHIFT;
 	for (pfn = lease->start >> PAGE_SHIFT; pfn < end_pfn; pfn++)
@@ -88,8 +89,8 @@ static int fki_bootkc_lease_alloc(struct fki_x86_contig_allocation *allocation,
 	memset(mapping, 0, lease.size);
 	if (memchr_inv(mapping, 0, lease.size)) {
 		memunmap(mapping);
-		err = -EIO;
-		goto release;
+		pr_err("fki: initial lease zero verification failed; lease retained\n");
+		return -EIO;
 	}
 	if (!try_module_get(THIS_MODULE)) {
 		memunmap(mapping);

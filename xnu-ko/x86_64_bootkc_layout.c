@@ -17,7 +17,7 @@ int xnu_x86_bootkc_validate_layout(u64 base, u64 bytes)
 	const struct xnu_x86_boot_layout layout = {
 		.carveout_pa = base, .carveout_size = bytes, .boot_args_pa = base,
 		.bootstrap_bytes = 0x203000, .hib_bytes = SZ_1M,
-		.idle_kernel_pt_pages = 500,
+		.idle_kernel_pt_pages = XNU_X86_BOOTKC_NKPT,
 	};
 	int err;
 

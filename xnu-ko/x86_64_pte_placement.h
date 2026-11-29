@@ -49,7 +49,8 @@ struct xnu_x86_pte_placement_input {
 	const struct xnu_x86_pte_object_span *objects;
 	size_t object_count;
 	/* Exact post-image pinned-table span represented by table_image; zero size means none.
-	 * When nonzero it must exactly equal table_image.
+	 * When nonzero it must exactly equal table_image and be positioned after
+	 * the modeled BootKC image span.
 	 */
 	struct xnu_x86_pte_span identity;
 	/* Optional diagnostic output; set to the conflicting object index when available. */

@@ -69,20 +69,31 @@ static void test_positive_identity_and_mutation(void)
 	objects[0].span.size = TABLE_BYTES;
 	expect_conflict(&input, 0, -EADDRINUSE);
 
+	struct xnu_x86_pte_object_span identity_objects[2];
+
 	identity_object = (struct xnu_x86_pte_object_span) {
 		.span = { REGION_PA, TABLE_BYTES },
 		.kind = XNU_X86_PTE_OBJECT_BOOTSTRAP_ALLOC,
 	};
-	input.objects = &identity_object;
-	input.object_count = 1;
+	identity_objects[0] = identity_object;
+	identity_objects[1] = base_objects[6];
+	input.objects = identity_objects;
+	input.object_count = 2;
 	input.identity = input.table_image;
+	assert(xnu_x86_pte_validate_table_placement(&input) == -EINVAL);
+
+	input.early_table_region.pa = BOOTSTRAP_PA;
+	input.table_image.pa = BOOTSTRAP_PA;
+	input.root_pa = BOOTSTRAP_PA;
+	input.identity = input.table_image;
+	identity_objects[0].span = input.table_image;
 	assert(xnu_x86_pte_validate_table_placement(&input) == 0);
 
-	identity_object.span.pa += 0x1000;
+	identity_objects[0].span.pa += 0x1000;
 	expect_conflict(&input, 0, -EADDRINUSE);
 
-	identity_object.span = input.table_image;
-	identity_object.kind = XNU_X86_PTE_OBJECT_BOOTKC_IMAGE;
+	identity_objects[0].span = input.table_image;
+	identity_objects[0].kind = XNU_X86_PTE_OBJECT_BOOTKC_IMAGE;
 	expect_conflict(&input, 0, -EADDRINUSE);
 }
 

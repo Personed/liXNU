@@ -41,6 +41,8 @@ int xnu_x86_pte_validate_table_placement(
 	const struct xnu_x86_pte_placement_input *input)
 {
 	size_t i;
+	int saw_bootkc_image = 0;
+	int identity_after_images = 1;
 
 	if (!input || (input->object_count && !input->objects) ||
 	    input->object_count > (size_t)~0U)
@@ -81,6 +83,12 @@ int xnu_x86_pte_validate_table_placement(
 				*input->conflict_index = i;
 			return -ERANGE;
 		}
+		if (object->kind == XNU_X86_PTE_OBJECT_BOOTKC_IMAGE) {
+			saw_bootkc_image = 1;
+			if (input->identity.size != 0 &&
+			    input->identity.pa < object->span.pa + object->span.size)
+				identity_after_images = 0;
+		}
 
 		identity_overlap = input->identity.size != 0 &&
 			object->kind == XNU_X86_PTE_OBJECT_BOOTSTRAP_ALLOC &&
@@ -94,5 +102,8 @@ int xnu_x86_pte_validate_table_placement(
 			return -EADDRINUSE;
 		}
 	}
+	if (input->identity.size != 0 &&
+	    (!saw_bootkc_image || !identity_after_images))
+		return -EINVAL;
 	return 0;
 }

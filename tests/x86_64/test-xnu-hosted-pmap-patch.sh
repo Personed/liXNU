@@ -29,6 +29,16 @@ check_source() {
 check_source
 git -C "$STAGE" init -q
 git -C "$STAGE" apply --whitespace=error "$PATCH"
+# Check the actual patched vstart call in both configurations.
+sed -n '/^#if !defined(XNU_LINUX_HOSTED_PMAP)$/,/^#endif$/p' "$SOURCE" > "$STAGE/serial-guard.c"
+test "$(grep -c 'pal_serial_init();' "$STAGE/serial-guard.c")" -eq 1
+"${CC:-cc}" -E -P -x c -DXNU_LINUX_HOSTED_PMAP "$STAGE/serial-guard.c" > "$STAGE/hosted.c"
+"${CC:-cc}" -E -P -x c "$STAGE/serial-guard.c" > "$STAGE/native.c"
+if grep -q 'pal_serial_init();' "$STAGE/hosted.c"; then
+  echo "hosted vstart still probes the physical serial port" >&2
+  exit 1
+fi
+grep -q 'pal_serial_init();' "$STAGE/native.c"
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes \
   -I"$STAGE/osfmk" "$REPO/tests/x86_64/test-xnu-hosted-boot-memory.c" \
   -o "$STAGE/test-boot-memory"

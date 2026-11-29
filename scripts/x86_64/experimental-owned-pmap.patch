@@ -100,7 +100,7 @@ index d66e3f8..44ad514 100644
  
  	/* IdlePTD */
  	fillkpt(IdlePTD,
-@@ -722,6 +782,9 @@ vstart(vm_offset_t boot_args_start)
+@@ -722,6 +782,11 @@ vstart(vm_offset_t boot_args_start)
  		kernelBootArgs = (boot_args *)boot_args_start;
  		lphysfree = kernelBootArgs->kaddr + kernelBootArgs->ksize;
  		physfree = (void *)(uintptr_t)((lphysfree + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1));
@@ -108,7 +108,9 @@ index d66e3f8..44ad514 100644
 +		linux_hosted_validate_boot_memory(kernelBootArgs, boot_args_start);
 +#endif
  
++#if !defined(XNU_LINUX_HOSTED_PMAP)
  		pal_serial_init();
++#endif
  
 @@ -1172,6 +1235,14 @@ doublemap_init(uint8_t randL3)
  	unsigned long hdescsz = hdescseg->vmsize;

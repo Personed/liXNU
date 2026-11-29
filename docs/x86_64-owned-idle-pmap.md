@@ -5,7 +5,17 @@ The experimental patch in
 targets public XNU commit `ac9718fb1af618d5ce8678d0dc6e8a58f252216f`. Its
 guard is `XNU_LINUX_HOSTED_PMAP`. Any future build that defines it must use
 the non-KASAN bootstrap and a loader that supplies version 2 revision 0
-`boot_args`. The existing build script leaves the patch unapplied.
+`boot_args`. The ordinary source build leaves the patch unapplied. To build
+the experimental variant on the pinned macOS toolchain, use a separate empty
+build directory:
+
+```sh
+XNU_X86_BUILD_DIR=/tmp/xnu-hosted-pmap XNU_X86_HOSTED_PMAP=1 \
+  scripts/x86_64/build-xnu-kernel.sh
+```
+
+The manifest records the variant and patch digest. This compile result is
+separate from the page-table audit and native boot validation.
 
 The loader supplies the bounds of one Linux-owned physical reservation in
 `bootMemStart` and `bootMemSize`. The entire range consists of 2 MiB

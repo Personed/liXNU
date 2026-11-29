@@ -228,6 +228,12 @@ verify_source() {
   [[ -f "$SOURCE_DIR/config/MASTER.x86_64" ]] || fail 'pinned XNU source is missing config/MASTER.x86_64'
 }
 
+verify_hosted_patch() {
+  [[ -s "$HOSTED_PMAP_PATCH" ]] || fail 'missing hosted page-table patch'
+  git -C "$SOURCE_DIR" apply --check --whitespace=error "$HOSTED_PMAP_PATCH" \
+    || fail 'hosted page-table patch does not apply to the pinned source'
+}
+
 # libdispatch's libfirehose_kernel target installs this under include/kernel.
 # Make only that installed header visible in the allowed XNU include directory;
 # adding the whole generic include/kernel tree would change header resolution.
@@ -900,6 +906,9 @@ if (( CHECK_ONLY )); then
   verify_source
   python3 "$SCRIPT_DIR/verify-xnu-cpuid-vendor-guard.py" \
     --source-root "$SOURCE_DIR" --patch "$XNU_SOURCE_PATCH_PATH"
+  if [[ "$HOSTED_PMAP" == 1 ]]; then
+    verify_hosted_patch
+  fi
   verify_libdispatch_source
   verify_availability_source
   verify_xcode_and_sdk
@@ -946,6 +955,9 @@ fi
 verify_source
 python3 "$SCRIPT_DIR/verify-xnu-cpuid-vendor-guard.py" \
   --source-root "$SOURCE_DIR" --patch "$XNU_SOURCE_PATCH_PATH" --apply
+if [[ "$HOSTED_PMAP" == 1 ]]; then
+  verify_hosted_patch
+fi
 
 if [[ ! -d "$LIBDISPATCH_SOURCE_DIR/.git" && ! -f "$LIBDISPATCH_SOURCE_DIR/.git" ]]; then
   [[ ! -d "$LIBDISPATCH_SOURCE_DIR" || -z "$(find "$LIBDISPATCH_SOURCE_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]] \

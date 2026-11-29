@@ -504,11 +504,15 @@ mapfile -t events < <(sed -n -E 's/^.*LIXNU_(CARVEOUT|BOOTKC) (rejected|released
 # Some insmod implementations retry a rejected finit_module via init_module.
 index=0
 consume_rejections() {
+  zero_ceiling_rejections=0
   while [[ ${events[index]-} == rejected\ base=*" bytes=$bytes "max_base=* ]]; do
     range=${events[index]#rejected }
     if [[ ${events[index+1]-} != "released ${range% max_base=*}" ]]; then
       echo "rejected carveout was not released" >&2
       exit 1
+    fi
+    if [[ ${events[index]-} == rejected\ base=*" bytes=$bytes max_base=0x0" ]]; then
+      zero_ceiling_rejections=$((zero_ceiling_rejections + 1))
     fi
     index=$((index + 2))
   done
@@ -545,6 +549,10 @@ for attempt in 1 2; do
   # successful staging attempts.
   if (( attempt > 1 )); then
     consume_rejections
+    if (( zero_ceiling_rejections == 0 )); then
+      echo "missing zero-ceiling rejection between successful staging attempts" >&2
+      exit 1
+    fi
   fi
   staged=
   if [[ -n ${BOOTKC_STAGED_IMAGE:-} || -n $manifest_profile ]]; then

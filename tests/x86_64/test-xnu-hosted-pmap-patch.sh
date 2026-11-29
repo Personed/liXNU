@@ -292,6 +292,19 @@ static int io_guard(uint64_t paddr, int size) {
 """ + read_guard + """
     return 99;
 }
+static int calls;
+static void zero_guard(uint64_t src64, uint64_t bytes) {
+""" + guard(loose, "bzero_phys(\n") + """
+    calls++;
+}
+static void bulk_guard(uint64_t src64, uint64_t dst64, uint64_t bytes) {
+""" + guard(loose, "bcopy_phys(\n") + """
+    calls++;
+}
+static void callback_guard(uint64_t dst64, uint64_t bytes) {
+""" + guard(loose, "apply_func_phys(\n") + """
+    calls++;
+}
 int main(void) {
     assert(linux_hosted_boot_memory_init(&linux_hosted_memory, 0x400000, 0x400000));
 #ifdef XNU_LINUX_HOSTED_PMAP
@@ -303,10 +316,25 @@ int main(void) {
     assert(io_guard(0x7ffff8, 8) == 99);
     if (!setjmp(on_panic)) { io_guard(0x7ffff8, 9); assert(0); }
     if (!setjmp(on_panic)) { io_guard(0x400000, -1); assert(0); }
+    zero_guard(0x7ffff8, 8);
+    bulk_guard(0x400000, 0x7ffff8, 8);
+    callback_guard(0x7ffff8, 8);
+    assert(calls == 3);
+    if (!setjmp(on_panic)) { zero_guard(0x7ffff8, 9); assert(0); }
+    if (!setjmp(on_panic)) { bulk_guard(0x7ffff8, 0x400000, 9); assert(0); }
+    if (!setjmp(on_panic)) { callback_guard(0x7ffff8, 9); assert(0); }
+    assert(calls == 3);
+    zero_guard(0, 0);
+    bulk_guard(0, 0, 0);
+    assert(calls == 3);
 #else
     (void)panic;
     assert(copy_guard(0x3fffff, 0x400000, 1) == 99);
     assert(io_guard(0x7ffff8, 9) == 99);
+    zero_guard(0x7ffff8, 9);
+    bulk_guard(0x7ffff8, 0x400000, 9);
+    callback_guard(0x7ffff8, 9);
+    assert(calls == 3);
 #endif
     return 0;
 }

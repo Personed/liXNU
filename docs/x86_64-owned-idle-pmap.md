@@ -43,8 +43,9 @@ double map must fit inside the same reservation and its L2 table.
 `physmap_enclosed()` and `PHYSMAP_PTOV_check()` reject starting addresses
 outside the reservation. The physical read, write and debugger-copy paths
 also validate their entire ranges before access, including before creating
-the debugger's physical window. Other multi-byte callers still need a
-complete-range audit.
+the debugger's physical window. Physical zero, copy and callback operations
+validate their spans as well. Other multi-byte callers still need a complete-range
+audit.
 
 The remaining integration gate is to build this variant and inspect the
 actual `IdlePML4` tree before loading it. Verify the virtual addresses

@@ -309,7 +309,50 @@ diff --git a/osfmk/i386/phys.c b/osfmk/i386/phys.c
 diff --git a/osfmk/x86_64/loose_ends.c b/osfmk/x86_64/loose_ends.c
 --- a/osfmk/x86_64/loose_ends.c
 +++ b/osfmk/x86_64/loose_ends.c
-@@ -318,6 +318,11 @@
+@@ -225,6 +225,14 @@
+ 	addr64_t src64,
+ 	uint32_t bytes)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!bytes) {
++		return;
++	}
++	if (!linux_hosted_boot_contains(&linux_hosted_memory, src64, bytes)) {
++		panic("physical zero outside hosted reservation");
++	}
++#endif
+ 	bzero(PHYSMAP_PTOV(src64), bytes);
+ }
+ 
+@@ -239,6 +247,15 @@
+ 	addr64_t dst64,
+ 	vm_size_t bytes)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!bytes) {
++		return;
++	}
++	if (!linux_hosted_boot_contains(&linux_hosted_memory, src64, bytes) ||
++	    !linux_hosted_boot_contains(&linux_hosted_memory, dst64, bytes)) {
++		panic("physical copy outside hosted reservation");
++	}
++#endif
+ 	/* Not necessary for K64 - but ensure we stay within a page */
+ 	if (((((uint32_t)src64 & (NBPG - 1)) + bytes) > NBPG) ||
+ 	    ((((uint32_t)dst64 & (NBPG - 1)) + bytes) > NBPG)) {
+@@ -258,6 +275,11 @@
+ 	int (*func)(void * buffer, vm_size_t bytes, void * arg),
+ 	void * arg)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!linux_hosted_boot_contains(&linux_hosted_memory, dst64, bytes)) {
++		panic("physical callback outside hosted reservation");
++	}
++#endif
+ 	/* Not necessary for K64 - but ensure we stay within a page */
+ 	if (((((uint32_t)dst64 & (NBPG - 1)) + bytes) > NBPG)) {
+ 		panic("apply_func_phys alignment");
+@@ -318,6 +340,11 @@
  	boolean_t istate = TRUE, timeread = FALSE;
  	uint64_t sabs = 0, eabs;
  
@@ -321,7 +364,7 @@ diff --git a/osfmk/x86_64/loose_ends.c b/osfmk/x86_64/loose_ends.c
  	if (__improbable(!physmap_enclosed(paddr))) {
  		panic("%s: 0x%llx out of bounds", __FUNCTION__, paddr);
  	}
-@@ -460,6 +465,11 @@
+@@ -460,6 +487,11 @@
  	boolean_t istate = TRUE, timewrite = FALSE;
  	uint64_t sabs = 0, eabs;
  

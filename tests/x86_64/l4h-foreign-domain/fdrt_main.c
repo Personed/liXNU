@@ -404,6 +404,11 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 			}
 			if (pending & FDRT_SD_FOREIGN_BADGE) {
 				if (!s->foreign_poll_tested) {
+					if (!l4h_vcpus[s->cpu].irqs_enabled || l4h_vcpus[s->cpu].in_irq) {
+						pr_err("FDRT: FAIL foreign poll not generic-capable cpu=%d irqs=%d in_irq=%d\n",
+						       s->cpu, l4h_vcpus[s->cpu].irqs_enabled, l4h_vcpus[s->cpu].in_irq);
+						return -EIO;
+					}
 					l4h_poll_events();
 					pending = READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending);
 					if (!(pending & FDRT_SD_FOREIGN_BADGE)) {

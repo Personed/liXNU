@@ -51,6 +51,8 @@ jobs:
         run: python3 tests/x86_64/test-build-bootkc-manifest.py
       - name: Check Linux-owned BootKC staging contract
         run: python3 tests/x86_64/test-linux-owned-bootkc-staging-contract.py
+      - name: Check synthetic x86 page-table contract
+        run: python3 tests/x86_64/test-synthetic-pte-contract.py
       - name: Run source-pinned x86 EFI map ownership fixtures
         run: bash tests/x86_64/test-x86-efi-map.sh
       - name: Verify module license

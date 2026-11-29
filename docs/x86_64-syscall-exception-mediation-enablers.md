@@ -23,13 +23,14 @@ Observed local result:
 
 ```text
 SUD_PASS nr=0x2000004 direct_pid=<pid>
+SUD_DARWIN_REPLY_PASS success=rax64,rdx0,cf0 error=errno,rdx_saved,cf1
 SECCOMP_USER_NOTIF_PASS nr=0x2000004 supervised_result=0x516d6564
 X86_MEDIATION_ENABLERS_PASS
 ```
 
 The test establishes two narrow facts:
 
-- Syscall User Dispatch allowed a syscall issued from the configured direct-dispatch region while the selector blocked other regions, then intercepted the synthetic foreign-encoded syscall from another executable region and reported `SYS_USER_DISPATCH` with the expected syscall number and call-site address.
+- Syscall User Dispatch allowed a Linux `getpid` from the direct-dispatch region. It delivered the two synthetic Darwin calls as `SYS_USER_DISPATCH` with the expected call-site address and all six raw argument registers. The handler set the reply in the Linux signal context and returned to the instruction immediately after each `syscall`. The caller observed both BSD result shapes, including the carry bit and second result register.
 - seccomp user notification intercepted the same synthetic foreign-encoded syscall number, delivered it to a userspace supervisor, and completed it with a synthetic supervisor-selected return value.
 
 These are functional userspace mediation results only. They are not evidence of production-safe performance, security, compatibility, memory semantics, exception semantics, or a complete XNU userspace runtime.
@@ -43,7 +44,7 @@ Documented limits remain decisive:
 - It is explicitly not a security boundary. Foreign code can attempt to jump to an allowed dispatcher region or manipulate the selector unless a separate mechanism constrains it.
 - fork and exec reset the mechanism to off.
 - vDSO and signal trampoline handling have special rules; a production design must account for them exactly.
-- Signal delivery has a cost and the signal handler/supervisor must correctly rewrite or emulate the user context. The probe intentionally validates interception semantics only; it does not implement a syscall service.
+- Signal delivery has a cost. This probe checks register completion with fixed responses and deliberately allows the signal restorer between dispatches. A production handler would also need to manage signal nesting, continuation ownership, memory arguments, and the selector transitions.
 - The selector/allowed-region fast path is a compatibility-layer optimization, not proof that arbitrary Darwin userland is mediated safely.
 
 Therefore SUD is at most a **partial enabler** for foreign user tasks. It cannot by itself define a production-safe boundary.
@@ -95,5 +96,8 @@ Local probe command:
 ```sh
 bash tests/x86_64/test-x86-mediation-enablers.sh
 ```
+
+Use `--sud-only` to run just the signal-return probe when a container filter
+interferes with the seccomp notification test.
 
 Result: pass. No kernel module was built or loaded, no XNU code ran, and no foreign kernel state was touched.

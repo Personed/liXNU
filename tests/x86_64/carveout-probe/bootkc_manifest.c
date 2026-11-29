@@ -2,19 +2,23 @@
 /* Test-only firmware+manifest BootKC placement staging. */
 #include <crypto/sha2.h>
 #include <linux/firmware.h>
+#include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include "bootkc_manifest.h"
 #include "x86_64_boot_layout.h"
 
-#define MANIFEST_HEADER_SIZE 128ULL
+#define MANIFEST_V1_HEADER_SIZE 128ULL
+#define MANIFEST_V2_HEADER_SIZE 184ULL
 #define MANIFEST_ENTRY_SIZE 32ULL
-#define MANIFEST_VERSION 1
+#define MANIFEST_V1 1
+#define MANIFEST_V2 2
 #define MANIFEST_LAYOUT_VERSION 1
 #define MANIFEST_PLAN_VERSION 1
 #define MANIFEST_COPY 1
 #define MANIFEST_ZERO_FILL 2
-#define MANIFEST_MAX_ENTRIES 64
+#define MANIFEST_V1_MAX_ENTRIES 64
+#define MANIFEST_V2_MAX_ENTRIES 1024
 
 static u64 manifest_u64(const u8 *p)
 {
@@ -35,7 +39,7 @@ static bool bootkc_ranges_overlap(u64 a, u64 alen, u64 b, u64 blen)
 	return a < b + blen && b < a + alen;
 }
 
-static bool position_copied(const u8 *entries, u32 count, u64 position)
+static bool span_copied(const u8 *entries, u32 count, u64 position, u64 size)
 {
 	u32 i;
 
@@ -44,8 +48,8 @@ static bool position_copied(const u8 *entries, u32 count, u64 position)
 		u64 destination = manifest_u64(entry + 8);
 		u64 length = manifest_u64(entry + 16);
 
-		if (manifest_u32(entry) == MANIFEST_COPY && position >= destination &&
-		    position - destination < length)
+		if (manifest_u32(entry) == MANIFEST_COPY && size && position >= destination &&
+		    position - destination < length && size <= length - (position - destination))
 			return true;
 	}
 	return false;
@@ -114,8 +118,10 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 	u8 digest[32], manifest_digest[32], *image;
 	u64 source_size, reservation_size, reservation_align;
 	u64 image_offset, image_size, outer, kernel, fixups;
+	u64 outer_size = 1, kernel_size = 1, fixups_size = 1, covered = 0;
 	u32 count, version, header_size, entry_size, layout_version, plan_version;
 	u32 i, j;
+	bool complete_image;
 	int err = -EINVAL;
 
 	if (bytes != SZ_128M)
@@ -130,7 +136,7 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 	if (err)
 		goto out;
 	err = -EINVAL;
-	if (manifest->size < MANIFEST_HEADER_SIZE)
+	if (manifest->size < MANIFEST_V1_HEADER_SIZE)
 		goto out;
 	if (memcmp(manifest->data, "LIXNUBM1", 8))
 		goto out;
@@ -138,9 +144,13 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 	header_size = manifest_u32(manifest->data + 12);
 	entry_size = manifest_u32(manifest->data + 16);
 	count = manifest_u32(manifest->data + 20);
-	if (version != MANIFEST_VERSION || header_size != MANIFEST_HEADER_SIZE ||
-	    entry_size != MANIFEST_ENTRY_SIZE || !count || count > MANIFEST_MAX_ENTRIES ||
-	    manifest->size != MANIFEST_HEADER_SIZE + (u64)count * MANIFEST_ENTRY_SIZE)
+	if (version != MANIFEST_V1 && version != MANIFEST_V2)
+		goto out;
+	complete_image = version == MANIFEST_V2;
+	if (header_size != (complete_image ? MANIFEST_V2_HEADER_SIZE : MANIFEST_V1_HEADER_SIZE) ||
+	    entry_size != MANIFEST_ENTRY_SIZE || !count ||
+	    count > (complete_image ? MANIFEST_V2_MAX_ENTRIES : MANIFEST_V1_MAX_ENTRIES) ||
+	    manifest->size != header_size + (u64)count * MANIFEST_ENTRY_SIZE)
 		goto out;
 
 	source_size = manifest_u64(manifest->data + 24);
@@ -153,6 +163,14 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 	outer = manifest_u64(manifest->data + 104);
 	kernel = manifest_u64(manifest->data + 112);
 	fixups = manifest_u64(manifest->data + 120);
+	if (complete_image) {
+		/* The test layout places the outer header 1 MiB into the image. */
+		if (outer != SZ_1M)
+			goto out;
+		outer_size = manifest_u64(manifest->data + 128);
+		kernel_size = manifest_u64(manifest->data + 136);
+		fixups_size = manifest_u64(manifest->data + 144);
+	}
 	if (layout_version != MANIFEST_LAYOUT_VERSION || plan_version != MANIFEST_PLAN_VERSION ||
 	    source_size != source->size || source_size > UINT_MAX ||
 	    reservation_size != bytes || reservation_align != BOOTKC_RESERVATION_ALIGN ||
@@ -164,7 +182,7 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 	if (memcmp(digest, manifest->data + 64, 32))
 		goto out;
 
-	entries = manifest->data + MANIFEST_HEADER_SIZE;
+	entries = manifest->data + header_size;
 	collection = source->data;
 	for (i = 0; i < count; i++) {
 		const u8 *entry = entries + i * MANIFEST_ENTRY_SIZE;
@@ -177,6 +195,12 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 		if ((type != MANIFEST_COPY && type != MANIFEST_ZERO_FILL) || flags || !length ||
 		    destination >= image_size || length > image_size - destination)
 			goto out;
+		if (complete_image) {
+			/* Sorted, gap-free destination coverage includes explicit zero-fill. */
+			if (destination != covered)
+				goto out;
+			covered += length;
+		}
 		if (type == MANIFEST_COPY) {
 			if (source_offset >= source_size || length > source_size - source_offset)
 				goto out;
@@ -184,6 +208,8 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 			goto out;
 		}
 	}
+	if (complete_image && covered != image_size)
+		goto out;
 	for (i = 0; i < count; i++) {
 		const u8 *entry = entries + i * MANIFEST_ENTRY_SIZE;
 		u64 destination = manifest_u64(entry + 8);
@@ -196,15 +222,17 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 			u64 other_length = manifest_u64(other + 16);
 			u64 other_source = manifest_u64(other + 24);
 
-			if (bootkc_ranges_overlap(destination, length, other_destination, other_length))
+			if (!complete_image &&
+			    bootkc_ranges_overlap(destination, length, other_destination, other_length))
 				goto out;
 			if (manifest_u32(entry) == MANIFEST_COPY && manifest_u32(other) == MANIFEST_COPY &&
 			    bootkc_ranges_overlap(source_offset, length, other_source, other_length))
 				goto out;
 		}
 	}
-	if (!position_copied(entries, count, outer) || !position_copied(entries, count, kernel) ||
-	    !position_copied(entries, count, fixups))
+	if (!span_copied(entries, count, outer, outer_size) ||
+	    !span_copied(entries, count, kernel, kernel_size) ||
+	    !span_copied(entries, count, fixups, fixups_size))
 		goto out;
 
 	sha256(manifest->data, manifest->size, manifest_digest);
@@ -249,7 +277,7 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 
 		if (manifest_u32(entry) == MANIFEST_COPY) {
 			if (memcmp(image + destination, collection + source_offset, length) ||
-			    !collection[source_offset + length - 1])
+			    (!complete_image && !collection[source_offset + length - 1]))
 				goto io_error;
 		} else if (memchr_inv(image + destination, 0, length)) {
 			goto io_error;
@@ -270,6 +298,13 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 		if (memcmp(image + destination, collection + source_offset, length))
 			goto io_error;
 		break;
+	}
+	if (complete_image) {
+		sha256(image, image_size, digest);
+		if (memcmp(digest, manifest->data + 152, sizeof(digest)))
+			goto io_error;
+		pr_info("LIXNU_BOOTKC_V2_IMAGE base=%#llx entries=%u image_digest=matched\n",
+			(unsigned long long)base, count);
 	}
 	if (entry_count)
 		*entry_count = count;

@@ -1,16 +1,62 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
+import copy
 import hashlib
+import json
 import struct
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 import runpy
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = runpy.run_path(str(ROOT / "tests/x86_64/test-bootkc-planner-preflight.py"))
 TOOL = ROOT / "tests/x86_64/build-bootkc-manifest.py"
+GENERATOR = runpy.run_path(str(TOOL))
+BUILD_REAL = GENERATOR["build_real_manifest"]
+PAGE_BYTES = 4096
+SEGMENTS = 620
+GAP_OFFSET = 310 * PAGE_BYTES
+GAP_BYTES = 3 * PAGE_BYTES
+
+
+def real_scale_fixture(tail_bytes=0):
+    source = b"".join(bytes([index % 251]) * (PAGE_BYTES - 1) + b"\0" for index in range(SEGMENTS))
+    expected = bytearray(len(source) + GAP_BYTES)
+    segments = []
+    image_base = GENERATOR["ALIAS"] + 0x100000
+    for index in range(SEGMENTS):
+        name = {0: "__HIB", 1: "__TEXT", 2: "__DATA", SEGMENTS - 1: "__LINKEDIT"}.get(index, "__DATA")
+        destination = index * PAGE_BYTES + (GAP_BYTES if index >= 310 else 0)
+        source_offset = ({0: 1, 1: 0}.get(index, index)) * PAGE_BYTES
+        size = PAGE_BYTES - (tail_bytes if index == SEGMENTS - 2 else 0)
+        expected[destination:destination + size] = source[source_offset:source_offset + size]
+        segments.append(GENERATOR["segment"](name, 0x100000 + destination, PAGE_BYTES, source_offset, size))
+
+    zip_bytes, zip_sha256 = GENERATOR["PINNED_OTA"]
+    linkedit_offset = (SEGMENTS - 1) * PAGE_BYTES
+    report = {
+        "schema_version": 1, "status": "ota_boot_collection_inspected",
+        "source_digest_verified": True,
+        "catalog_target_build": GENERATOR["SYSTEM_AUDIT"]["TARGET_BUILD"],
+        "bytes": zip_bytes, "sha256": zip_sha256,
+        "ota_boot_collection": {
+            "path": GENERATOR["OTA_AUDIT"]["BOOT_MEMBER"],
+            "bytes": len(source), "sha256": hashlib.sha256(source).hexdigest(),
+            "fileset": {
+                "status": "accepted", "file_type": 12, "load_command_bytes": 96,
+                "outer": {"segment_result": 0, "segments": segments},
+                "kernel": {"fileoff": hex(2 * PAGE_BYTES + 0x20), "load_command_bytes": 32,
+                           "vmaddr": hex(image_base + 2 * PAGE_BYTES + 0x20)},
+                "chained_fixups": {"dataoff": hex(linkedit_offset + 0x120), "datasize": "0x40",
+                                    "linkedit": {"vmaddr": hex(image_base + linkedit_offset + GAP_BYTES),
+                                                 "fileoff": hex(linkedit_offset)}},
+            },
+        },
+    }
+    return report, source, expected
 
 
 class BuildBootKCManifestTest(unittest.TestCase):
@@ -57,6 +103,70 @@ class BuildBootKCManifestTest(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<Q", overlap_source, 128 + 24)[0],
                              struct.unpack_from("<Q", overlap_source, 128 + 32 + 24)[0])
             self.assertEqual(len(build("short.bin", "truncated")), len(valid) - 1)
+
+    def test_real_manifest_has_full_coverage_and_rehearsed_image_digest(self):
+        report, source, expected = real_scale_fixture(tail_bytes=8)
+        source_digest = hashlib.sha256(source).hexdigest()
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            BUILD_REAL.__globals__, {"PINNED_COLLECTION": (len(source), source_digest)}
+        ):
+            collection = Path(directory) / "collection.bin"
+            collection.write_bytes(source)
+            manifest, count, image_bytes, digest = BUILD_REAL(report, collection)
+
+        self.assertEqual(count, SEGMENTS + 2)
+        self.assertEqual(image_bytes, len(expected))
+        self.assertEqual(digest, source_digest)
+        self.assertEqual(len(manifest), 184 + count * 32)
+        self.assertEqual(manifest[:8], b"LIXNUBM1")
+        self.assertEqual(struct.unpack_from("<IIII", manifest, 8), (2, 184, 32, count))
+        self.assertEqual(manifest[64:96], bytes.fromhex(source_digest))
+        self.assertEqual(struct.unpack_from("<QQQ", manifest, 104),
+                         (PAGE_BYTES, 2 * PAGE_BYTES + 0x20, (SEGMENTS - 1) * PAGE_BYTES + GAP_BYTES + 0x120))
+        self.assertEqual(struct.unpack_from("<QQQ", manifest, 128), (128, 64, 64))
+        self.assertEqual(manifest[152:184], hashlib.sha256(expected).digest())
+
+        entries = list(struct.iter_unpack("<IIQQQ", manifest[184:]))
+        self.assertEqual(sum(kind == 1 for kind, *_ in entries), SEGMENTS)
+        self.assertIn((2, 0, GAP_OFFSET, GAP_BYTES, 0), entries)
+        self.assertIn((2, 0, len(expected) - PAGE_BYTES - 8, 8, 0), entries)
+        actual = bytearray()
+        for kind, flags, offset, size, file_offset in entries:
+            self.assertEqual((flags, offset), (0, len(actual)))
+            self.assertGreater(size, 0)
+            self.assertIn(kind, (1, 2))
+            actual.extend(source[file_offset:file_offset + size] if kind == 1 else bytes(size))
+        self.assertEqual(actual, expected)
+
+    def test_inventory_profile_rejects_unverified_or_inconsistent_input(self):
+        report, source, _ = real_scale_fixture()
+        source_digest = hashlib.sha256(source).hexdigest()
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            BUILD_REAL.__globals__, {"PINNED_COLLECTION": (len(source), source_digest)}
+        ):
+            directory = Path(directory)
+            collection = directory / "collection.bin"
+            collection.write_bytes(source)
+            for field, value in (("source_digest_verified", False), ("sha256", "0" * 64)):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "verified pinned Intel Tahoe OTA"):
+                    BUILD_REAL({**report, field: value}, collection)
+            malformed = copy.deepcopy(report)
+            malformed["ota_boot_collection"]["fileset"]["chained_fixups"]["datasize"] = "0x1000"
+            with self.assertRaisesRegex(ValueError, "outer_fixups does not match"):
+                BUILD_REAL(malformed, collection)
+            collection.write_bytes(b"x" + source[1:])
+            with self.assertRaisesRegex(ValueError, "source SHA-256 does not match inventory"):
+                BUILD_REAL(report, collection)
+
+            inventory = directory / "inventory.json"
+            inventory.write_text(json.dumps(report), encoding="utf-8")
+            output = directory / "manifest.bin"
+            result = subprocess.run([
+                "python3", TOOL, "--inventory", inventory, "--collection", collection, "--output", output,
+            ], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("does not identify the pinned Intel BootKC", result.stderr)
+            self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

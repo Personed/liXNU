@@ -13,6 +13,32 @@ case "$profile" in
   full) bytes=134217728; guest_mib=1536 ;;
   *) echo "invalid carveout profile: $profile" >&2; exit 2 ;;
 esac
+manifest_profile=
+if [[ -n ${BOOTKC_REAL_INVENTORY:-} || -n ${BOOTKC_REAL_COLLECTION:-} ]]; then
+  [[ -s ${BOOTKC_REAL_INVENTORY:-} && -s ${BOOTKC_REAL_COLLECTION:-} ]] || {
+    echo 'real BootKC manifest staging requires both BOOTKC_REAL_INVENTORY and BOOTKC_REAL_COLLECTION' >&2
+    exit 2
+  }
+  [[ ${BOOTKC_MANIFEST:-0} != 1 && -z ${BOOTKC_STAGED_IMAGE:-} ]] || {
+    echo 'real BootKC manifest staging requires its own VM run' >&2
+    exit 2
+  }
+  [[ ${FKI_CONTIG_PROBE:-0} == 1 ]] || {
+    echo 'real BootKC manifest staging requires FKI_CONTIG_PROBE=1' >&2
+    exit 2
+  }
+  manifest_profile=real
+elif [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
+  [[ -z ${BOOTKC_STAGED_IMAGE:-} ]] || {
+    echo 'synthetic BootKC manifest staging requires its own VM run' >&2
+    exit 2
+  }
+  manifest_profile=synthetic
+fi
+if [[ -n $manifest_profile && $profile != full ]]; then
+  echo 'BootKC manifest staging requires the full profile' >&2
+  exit 2
+fi
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 release=$(cat "$kdir/include/config/kernel.release")
 stage=$(mktemp -d)
@@ -60,18 +86,47 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   install -m 0644 "$stage/fki-ko/fki.ko" "$stage/rootfs/fki.ko"
   install -m 0644 "$stage/fki-probe/fki_contig_probe.ko" "$stage/rootfs/fki_contig_probe.ko"
 fi
-if [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
-  [[ $profile == full ]] || { echo "BootKC manifest staging requires the full profile" >&2; exit 1; }
+if [[ -n $manifest_profile ]]; then
+  mkdir -p "$stage/rootfs/lib/firmware/lixnu" "$stage/rootfs/manifest-cases"
+fi
+if [[ $manifest_profile == synthetic ]]; then
   cc -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -I "$repo/xnu-ko"     "$repo/tests/x86_64/test-x86-boot-kc.c" "$repo/xnu-ko/macho_parse_x86_64.c"     "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout,x86_64_boot_kc,x86_64_boot_ptd,x86_64_page_table_audit,x86_64_pte_placement}.c     -o "$stage/test-x86-boot-kc"
   "$stage/test-x86-boot-kc" --dump-collection "$stage/collection.bin"
   "$stage/test-x86-boot-kc" --metadata > "$stage/metadata.txt"
-  mkdir -p "$stage/rootfs/lib/firmware/lixnu" "$stage/rootfs/manifest-cases"
   install -m 0600 "$stage/collection.bin" "$stage/rootfs/lib/firmware/lixnu/bootkc-collection.bin"
   for case_name in valid bad-version trailing zero-length moved-destination overlap-destination overlap-source truncated; do
     python3 "$repo/tests/x86_64/build-bootkc-manifest.py" --metadata "$stage/metadata.txt"       --collection "$stage/collection.bin" --output "$stage/manifest-$case_name.bin" --mutate "$case_name" >/dev/null
     install -m 0600 "$stage/manifest-$case_name.bin" "$stage/rootfs/manifest-cases/$case_name"
   done
   sha256sum "$stage/collection.bin" | awk '{print $1}' > "$stage/rootfs/collection.sha256"
+elif [[ $manifest_profile == real ]]; then
+  collection="$stage/rootfs/lib/firmware/lixnu/bootkc-collection.bin"
+  manifest="$stage/rootfs/manifest-cases/valid"
+  install -m 0600 "$BOOTKC_REAL_COLLECTION" "$collection"
+  python3 "$repo/tests/x86_64/build-bootkc-manifest.py" --inventory "$BOOTKC_REAL_INVENTORY" \
+    --collection "$collection" --output "$manifest"
+  python3 - "$manifest" "$stage/rootfs/manifest-cases/wrong-image-digest" "$stage/rootfs/collection.sha256" <<'PY'
+from pathlib import Path
+import struct
+import sys
+
+blob = bytearray(Path(sys.argv[1]).read_bytes())
+header = struct.Struct('<8sIIII')
+entry = struct.Struct('<IIQQQ')
+if header.unpack_from(blob) != (b'LIXNUBM1', 2, 184, entry.size, 621):
+    raise SystemExit('unexpected manifest header for the pinned BootKC')
+operations = tuple(entry.iter_unpack(blob[184:]))
+fills = [item for item in operations if item[0] == 2]
+if len(operations) != 621 or fills != [(2, 0, 0x3301000, 12288, 0)] or sum(item[0] == 1 for item in operations) != 620:
+    raise SystemExit('expected 620 copies and the pinned 12 KiB gap in the real manifest')
+Path(sys.argv[3]).write_text(blob[64:96].hex() + '\n')
+print('Expected staged image SHA-256:', blob[152:184].hex())
+# The guest supplies the mutated manifest's own hash, isolating the final
+# image digest check from the manifest-integrity check.
+blob[152] ^= 1
+Path(sys.argv[2]).write_bytes(blob)
+PY
+  touch "$stage/rootfs/real-manifest"
 fi
 
 if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
@@ -162,19 +217,21 @@ if [ -f /collection.sha256 ]; then
   test ! -e /sys/module/carveout_probe
   /bin/busybox rm /lib/firmware/lixnu/bootkc-collection.bin
   /bin/busybox mv /lib/firmware/lixnu/bootkc-collection.saved /lib/firmware/lixnu/bootkc-collection.bin
-  for case_name in bad-version trailing zero-length moved-destination overlap-destination overlap-source truncated; do
-    /bin/busybox cp "/manifest-cases/$case_name" /lib/firmware/lixnu/bootkc-manifest.bin
-    case_sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
-    if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=${case_sum%% *}" 2>&1); then
-      echo "unexpected successful manifest staging with $case_name"
-      exit 1
-    fi
-    case "$error" in
-      *'Invalid argument'*) ;;
-      *) echo "$error"; exit 1 ;;
-    esac
-    test ! -e /sys/module/carveout_probe
-  done
+  if [ ! -f /real-manifest ]; then
+    for case_name in bad-version trailing zero-length moved-destination overlap-destination overlap-source truncated; do
+      /bin/busybox cp "/manifest-cases/$case_name" /lib/firmware/lixnu/bootkc-manifest.bin
+      case_sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
+      if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=${case_sum%% *}" 2>&1); then
+        echo "unexpected successful manifest staging with $case_name"
+        exit 1
+      fi
+      case "$error" in
+        *'Invalid argument'*) ;;
+        *) echo "$error"; exit 1 ;;
+      esac
+      test ! -e /sys/module/carveout_probe
+    done
+  fi
   /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
   for digest in '' abc; do
     if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=$digest" 2>&1); then
@@ -197,6 +254,20 @@ if [ -f /collection.sha256 ]; then
     *) echo "$error"; exit 1 ;;
   esac
   test ! -e /sys/module/carveout_probe
+  if [ -f /real-manifest ]; then
+    /bin/busybox cp /manifest-cases/wrong-image-digest /lib/firmware/lixnu/bootkc-manifest.bin
+    case_sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
+    if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=${case_sum%% *}" 2>&1); then
+      echo 'unexpected successful manifest staging with a wrong image digest'
+      exit 1
+    fi
+    case "$error" in
+      *'Input/output error'*) ;;
+      *) echo "$error"; exit 1 ;;
+    esac
+    test ! -e /sys/module/carveout_probe
+    /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
+  fi
 fi
 if [ -f /staged.sha256 ]; then
   /bin/busybox mv /lib/firmware/lixnu/staged-bootkc.bin /lib/firmware/lixnu/staged-bootkc.saved
@@ -274,6 +345,15 @@ if ! grep -Fx LIXNU_CARVEOUT_VM_PASS "$stage/serial.txt" >/dev/null ||
   exit 1
 fi
 grep -E 'LIXNU_CARVEOUT|LIXNU_BOOTKC|LIXNU_FKI_CONTIG|LIXNU_FKI_BOOTKC|reboot: Power down' "$stage/serial.txt"
+manifest_entry_pattern='[0-9][0-9]*'
+if [[ $manifest_profile == real ]]; then
+  manifest_entry_pattern=621
+  mapfile -t v2_images < <(sed -n 's/^.*LIXNU_BOOTKC_V2_IMAGE base=\([^ ]*\) entries=621 image_digest=matched$/\1/p' "$stage/serial.txt")
+  if (( ${#v2_images[@]} != 4 )); then
+    echo 'expected four successful readbacks of the full v2 image digest' >&2
+    exit 1
+  fi
+fi
 if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   grep -F 'LIXNU_FKI_CONTIG_VM_PASS' "$stage/serial.txt" >/dev/null
   mapfile -t fki_events < <(sed -n -E 's/^.*LIXNU_FKI_CONTIG (acquired|released) /\1 /p' "$stage/serial.txt")
@@ -354,8 +434,8 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
     for base in "${fki_copies[@]}"; do
       "$stage/check-layout" "$base" 134217728
     done
-  elif [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
-    mapfile -t fki_manifests < <(sed -n 's/^.*LIXNU_FKI_BOOTKC manifest pa=\([^ ]*\) entries=[0-9]* copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected$/\1/p' "$stage/serial.txt")
+  elif [[ -n $manifest_profile ]]; then
+    mapfile -t fki_manifests < <(sed -n "s/^.*LIXNU_FKI_BOOTKC manifest pa=\([^ ]*\) entries=$manifest_entry_pattern copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected\$/\1/p" "$stage/serial.txt")
     if (( ${#fki_manifests[@]} < 2 )); then
       echo "expected two BootKC manifest stagings through the FKI allocator" >&2
       exit 1
@@ -364,6 +444,11 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
     if (( ${#large_bases[@]} != 2 )) || \
       [[ ${fki_manifests[0]} != "${large_bases[0]}" || ${fki_manifests[1]} != "${large_bases[1]}" ]]; then
       echo "FKI BootKC manifests do not match the final 128 MiB allocations" >&2
+      exit 1
+    fi
+    if [[ $manifest_profile == real &&
+      ( ${v2_images[2]} != "${fki_manifests[0]}" || ${v2_images[3]} != "${fki_manifests[1]}" ) ]]; then
+      echo 'v2 image digest markers did not match the FKI allocations' >&2
       exit 1
     fi
     for base in "${fki_manifests[@]}"; do
@@ -387,8 +472,12 @@ if (( index == 0 )); then
   echo "missing rejection and release sequence" >&2
   exit 1
 fi
-if [[ -n ${BOOTKC_STAGED_IMAGE:-} || ${BOOTKC_MANIFEST:-0} == 1 ]]; then
-  for expected_error in -2 -22; do
+if [[ -n ${BOOTKC_STAGED_IMAGE:-} || -n $manifest_profile ]]; then
+  expected_errors=(-2 -22)
+  if [[ $manifest_profile == real ]]; then
+    expected_errors+=(-5)
+  fi
+  for expected_error in "${expected_errors[@]}"; do
     failed=0
     while [[ ${events[index]-} == stage_failed\ base=*" bytes=$bytes error=$expected_error" ]]; do
       range=${events[index]#stage_failed }
@@ -407,7 +496,7 @@ if [[ -n ${BOOTKC_STAGED_IMAGE:-} || ${BOOTKC_MANIFEST:-0} == 1 ]]; then
 fi
 for attempt in 1 2; do
   staged=
-  if [[ -n ${BOOTKC_STAGED_IMAGE:-} || ${BOOTKC_MANIFEST:-0} == 1 ]]; then
+  if [[ -n ${BOOTKC_STAGED_IMAGE:-} || -n $manifest_profile ]]; then
     staged=${events[index]-}
     index=$((index + 1))
   fi
@@ -426,9 +515,13 @@ for attempt in 1 2; do
       echo "missing staged readback for allocation $attempt" >&2
       exit 1
     fi
-  elif [[ ${BOOTKC_MANIFEST:-0} == 1 ]]; then
+  elif [[ -n $manifest_profile ]]; then
     if [[ $staged != staged\ base=$base\ entries=*" image_bytes=67600384 copy=matched zero_fill=matched positions=matched end_markers=matched omission=detected corruption=detected" ]]; then
       echo "missing manifest staged readback for allocation $attempt" >&2
+      exit 1
+    fi
+    if [[ $manifest_profile == real && ( $staged != *' entries=621 '* || ${v2_images[attempt-1]} != "$base" ) ]]; then
+      echo "v2 manifest digest did not match carveout allocation $attempt" >&2
       exit 1
     fi
   fi

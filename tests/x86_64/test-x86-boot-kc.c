@@ -129,6 +129,8 @@ static void make_outer_commands(void)
 	put_u32(fixups + 4, FIXUPS_COMMAND_BYTES);
 	put_u32(fixups + 8, FIXUPS_FILEOFF);
 	put_u32(fixups + 12, FIXUPS_BYTES);
+	for (unsigned int i = 0; i < 16; i++)
+		collection[FIXUPS_FILEOFF + i] = 0xa0 + i;
 }
 
 static void make_kernel_commands(int segment_first)
@@ -195,6 +197,18 @@ int main(int argc, char **argv)
 	make_outer_commands();
 	make_kernel_commands(1);
 	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &observed_layout) == 0);
+
+	if (argc == 3 && !strcmp(argv[1], "--dump-collection")) {
+		FILE *out = fopen(argv[2], "wb");
+
+		if (!out)
+			return 2;
+		if (fwrite(collection, 1, sizeof(collection), out) != sizeof(collection) || fclose(out)) {
+			fclose(out);
+			return 2;
+		}
+		return 0;
+	}
 
 	if (argc == 2 && !strcmp(argv[1], "--metadata")) {
 		struct xnu_macho_x86_64_segment outer[XNU_MACHO_X86_64_MAX_SEGMENTS];

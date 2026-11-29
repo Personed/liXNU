@@ -113,13 +113,13 @@ def compile_check() -> None:
             "enum { L4H_STOP_NONE = 0, L4H_STOP_SYSCALL, L4H_STOP_PAGEFAULT, L4H_STOP_EXCEPTION, L4H_STOP_INTERRUPT };\n"
             "enum { L4H_UCTX_NONE = 0, L4H_UCTX_FRESH, L4H_UCTX_FAULTED, L4H_UCTX_PREEMPTED };\n"
             "enum { L4H_GP_R15 = 0, L4H_GP_R14 = 1, L4H_GP_R13 = 2, L4H_GP_R12 = 3, L4H_GP_BP = 4, L4H_GP_BX = 5, L4H_GP_R11 = 6, L4H_GP_R10 = 7, L4H_GP_R9 = 8, L4H_GP_R8 = 9, L4H_GP_AX = 10, L4H_GP_CX = 11, L4H_GP_DX = 12, L4H_GP_SI = 13, L4H_GP_DI = 14, L4H_GP_ORIG_AX = 15, L4H_GP_IP = 16, L4H_GP_EFLAGS = 18, L4H_GP_SP = 19 };\n"
-            "#define L4H_ROOT_DEPTH 20\n#define L4H_SLOT_VCPU(v) (64 + (v) * 8)\n#define L4H_VCPU_EP 1\n#define L4H_VCPU_NTFN 2\n#define L4H_VCPU_IPI 5\n#define L4H_BADGE_TIMER (1ull << 0)\n#define L4H_BADGE_IPI (1ull << 1)\n#define L4H_CPTR(root) (root)\n#define READ_ONCE(x) (x)\n#define WRITE_ONCE(x,v) ((x) = (v))\n"
+            "#define L4H_ROOT_DEPTH 20\n#define L4H_SLOT_VCPU(v) (64 + (v) * 8)\n#define L4H_VCPU_EP 1\n#define L4H_VCPU_NTFN 2\n#define L4H_VCPU_IPI 5\n#define L4H_BADGE_TIMER (1ull << 0)\n#define L4H_BADGE_IPI (1ull << 1)\n#define L4H_EVENT_FOREIGN_PENDING 0\n#define L4H_CPTR(root) (root)\n#define READ_ONCE(x) (x)\n#define WRITE_ONCE(x,v) ((x) = (v))\n"
             "extern const int l4h_pt_level_obj[L4H_NR_PT_LEVELS];\n"
             "struct l4h_obj { unsigned long cptr; void *chunk; unsigned long pad; };\n"
             "struct l4h_bootinfo { unsigned long ram_base_va; unsigned long long nr_vspaces; };\n"
             "extern const struct l4h_bootinfo *l4h_bootinfo;\n"
             "struct l4h_uctx { unsigned long tcb, reply, fault_ep; int fault_ep_vcpu; int sc_vcpu; int state; int stop; unsigned long vspace; unsigned long badge; unsigned long fault_addr; unsigned long fault_ip; unsigned long fault_code; unsigned long exc_number; int regs_valid; int regs_dirty; int fp_state; };\n"
-            "struct l4h_vcpu { int id; int online; unsigned long ktcb, ep, ntfn, sc_u; void *evt; void *ipcbuf; unsigned long long timer_deadline; unsigned long ipi_pending; unsigned long ntfn_pending; int irqs_enabled; int irqs_pending; int in_irq; int in_console; struct l4h_uctx *sc_owner; unsigned long foreign_pending; };\n"
+            "struct l4h_event_page { unsigned long pending[1]; unsigned long long steal_ns; unsigned long long idle_ticks; unsigned long long host_cap; unsigned long long idle_since; unsigned long long io_flags; unsigned long long idle_seq; unsigned long reserved[2]; };\nstruct l4h_vcpu { int id; int online; unsigned long ktcb, ep, ntfn, sc_u; struct l4h_event_page *evt; void *ipcbuf; unsigned long long timer_deadline; unsigned long ipi_pending; unsigned long ntfn_pending; int irqs_enabled; int irqs_pending; int in_irq; int in_console; struct l4h_uctx *sc_owner; };\n"
             "#define L4H_MAX_VCPUS 64\nextern struct l4h_vcpu l4h_vcpus[L4H_MAX_VCPUS];\n"
             "unsigned long l4h_provider_features(void);\nint l4h_this_vcpu_id(void);\n"
             "unsigned long l4h_uctx_alloc_badge(void);\nunsigned long l4h_empty_cnode_cptr(void);\n"
@@ -280,7 +280,8 @@ def main() -> None:
         "FDRT_SD_FOREIGN_BADGE (1ull << 34)", "sd foreign probe observed",
         "foreign bit preserved across generic poll", "foreign_poll_tested",
         "foreign poll not generic-capable", "irqs_enabled", "in_irq", "foreign_pending",
-        "fdrt_foreign_events_collect(FDRT_SD_FOREIGN_BADGE)",
+        "fdrt_foreign_events_collect(FDRT_SD_FOREIGN_BADGE)", "foreign bit not moved",
+        "fdrt_foreign_pending_read",
         "sd linux IPI deferred", "controlled_window", "atomic_set(&s->signal_arm, 0)",
         "l4h_poll_events();\n\t\t\tatomic_set(&s->signal_arm, 1)",
     ]:
@@ -340,10 +341,11 @@ def main() -> None:
     for phrase in [
         "guest/provider/events.c", "unsigned long word, foreign",
         "L4H_BADGE_TIMER | L4H_BADGE_IPI | L4H_BADGE_EVENT",
-        "__atomic_or_fetch(&v->foreign_pending, foreign",
+        "__atomic_or_fetch(&v->evt->reserved[L4H_EVENT_FOREIGN_PENDING], foreign",
         "l4h_foreign_events_collect", "__atomic_fetch_and(&v->ntfn_pending, ~mask",
-        "__atomic_fetch_and(&v->foreign_pending, ~mask", "L4H_BADGE_FOREIGN_MASK",
-        "volatile unsigned long foreign_pending", "unsigned long l4h_foreign_events_collect(unsigned long mask);",
+        "__atomic_fetch_and(&v->evt->reserved[L4H_EVENT_FOREIGN_PENDING], ~mask", "L4H_BADGE_FOREIGN_MASK",
+        "L4H_EVENT_FOREIGN_PENDING", "reserved[L4H_EVENT_FOREIGN_PENDING]",
+        "unsigned long l4h_foreign_events_collect(unsigned long mask);",
         "EXPORT_SYMBOL_GPL(l4h_foreign_events_collect)",
         "L4H_PROVIDER_OP(unsigned long, l4h_foreign_events_collect",
     ]:

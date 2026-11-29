@@ -272,6 +272,13 @@ static void fdrt_clear_badges(struct fdrt_state *s, unsigned long badges)
 			   __ATOMIC_ACQ_REL);
 }
 
+static unsigned long fdrt_foreign_pending_read(int cpu)
+{
+	struct l4h_event_page *evt = l4h_vcpus[cpu].evt;
+
+	return evt ? READ_ONCE(evt->reserved[L4H_EVENT_FOREIGN_PENDING]) : 0;
+}
+
 static unsigned long fdrt_foreign_events_collect(unsigned long mask)
 {
 	unsigned long got = 0;
@@ -417,13 +424,13 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 				l4h_poll_events();
 				continue;
 			}
-			if ((pending | READ_ONCE(l4h_vcpus[s->cpu].foreign_pending)) & FDRT_SD_FOREIGN_BADGE) {
+			if ((pending | fdrt_foreign_pending_read(s->cpu)) & FDRT_SD_FOREIGN_BADGE) {
 				unsigned long foreign, probe_pending;
 
 				if (!s->foreign_poll_tested) {
 					if (!(pending & FDRT_SD_FOREIGN_BADGE)) {
 						pr_err("FDRT: FAIL foreign poll bypassed ntfn pending cpu=%d pending=%lx foreignq=%lx\n",
-						       s->cpu, pending, READ_ONCE(l4h_vcpus[s->cpu].foreign_pending));
+						       s->cpu, pending, fdrt_foreign_pending_read(s->cpu));
 						return -EIO;
 					}
 					if (!l4h_vcpus[s->cpu].irqs_enabled || l4h_vcpus[s->cpu].in_irq) {
@@ -432,11 +439,18 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 						return -EIO;
 					}
 					l4h_poll_events();
+					if ((READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending) & FDRT_SD_FOREIGN_BADGE) ||
+					    !(fdrt_foreign_pending_read(s->cpu) & FDRT_SD_FOREIGN_BADGE)) {
+						pr_err("FDRT: FAIL foreign bit not moved cpu=%d pending=%lx foreignq=%lx\n",
+						       s->cpu, READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending),
+						       fdrt_foreign_pending_read(s->cpu));
+						return -EIO;
+					}
 					foreign = fdrt_foreign_events_collect(FDRT_SD_FOREIGN_BADGE);
 					if (!(foreign & FDRT_SD_FOREIGN_BADGE)) {
 						pr_err("FDRT: FAIL foreign bit lost across generic poll pending=%lx foreignq=%lx\n",
 						       READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending),
-						       READ_ONCE(l4h_vcpus[s->cpu].foreign_pending));
+						       fdrt_foreign_pending_read(s->cpu));
 						return -EIO;
 					}
 					s->foreign_poll_tested = true;
@@ -446,7 +460,7 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 					foreign = fdrt_foreign_events_collect(FDRT_SD_FOREIGN_BADGE);
 					if (!(foreign & FDRT_SD_FOREIGN_BADGE)) {
 						pr_err("FDRT: FAIL foreign bit collect pending=%lx foreignq=%lx\n",
-						       pending, READ_ONCE(l4h_vcpus[s->cpu].foreign_pending));
+						       pending, fdrt_foreign_pending_read(s->cpu));
 						return -EIO;
 					}
 				}
@@ -797,7 +811,7 @@ static int fdrt_md_runner(void *data)
 		unsigned long pending = READ_ONCE(l4h_vcpus[d->cpu].ntfn_pending);
 
 		if (!(atomic_read(&d->signal_arm) &&
-		      ((pending | READ_ONCE(l4h_vcpus[d->cpu].foreign_pending)) & FDRT_MD_FOREIGN_BADGE(d->id)))) {
+		      ((pending | fdrt_foreign_pending_read(d->cpu)) & FDRT_MD_FOREIGN_BADGE(d->id)))) {
 			l4h_user_run(&s->u, d->gp, 1);
 			if (s->u.stop != L4H_STOP_INTERRUPT) {
 				if (s->u.stop == L4H_STOP_SYSCALL && d->gp[L4H_GP_AX] == FDRT_SYS_EXIT &&
@@ -828,7 +842,7 @@ static int fdrt_md_runner(void *data)
 			}
 			continue;
 		}
-		if (!((pending | READ_ONCE(l4h_vcpus[d->cpu].foreign_pending)) & FDRT_MD_FOREIGN_BADGE(d->id))) {
+		if (!((pending | fdrt_foreign_pending_read(d->cpu)) & FDRT_MD_FOREIGN_BADGE(d->id))) {
 			/* Linux IPIs may be pending in this short controlled window.
 			 * They are not probe evidence and are delivered after the
 			 * attributed foreign bit is consumed. Do not call the generic
@@ -859,7 +873,7 @@ static int fdrt_md_runner(void *data)
 
 			if (!(foreign & FDRT_MD_FOREIGN_BADGE(d->id))) {
 				pr_err("FDRT: FAIL md foreign bit collect cpu=%d pending=%lx foreignq=%lx\n",
-				       d->cpu, pending, READ_ONCE(l4h_vcpus[d->cpu].foreign_pending));
+				       d->cpu, pending, fdrt_foreign_pending_read(d->cpu));
 				goto out;
 			}
 			pr_info("FDRT: md foreign probe observed cpu=%d pending=%lx foreign=%lx\n",

@@ -54,6 +54,12 @@ declared delta base. The complete JSON report is preserved from the
 2026-11-28 Intel job on PR head `9431670` and synthetic merge `36e13d0`.
 [Archived JSON](evidence/tahoe-intel-ota-25g342.json) · [Intel OTA run](https://github.com/Personed/liXNU/actions/runs/46095414995/job/140825507983)
 
+The pinned OTA auditor also reports the nested kernel's declared
+`LC_UNIXTHREAD.x86_THREAD_STATE64.RIP`. With `--audit-kernel-entry`, it checks
+that the unslid RIP maps to one nested executable segment and file-backed byte,
+then records the segment name and collection file offset. This is declared
+Mach-O metadata and does not establish that XNU has been loaded or entered.
+
 Reproduce both steps from the checkout with a local copy of the OTA:
 
 ```sh
@@ -65,7 +71,8 @@ Reproduce both steps from the checkout with a local copy of the OTA:
     tools/dev/x86_64/xnu-fileset-metadata.c xnu-ko/macho_parse_x86_64.c \
     -o "$scratch/xnu-fileset-metadata"
   python3 scripts/x86_64/audit-tahoe-ota.py --archive /path/to/intel-ota.zip \
-    --fileset-inspector "$scratch/xnu-fileset-metadata"
+    --fileset-inspector "$scratch/xnu-fileset-metadata" \
+    --audit-kernel-identity --audit-kernel-entry
 )
 ```
 

@@ -56,6 +56,7 @@ jobs:
             --fileset-inspector "$RUNNER_TEMP/xnu-fileset-metadata" \
             --audit-fixups \
             --audit-kernel-identity \
+            --audit-kernel-entry \
             --rehearse-staging \
             --base-system-root / \
             | tee "$RUNNER_TEMP/tahoe-intel-ota.json"
@@ -99,6 +100,7 @@ jobs:
           PY
           python3 scripts/x86_64/audit-tahoe-ota.py --archive "$work/intel-ota.zip" \
             --fileset-inspector "$work/xnu-fileset-metadata" --audit-fixups \
+            --audit-kernel-identity --audit-kernel-entry \
             > "$work/inventory.json"
           unzip -p "$work/intel-ota.zip" \
             AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc \

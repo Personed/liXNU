@@ -144,8 +144,70 @@ def inspect_kernel_identity(image, kernel):
             "banner_counts_by_segment": counts}
 
 
+def inspect_kernel_entry(fileset):
+    """Resolve the nested kernel's declared RIP to one executable file range."""
+    kernel = fileset.get("kernel")
+    entry = kernel.get("thread_entry") if isinstance(kernel, dict) else None
+    if (not isinstance(entry, dict)
+            or entry.get("source") != "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP"
+            or entry.get("flavor") != 4 or entry.get("count") != 42):
+        raise AuditError("pinned nested kernel has no valid x86_THREAD_STATE64 thread entry")
+    try:
+        rip_text = entry["unslid"]
+        if not isinstance(rip_text, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", rip_text):
+            raise ValueError("entry is not a 64-bit hexadecimal address")
+        rip = int(rip_text, 16)
+        segments = kernel["segments"]
+        if not isinstance(segments, list):
+            raise ValueError("nested segment list is missing")
+        containing = []
+        for segment in segments:
+            if not isinstance(segment, dict):
+                raise ValueError("nested segment metadata is malformed")
+            vmaddr_text = segment["vmaddr"]
+            vmsize_text = segment["vmsize"]
+            fileoff_text = segment["fileoff"]
+            filesize_text = segment["filesize"]
+            if any(not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", value)
+                   for value in (vmaddr_text, vmsize_text, fileoff_text, filesize_text)):
+                raise ValueError("nested segment range is not 64-bit hexadecimal")
+            vmaddr, vmsize, fileoff, filesize = (
+                int(vmaddr_text, 16), int(vmsize_text, 16),
+                int(fileoff_text, 16), int(filesize_text, 16),
+            )
+            if not isinstance(segment.get("initprot"), int):
+                raise ValueError("nested segment protections are missing")
+            if vmaddr <= rip < vmaddr + vmsize:
+                containing.append((segment, vmaddr, vmsize, fileoff, filesize))
+    except (KeyError, TypeError, ValueError) as error:
+        raise AuditError(f"invalid nested kernel entry metadata: {error}") from error
+
+    if len(containing) != 1:
+        raise AuditError("nested kernel RIP does not map to one unique segment")
+    segment, vmaddr, _, fileoff, filesize = containing[0]
+    delta = rip - vmaddr
+    if delta >= filesize:
+        raise AuditError("nested kernel RIP is not backed by file bytes")
+    if not segment["initprot"] & 4:
+        raise AuditError("nested kernel RIP is outside an executable segment")
+    try:
+        name_bytes = bytes.fromhex(segment["name_bytes_hex"])
+        name = name_bytes.split(b"\0", 1)[0].decode("ascii")
+    except (KeyError, TypeError, ValueError, UnicodeDecodeError) as error:
+        raise AuditError("nested entry segment has an invalid name") from error
+    return {
+        "source": entry["source"],
+        "unslid": rip_text,
+        "segment": name,
+        "file_offset": f"0x{fileoff + delta:016x}",
+        "segment_offset": f"0x{delta:016x}",
+        "segment_initprot": segment["initprot"],
+    }
+
+
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,
-                            audit_fixups=False, stage_copy=False, audit_kernel_identity=False):
+                            audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
+                            audit_kernel_entry=False):
     """Copy and inspect the exact OTA boot member, never a patch for the installed System."""
     matches = [entry for entry in archive.infolist() if entry.filename == BOOT_MEMBER]
     if len(matches) != 1:
@@ -184,6 +246,8 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
         if audit_kernel_identity:
             with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 report["embedded_kernel_identity"] = inspect_kernel_identity(data, fileset["kernel"])
+        if audit_kernel_entry:
+            report["kernel_thread_entry_mapping"] = inspect_kernel_entry(fileset)
         if audit_fixups:
             from inspect_bootkc_fixups import FixupError, inspect_outer_fixups
 
@@ -277,7 +341,8 @@ def compare_declared_delta_result(boot, delta):
 
 
 def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None,
-            base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False):
+            base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
+            audit_kernel_entry=False):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         # Verify the pinned object before asking zipfile to read its directory.
@@ -308,7 +373,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
                 try:
                     inspect_boot_collection(archive, inspector, result["ota_boot_collection"],
                                             audit_fixups=audit_fixups, stage_copy=stage_copy,
-                                            audit_kernel_identity=audit_kernel_identity)
+                                            audit_kernel_identity=audit_kernel_identity,
+                                            audit_kernel_entry=audit_kernel_entry)
                 except (AuditError, OSError, subprocess.SubprocessError, ValueError, zipfile.BadZipFile) as error:
                     message = str(error) if isinstance(error, AuditError) else "unable to inspect the OTA boot member"
                     result["ota_boot_collection"]["error"] = message
@@ -355,6 +421,8 @@ def main():
                         help="also validate the outer fileset's chained rebases")
     parser.add_argument("--audit-kernel-identity", action="store_true",
                         help="also check the pinned release banner in the embedded kernel")
+    parser.add_argument("--audit-kernel-entry", action="store_true",
+                        help="also resolve the embedded kernel's LC_UNIXTHREAD RIP to an executable file range")
     parser.add_argument("--rehearse-staging", action="store_true",
                         help="copy the BootKC into a private userspace buffer for readback checks")
     parser.add_argument("--base-system-root", type=Path,
@@ -365,6 +433,8 @@ def main():
         parser.error("--audit-fixups requires --fileset-inspector")
     if args.audit_kernel_identity and inspector is None:
         parser.error("--audit-kernel-identity requires --fileset-inspector")
+    if args.audit_kernel_entry and inspector is None:
+        parser.error("--audit-kernel-entry requires --fileset-inspector")
     if args.rehearse_staging and inspector is None:
         parser.error("--rehearse-staging requires --fileset-inspector")
 
@@ -380,14 +450,16 @@ def main():
         if args.archive is not None:
             inspect(args.archive, report, inspector=inspector, base_root=args.base_system_root,
                     audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
-                    audit_kernel_identity=args.audit_kernel_identity)
+                    audit_kernel_identity=args.audit_kernel_identity,
+                    audit_kernel_entry=args.audit_kernel_entry)
         else:
             with tempfile.TemporaryDirectory(prefix="lixnu-tahoe-ota-") as directory:
                 archive = Path(directory) / "intel-ota.zip"
                 download(archive)
                 inspect(archive, report, inspector=inspector, base_root=args.base_system_root,
                         audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
-                        audit_kernel_identity=args.audit_kernel_identity)
+                        audit_kernel_identity=args.audit_kernel_identity,
+                        audit_kernel_entry=args.audit_kernel_entry)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

@@ -939,6 +939,25 @@ static int collect_fileset_metadata(const unsigned char *file, unsigned long fil
 				export_segment(&nested->segments[nested->kernel_entry_segment_count++],
 					       &segment);
 			}
+		} else if (command == LC_UNIXTHREAD && nested) {
+			xnu_macho_u32 flavor;
+			xnu_macho_u32 count;
+			unsigned long expected_size = LOAD_COMMAND_SIZE + 8U +
+						      X86_THREAD_STATE64_COUNT * 4U;
+
+			if (nested->kernel_entry_has_thread_state64 ||
+			    command_size < LOAD_COMMAND_SIZE + 8U)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			flavor = read_u32le(file + command_off + LOAD_COMMAND_SIZE);
+			count = read_u32le(file + command_off + LOAD_COMMAND_SIZE + 4U);
+			if (flavor != X86_THREAD_STATE64)
+				return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
+			if (count != X86_THREAD_STATE64_COUNT || command_size != expected_size)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			nested->kernel_entry_thread_rip = read_u64le(
+				file + command_off + LOAD_COMMAND_SIZE + 8U +
+				X86_THREAD_STATE64_RIP_INDEX * 8U);
+			nested->kernel_entry_has_thread_state64 = 1;
 		} else if (command == LC_DYLD_CHAINED_FIXUPS) {
 			if (fixups->datasize || parse_linkedit_data(file, file_size,
 							    command_off, command_size))

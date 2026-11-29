@@ -22,6 +22,55 @@ KERNEL_BANNER = (
 
 
 class OtaInventoryTests(unittest.TestCase):
+    def test_nested_kernel_thread_entry_maps_to_one_executable_file_range(self):
+        name = b"__TEXT".ljust(16, b"\0").hex()
+        fileset = {
+            "kernel": {
+                "thread_entry": {
+                    "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+                    "flavor": 4,
+                    "count": 42,
+                    "unslid": "0x0000000000001010",
+                },
+                "segments": [{
+                    "name_bytes_hex": name,
+                    "vmaddr": "0x0000000000001000",
+                    "vmsize": "0x0000000000001000",
+                    "fileoff": "0x0000000000000200",
+                    "filesize": "0x0000000000000080",
+                    "maxprot": 5,
+                    "initprot": 5,
+                    "flags": 0,
+                }],
+            },
+        }
+        self.assertEqual(AUDIT["inspect_kernel_entry"](fileset), {
+            "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+            "unslid": "0x0000000000001010",
+            "segment": "__TEXT",
+            "file_offset": "0x0000000000000210",
+            "segment_offset": "0x0000000000000010",
+            "segment_initprot": 5,
+        })
+
+        audit_entry = AUDIT["inspect_kernel_entry"]
+        with self.assertRaisesRegex(AUDIT["AuditError"], "one unique segment"):
+            audit_entry({**fileset, "kernel": {**fileset["kernel"], "segments": [
+                *fileset["kernel"]["segments"], fileset["kernel"]["segments"][0],
+            ]}})
+        zero_fill = {**fileset, "kernel": {**fileset["kernel"], "thread_entry": {
+            **fileset["kernel"]["thread_entry"], "unslid": "0x0000000000001100",
+        }}}
+        with self.assertRaisesRegex(AUDIT["AuditError"], "not backed by file bytes"):
+            audit_entry(zero_fill)
+        non_executable = {**fileset, "kernel": {**fileset["kernel"], "segments": [{
+            **fileset["kernel"]["segments"][0], "initprot": 1,
+        }]}}
+        with self.assertRaisesRegex(AUDIT["AuditError"], "outside an executable segment"):
+            audit_entry(non_executable)
+        with self.assertRaisesRegex(AUDIT["AuditError"], "no valid x86_THREAD_STATE64"):
+            audit_entry({"kernel": {**fileset["kernel"], "thread_entry": None}})
+
     def test_installed_delta_requires_the_matching_base_digest(self):
         base = b"prerequisite boot collection"
         one = b"\x01\x00\x00\x00\x00\x00\x00\x00"

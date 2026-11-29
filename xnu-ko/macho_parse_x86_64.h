@@ -77,9 +77,11 @@ struct xnu_macho_x86_64_info {
 	xnu_macho_u32 kernel_entry_cpusubtype;
 	xnu_macho_u32 kernel_entry_ncmds;
 	xnu_macho_u32 kernel_entry_sizeofcmds;
+	xnu_macho_u32 kernel_entry_has_thread_state64;
 	xnu_macho_u32 kernel_entry_segment_count;
 	xnu_macho_u64 kernel_entry_vmaddr;
 	xnu_macho_u64 kernel_entry_fileoff;
+	xnu_macho_u64 kernel_entry_thread_rip;
 	struct xnu_macho_x86_64_fixup_extent fileset_fixups;
 	struct xnu_macho_x86_64_fixup_extent kernel_entry_fixups;
 	/* Filesets index this array with kernel_entry_segment_count only. */

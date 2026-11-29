@@ -19,6 +19,7 @@ CPU_SUBTYPE_X86_64_ALL = 3
 MH_EXECUTE = 2
 MH_FILESET = 12
 LC_SEGMENT_64 = 0x19
+LC_UNIXTHREAD = 0x5
 LC_UUID = 0x1B
 LC_DYLD_CHAINED_FIXUPS = 0x80000034
 LC_FILESET_ENTRY = 0x80000035
@@ -82,6 +83,25 @@ def make_segmented_fileset():
     return image
 
 
+def make_threaded_segmented_fileset():
+    image = bytearray(0x620)
+    minimal = make_fileset()
+    image[:88] = minimal[:88]
+    image[128:160] = minimal[128:160]
+    member = 128
+    command = member + 32
+    thread = command + 72
+    struct.pack_into("<II", image, member + 16, 2, 72 + 184)
+    struct.pack_into(
+        "<II16sQQQQIIII", image, command, LC_SEGMENT_64, 72, b"__TEXT",
+        0xFFFFFF8000200000, 0x1000, 0x600, 0x20, 5, 5, 0, 0,
+    )
+    struct.pack_into("<II", image, thread, LC_UNIXTHREAD, 184)
+    struct.pack_into("<II", image, thread + 8, 4, 42)
+    struct.pack_into("<Q", image, thread + 16 + 16 * 8, 0xFFFFFF8000200010)
+    return image
+
+
 def verify_segment_bounds(binary):
     image = make_segmented_fileset()
     member = 128
@@ -105,6 +125,7 @@ def verify_segment_bounds(binary):
             "fileoff": "0x0000000000000080",
             "vmaddr": "0xffffff8000200000",
             "chained_fixups": None,
+            "thread_entry": None,
             "segments": [{
                 "name_bytes_hex": name.ljust(16, b"\0").hex(),
                 "vmaddr": "0xffffff8000200000",
@@ -112,6 +133,9 @@ def verify_segment_bounds(binary):
                 "fileoff": "0x0000000000000100",
                 "filesize": "0x0000000000000020",
                 "section_count": 0,
+                "maxprot": 5,
+                "initprot": 5,
+                "flags": 0,
             }],
         },
     }
@@ -206,10 +230,14 @@ def verify_fixup_extents(binary):
             "load_command_count": 2, "load_command_bytes": 88,
             "fileoff": hex_value(member), "vmaddr": hex_value(0xFFFFFF8000200000),
             "chained_fixups": inner_report,
+            "thread_entry": None,
             "segments": [{
                 **inner_report["linkedit"],
                 "name_bytes_hex": b"__LINKEDIT".ljust(16, b"\0").hex(),
                 "section_count": 0,
+                "maxprot": 1,
+                "initprot": 1,
+                "flags": 0,
             }],
         },
     }
@@ -310,6 +338,7 @@ def verify_outer_segment_limit(binary):
             "fileoff": f"0x{member:016x}",
             "vmaddr": "0xffffff8000200000",
             "chained_fixups": None,
+            "thread_entry": None,
             "segments": [],
         },
     }
@@ -327,6 +356,62 @@ def verify_outer_segment_limit(binary):
             **expected, "load_command_count": 1 + count, "load_command_bytes": command_bytes,
             "outer": {"segment_result": result, "segments": [] if result else [segment] * count},
         })
+
+
+def verify_thread_entry(binary):
+    image = make_threaded_segmented_fileset()
+    expected = {
+        "status": "accepted",
+        "parser_result": 0,
+        "file_type": 12,
+        "cpu_subtype": 3,
+        "load_command_count": 1,
+        "load_command_bytes": 56,
+        "fileset_entry_count": 1,
+        "chained_fixups": None,
+        "outer": {"segment_result": 0, "segments": []},
+        "kernel": {
+            "file_type": 2,
+            "cpu_subtype": 3,
+            "load_command_count": 2,
+            "load_command_bytes": 256,
+            "fileoff": "0x0000000000000080",
+            "vmaddr": "0xffffff8000200000",
+            "chained_fixups": None,
+            "thread_entry": {
+                "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+                "flavor": 4,
+                "count": 42,
+                "unslid": "0xffffff8000200010",
+            },
+            "segments": [{
+                "name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),
+                "vmaddr": "0xffffff8000200000",
+                "vmsize": "0x0000000000001000",
+                "fileoff": "0x0000000000000600",
+                "filesize": "0x0000000000000020",
+                "section_count": 0,
+                "maxprot": 5,
+                "initprot": 5,
+                "flags": 0,
+            }],
+        },
+    }
+    verify(binary, image, expected)
+
+    command = 128 + 32 + 72
+    for offset, value, result_code in ((command + 8, 5, -95), (command + 12, 41, -8)):
+        malformed = bytearray(image)
+        struct.pack_into("<I", malformed, offset, value)
+        verify(binary, malformed, {"status": "parser_rejected", "parser_result": result_code})
+
+    duplicate = bytearray(image)
+    duplicate.extend(bytes(184))
+    struct.pack_into("<II", duplicate, 128 + 16, 3, 72 + 2 * 184)
+    duplicate_thread = 128 + 32 + 72 + 184
+    struct.pack_into("<II", duplicate, duplicate_thread, LC_UNIXTHREAD, 184)
+    struct.pack_into("<II", duplicate, duplicate_thread + 8, 4, 42)
+    verify(binary, duplicate, {"status": "parser_rejected", "parser_result": -8})
 
 
 def verify_system_volume_audit():
@@ -441,6 +526,7 @@ def main():
                 "fileoff": "0x0000000000000080",
                 "vmaddr": "0xffffff8000200000",
                 "chained_fixups": None,
+                "thread_entry": None,
                 "segments": [],
             },
         },
@@ -456,6 +542,7 @@ def main():
     verify_segment_bounds(binary)
     verify_fixup_extents(binary)
     verify_outer_segment_limit(binary)
+    verify_thread_entry(binary)
     verify_system_volume_audit()
     print("Recovery fileset metadata fixtures passed")
 

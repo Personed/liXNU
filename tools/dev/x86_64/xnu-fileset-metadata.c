@@ -95,11 +95,18 @@ static void print_fileset(const struct xnu_macho_x86_64_info *info,
 	       (uint64_t)info->kernel_entry_fileoff,
 	       (uint64_t)info->kernel_entry_vmaddr);
 	print_fixups(&info->kernel_entry_fixups);
+	printf(",\"thread_entry\":");
+	if (info->kernel_entry_has_thread_state64)
+		printf("{\"source\":\"LC_UNIXTHREAD.x86_THREAD_STATE64.RIP\","
+		       "\"flavor\":4,\"count\":42,\"unslid\":\"0x%016" PRIx64 "\"}",
+		       (uint64_t)info->kernel_entry_thread_rip);
+	else
+		printf("null");
 	printf(",\"segments\":[");
 	for (i = 0; i < info->kernel_entry_segment_count; i++) {
 		if (i)
 			putchar(',');
-		print_segment(&info->segments[i], 0);
+		print_segment(&info->segments[i], 1);
 	}
 	puts("]}}");
 }

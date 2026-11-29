@@ -132,6 +132,36 @@ class OtaInventoryTests(unittest.TestCase):
             "unmapped",
         )
 
+    def test_entry_fingerprint_stays_within_the_file_backed_segment(self):
+        image = b"0123456789abcde"
+        mapping = {
+            "mapping_status": "mapped",
+            "segment": "__HIB",
+            "file_offset": "0x000000000000000a",
+        }
+        segments = [{
+            "name_bytes_hex": b"__HIB".ljust(16, b"\0").hex(),
+            "fileoff": "0x0000000000000008",
+            "filesize": "0x0000000000000005",
+        }]
+        result = AUDIT["inspect_entry_window"](image, mapping, segments, window_bytes=4)
+        self.assertEqual(result["window_status"], "short")
+        self.assertEqual(result["mapping_status"], "mapped")
+        self.assertEqual(result["file_offset"], mapping["file_offset"])
+        self.assertEqual(result["segment"], "__HIB")
+        self.assertEqual(result["requested_bytes"], 4)
+        self.assertEqual(result["bytes"], 3)
+        self.assertEqual(result["sha256"], hashlib.sha256(image[10:13]).hexdigest())
+        self.assertNotIn("data", result)
+        self.assertNotIn("hex", result)
+
+        unavailable = AUDIT["inspect_entry_window"](
+            image, {"mapping_status": "unmapped"}, segments, window_bytes=4,
+        )
+        self.assertEqual(unavailable["window_status"], "mapping_unavailable")
+        self.assertEqual(unavailable["mapping_status"], "unmapped")
+        self.assertNotIn("sha256", unavailable)
+
     def test_installed_delta_requires_the_matching_base_digest(self):
         base = b"prerequisite boot collection"
         one = b"\x01\x00\x00\x00\x00\x00\x00\x00"
@@ -202,6 +232,16 @@ class OtaInventoryTests(unittest.TestCase):
                 report["fileset_thread_entry_mapping"]["file_offset"],
                 "0x0000000000000400",
             )
+            entry_window = report["fileset_thread_entry_window"]
+            self.assertEqual(entry_window["window_status"], "complete")
+            self.assertEqual(entry_window["mapping_status"], "mapped")
+            self.assertEqual(entry_window["file_offset"], "0x0000000000000400")
+            self.assertEqual(entry_window["segment"], "__HIB")
+            self.assertEqual(entry_window["bytes"], 32)
+            self.assertEqual(
+                entry_window["sha256"], hashlib.sha256(threaded[0x400:0x420]).hexdigest(),
+            )
+            self.assertNotIn("data", entry_window)
             self.assertEqual(report["kernel_thread_entry_mapping"]["mapping_status"], "unmapped")
             self.assertEqual(report["kernel_thread_entry_mapping"]["thread_state_status"], "valid")
             self.assertEqual(
@@ -232,6 +272,10 @@ class OtaInventoryTests(unittest.TestCase):
             self.assertEqual(
                 report["fileset_thread_entry_mapping"]["thread_state_status"], "absent",
             )
+            self.assertEqual(
+                report["fileset_thread_entry_window"]["window_status"], "mapping_unavailable",
+            )
+            self.assertNotIn("sha256", report["fileset_thread_entry_window"])
             self.assertEqual(report["kernel_thread_entry_mapping"]["mapping_status"], "unmapped")
 
             path = directory / "fixture.zip"

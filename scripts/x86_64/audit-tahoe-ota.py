@@ -46,6 +46,7 @@ PAYLOAD_ROOT = PurePosixPath("AssetData/payloadv2")
 NAMED_PAYLOADS = {PAYLOAD_ROOT / name for name in ("data_payload", "firmlinks_payload")}
 PAYLOAD_PART = re.compile(r"payload\.\d+(?:\.(?:yaa|aar|aea))?", re.ASCII)
 MAX_REPORT_ENTRIES = 32
+ENTRY_WINDOW_BYTES = 32
 STAGE_TOOL = Path(__file__).resolve().parents[2] / "tools/dev/x86_64/plan-bootkc-stage.py"
 # The proposed 80 MiB reservation used by the target 25G342 placement audit.
 STAGE_PA = "0x02000000"
@@ -261,6 +262,70 @@ def inspect_fileset_entry(fileset):
                                 segment_result)
 
 
+def inspect_entry_window(image, mapping, segments, window_bytes=ENTRY_WINDOW_BYTES):
+    """Fingerprint a bounded file-backed window at a mapped thread RIP."""
+    if type(window_bytes) is not int or window_bytes <= 0:
+        raise AuditError("entry fingerprint window size must be positive")
+    mapping_status = mapping.get("mapping_status") if isinstance(mapping, dict) else None
+    result = {
+        "mapping_status": mapping_status,
+        "requested_bytes": window_bytes,
+    }
+    if mapping_status != "mapped":
+        result["window_status"] = "mapping_unavailable"
+        return result
+    try:
+        offset_text = mapping["file_offset"]
+        if not isinstance(offset_text, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", offset_text):
+            raise ValueError("file offset is not 64-bit hexadecimal")
+        offset = int(offset_text, 16)
+        segment_name = mapping["segment"]
+        if not isinstance(segment_name, str):
+            raise ValueError("segment name is not text")
+        segment_name_bytes = segment_name.encode("ascii")
+    except (KeyError, TypeError, ValueError) as error:
+        raise AuditError(f"invalid mapped thread entry: {error}") from error
+    if not isinstance(segments, list):
+        result["window_status"] = "segment_metadata_unavailable"
+        return result
+
+    containing = []
+    try:
+        for segment in segments:
+            if not isinstance(segment, dict):
+                raise ValueError("segment metadata is malformed")
+            name_bytes = bytes.fromhex(segment["name_bytes_hex"]).split(b"\0", 1)[0]
+            fileoff_text = segment["fileoff"]
+            filesize_text = segment["filesize"]
+            if any(not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", value)
+                   for value in (fileoff_text, filesize_text)):
+                raise ValueError("segment file range is not 64-bit hexadecimal")
+            fileoff, filesize = int(fileoff_text, 16), int(filesize_text, 16)
+            if name_bytes == segment_name_bytes and fileoff <= offset < fileoff + filesize:
+                containing.append(fileoff + filesize)
+    except (KeyError, TypeError, ValueError, UnicodeDecodeError) as error:
+        raise AuditError(f"invalid entry segment metadata: {error}") from error
+    if len(containing) != 1:
+        result["window_status"] = "segment_range_unavailable"
+        return result
+    if not 0 <= offset < len(image):
+        result["window_status"] = "outside_collection"
+        return result
+
+    available = min(window_bytes, containing[0] - offset, len(image) - offset)
+    if available <= 0:
+        result["window_status"] = "outside_collection"
+        return result
+    result.update({
+        "window_status": "complete" if available == window_bytes else "short",
+        "segment": segment_name,
+        "file_offset": f"0x{offset:016x}",
+        "bytes": available,
+        "sha256": hashlib.sha256(image[offset:offset + available]).hexdigest(),
+    })
+    return result
+
+
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,
                             audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
                             audit_kernel_entry=False):
@@ -303,8 +368,13 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
             with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 report["embedded_kernel_identity"] = inspect_kernel_identity(data, fileset["kernel"])
         if audit_kernel_entry:
-            report["fileset_thread_entry_mapping"] = inspect_fileset_entry(fileset)
+            outer_entry = inspect_fileset_entry(fileset)
+            report["fileset_thread_entry_mapping"] = outer_entry
             report["kernel_thread_entry_mapping"] = inspect_kernel_entry(fileset)
+            with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                report["fileset_thread_entry_window"] = inspect_entry_window(
+                    data, outer_entry, fileset["outer"].get("segments"),
+                )
         if audit_fixups:
             from inspect_bootkc_fixups import FixupError, inspect_outer_fixups
 

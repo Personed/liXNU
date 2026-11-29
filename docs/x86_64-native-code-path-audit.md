@@ -73,6 +73,16 @@ preserves both results in its report artifact and sets `boot_verified: false`.
 These are declared Mach-O mappings; they do not establish that XNU was loaded
 or entered.
 
+When the outer RIP maps to one executable, file-backed segment, the same
+auditor also records `fileset_thread_entry_window`: the SHA-256 of at most 32
+bytes starting at that collection file offset, clipped to both the segment's
+file-backed extent and the collection. It records only the byte count and
+digest, never the bytes themselves. An unavailable mapping produces no digest.
+This compact fingerprint can identify the inspected entry window across runs;
+it does not authenticate the image, disassemble the bytes, establish their
+semantics, or prove that the loader entered them. `boot_verified` remains
+`false`.
+
 Reproduce both steps from the checkout with a local copy of the OTA:
 
 ```sh

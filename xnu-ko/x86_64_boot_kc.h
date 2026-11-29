@@ -25,6 +25,21 @@ int xnu_x86_boot_kc_validate(
 	xnu_boot_u64 outer_text_vmaddr);
 
 /*
+ * Inspect all outer segments directly from collection and compare each staged
+ * file-backed span and zero-fill with the supplied image at args->kaddr.
+ * The caller supplies private scratch storage and must keep all buffers stable
+ * for the full check and through any later use. Source, image and scratch
+ * must be disjoint; scratch must also be disjoint from args. This checks bytes
+ * before rebasing, not source authenticity, unmapped image gaps, page-table
+ * mappings, fixup semantics or readiness to execute XNU.
+ */
+int xnu_x86_boot_kc_verify_staged(
+	const struct xnu_x86_boot_args *args,
+	const void *collection, unsigned long collection_size,
+	const void *image, unsigned long image_size,
+	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity);
+
+/*
  * Prepare a separate revision-1 candidate from revision-0 core fields and
  * validate the header/fixup mappings above. Caller must supply distinct,
  * input/output objects that are disjoint from each other and all other input

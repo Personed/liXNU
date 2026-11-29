@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 
 #define HIGH_ALIAS 0xffffff8000000000ULL
 #define PAGE_BYTES 4096ULL
@@ -22,7 +23,23 @@
 #define FIXUPS_PA (OWNED_PA + 0x0416b928ULL)
 #define FLAT_COPY_PA (OUTER_PA + 0x0406b928ULL)
 
+#define FILESET_BYTES 0x04078000U
+#define KERNEL_VA (HIGH_ALIAS + 0x002e8000ULL)
+#define KERNEL_FILEOFF 0x000e8000U
+#define LINKEDIT_VA (HIGH_ALIAS + 0x03404000ULL)
+#define LINKEDIT_FILEOFF 0x03304000U
+#define LINKEDIT_BYTES 0x00d74000U
+#define FIXUPS_FILEOFF 0x0406b928U
+#define FIXUPS_BYTES 0x00008caaU
+#define MACH_HEADER_BYTES 32U
+#define SEGMENT_COMMAND_BYTES 72U
+#define FILESET_ENTRY_BYTES 56U
+#define FIXUPS_COMMAND_BYTES 16U
+#define OTHER_COMMAND_BYTES 8U
+
 static xnu_boot_u64 tables[6 * PAGE_ENTRIES];
+/* Only the command pages are populated. The large extents mirror #222. */
+static unsigned char collection[FILESET_BYTES];
 
 static const struct xnu_x86_boot_layout layout = {
 	.carveout_pa = OWNED_PA,
@@ -41,30 +58,84 @@ static const struct xnu_x86_page_table_snapshot snapshot = {
 	.physical_bits = 46,
 };
 
-static const struct xnu_macho_x86_64_info observed_layout = {
-	.inspection_flags = XNU_MACHO_X86_64_IS_FILESET |
-			    XNU_MACHO_X86_64_HAS_KERNEL_ENTRY |
-			    XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT,
-	.load_command_bytes = 0x4000,
-	.kernel_entry_sizeofcmds = 4904,
-	.kernel_entry_segment_count = 14,
-	.kernel_entry_vmaddr = HIGH_ALIAS + 0x002e8000,
-	.kernel_entry_fileoff = 0xe8000,
-	.segments[0] = {
-		.vmaddr = HIGH_ALIAS + 0x002e8000,
-		.vmsize = 0xa00000,
-		.fileoff = 0xe8000,
-		.filesize = 0x9ff128,
-	},
-	.fileset_fixups = {
-		.linkedit_vmaddr = HIGH_ALIAS + 0x03404000,
-		.linkedit_vmsize = 0xd74000,
-		.linkedit_fileoff = 0x3304000,
-		.linkedit_filesize = 0xd74000,
-		.dataoff = 0x406b928,
-		.datasize = 0x8caa,
-	},
-};
+static void put_u32(unsigned char *out, xnu_boot_u32 value)
+{
+	unsigned int i;
+
+	for (i = 0; i < 4; i++)
+		out[i] = value >> (i * 8U);
+}
+
+static void put_u64(unsigned char *out, xnu_boot_u64 value)
+{
+	put_u32(out, (xnu_boot_u32)value);
+	put_u32(out + 4, value >> 32);
+}
+
+static void put_header(unsigned char *out, xnu_boot_u32 file_type,
+		       xnu_boot_u32 command_count, xnu_boot_u32 command_bytes)
+{
+	put_u32(out, 0xfeedfacf);
+	put_u32(out + 4, 0x01000007); /* CPU_TYPE_X86_64 */
+	put_u32(out + 8, 3); /* CPU_SUBTYPE_X86_64_ALL */
+	put_u32(out + 12, file_type);
+	put_u32(out + 16, command_count);
+	put_u32(out + 20, command_bytes);
+}
+
+static void put_segment(unsigned char *out, const char *name, xnu_boot_u64 va,
+			xnu_boot_u64 vm_bytes, xnu_boot_u64 fileoff, xnu_boot_u64 bytes)
+{
+	put_u32(out, 0x19); /* LC_SEGMENT_64 */
+	put_u32(out + 4, SEGMENT_COMMAND_BYTES);
+	memcpy(out + 8, name, strlen(name));
+	put_u64(out + 24, va);
+	put_u64(out + 32, vm_bytes);
+	put_u64(out + 40, fileoff);
+	put_u64(out + 48, bytes);
+}
+
+static void make_outer_commands(void)
+{
+	unsigned char *entry = collection + MACH_HEADER_BYTES;
+	unsigned char *text = entry + FILESET_ENTRY_BYTES;
+	unsigned char *linkedit = text + SEGMENT_COMMAND_BYTES;
+	unsigned char *fixups = linkedit + SEGMENT_COMMAND_BYTES;
+
+	put_header(collection, 12, 4, FILESET_ENTRY_BYTES +
+		   2 * SEGMENT_COMMAND_BYTES + FIXUPS_COMMAND_BYTES);
+	put_u32(entry, 0x80000035); /* LC_FILESET_ENTRY */
+	put_u32(entry + 4, FILESET_ENTRY_BYTES);
+	put_u64(entry + 8, KERNEL_VA);
+	put_u64(entry + 16, KERNEL_FILEOFF);
+	put_u32(entry + 24, 32);
+	memcpy(entry + 32, "com.apple.kernel", sizeof("com.apple.kernel"));
+	put_segment(text, "__TEXT", OUTER_TEXT_VA, 4096, 0, 4096);
+	put_segment(linkedit, "__LINKEDIT", LINKEDIT_VA, LINKEDIT_BYTES,
+		    LINKEDIT_FILEOFF, LINKEDIT_BYTES);
+	put_u32(fixups, 0x80000034); /* LC_DYLD_CHAINED_FIXUPS */
+	put_u32(fixups + 4, FIXUPS_COMMAND_BYTES);
+	put_u32(fixups + 8, FIXUPS_FILEOFF);
+	put_u32(fixups + 12, FIXUPS_BYTES);
+}
+
+static void make_kernel_commands(int segment_first)
+{
+	unsigned char *header = collection + KERNEL_FILEOFF;
+	unsigned char *commands = header + MACH_HEADER_BYTES;
+	unsigned char *segment = commands;
+	unsigned char *other = commands + SEGMENT_COMMAND_BYTES;
+
+	put_header(header, 2, 2, SEGMENT_COMMAND_BYTES + OTHER_COMMAND_BYTES);
+	memset(commands, 0, SEGMENT_COMMAND_BYTES + OTHER_COMMAND_BYTES);
+	if (!segment_first) {
+		other = commands;
+		segment = commands + OTHER_COMMAND_BYTES;
+	}
+	put_u32(other, 0x1234); /* Unrecognized but bounded optional command. */
+	put_u32(other + 4, OTHER_COMMAND_BYTES);
+	put_segment(segment, "__TEXT", KERNEL_VA, 0xa00000, KERNEL_FILEOFF, 0x9ff128);
+}
 
 int main(void)
 {
@@ -80,7 +151,7 @@ int main(void)
 		.kernel_size = IMAGE_BYTES,
 		.physical_memory_size = OWNED_BYTES,
 	};
-	struct xnu_macho_x86_64_info changed;
+	struct xnu_macho_x86_64_info observed_layout, changed;
 	struct xnu_x86_boot_args args;
 	xnu_boot_u64 *ptd = tables + 2 * PAGE_ENTRIES;
 	xnu_boot_u64 leaf;
@@ -94,6 +165,9 @@ int main(void)
 				     OWNED_PA, OWNED_BYTES) == 0);
 	assert(xnu_x86_page_table_audit(&snapshot, OWNED_PA, OWNED_BYTES) == 0);
 	assert(xnu_x86_boot_args_build_core(&args, &core) == 0);
+	make_outer_commands();
+	make_kernel_commands(1);
+	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &observed_layout) == 0);
 
 	args.kslide = OWNED_PA;
 	args.KC_hdrs_vaddr = OUTER_PA;
@@ -114,8 +188,9 @@ int main(void)
 					&observed_layout, OUTER_TEXT_VA) == -ERANGE);
 	args.kslide = OWNED_PA;
 
-	changed = observed_layout;
-	changed.inspection_flags &= ~XNU_MACHO_X86_64_KERNEL_FIRST_CMD_SEGMENT;
+	make_kernel_commands(0);
+	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &changed) == 0);
+	assert(changed.kernel_entry_segment_count == observed_layout.kernel_entry_segment_count);
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&changed, OUTER_TEXT_VA) == -EOPNOTSUPP);
 	changed = observed_layout;

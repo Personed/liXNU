@@ -35,6 +35,7 @@ def main():
         "writes after close",
         "Close writes** seals the generation without releasing the allocation",
         "byte length, SHA-256, reservation base/size, slide",
+        "placement-plan version",
         "planner-materialized image",
         "poison the staging image range with a nonzero pattern",
         "every zero-fill range must be written explicitly",
@@ -57,6 +58,9 @@ def main():
         "validates physical hardware",
         "successfully executes XNU",
     ]
+    if text.count("placement-plan version") < 2:
+        fail("placement-plan version is not required in both open and source identity")
+
     for phrase in forbidden:
         if phrase in text:
             fail(f"overclaims support with phrase: {phrase!r}")

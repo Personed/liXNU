@@ -67,7 +67,7 @@ The shared control page needs a single kernel-mediated transport owner before le
 
 1. only the provider/control-transport component writes the control page, advances `seq`, signals kick, and waits for `done`;
 2. `/dev/l4hctl` userspace becomes a frontend to that owner rather than an independent writer;
-3. lease operations are non-replaceable once written and must reach a terminal result: success, bounded failure, bounded timeout, or explicit host cancellation;
+3. lease operations are non-replaceable once written and must reach a terminal result: success, bounded failure, bounded timeout reported by the host, or explicit host cancellation; if the host never publishes `done`, that absence is a transport-fatal upstream defect, not a terminal result. The provider must fail closed, must not reuse the `seq`, and must not treat the missing response as permission to retry or clean up independently;
 4. legacy operations must be classified as safely replaceable or made terminally completing before lease traffic is enabled;
 5. mutating lease operations (`CREATE`, `REVOKE`, `RELEASE`) are not caller-cancellable after submission; a waiter may be interrupted locally, but the provider lease registry still consumes the terminal response and owns cleanup;
 6. non-mutating `INFO`/`INSPECT` waits may be locally canceled because their late responses transfer no resource ownership;

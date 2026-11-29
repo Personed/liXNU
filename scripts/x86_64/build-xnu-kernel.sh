@@ -26,6 +26,8 @@ Environment:
   XNU_X86_KDKROOT    macOS 26.5 build 25F71 KDK for the pinned source build;
                      required on Apple Silicon hosts; Intel-only builds may
                      omit it when the pinned SDK contains TrustCache/API.h
+  XNU_X86_HOSTED_PMAP  Set to 1 for the experimental hosted page-table build.
+                     Use a separate XNU_X86_BUILD_DIR for this variant.
 
 --check validates pinned checkouts, the staged SDK dependencies, the built
 x86_64 libfirehose_kernel archive, Xcode tools, and target without downloading
@@ -43,6 +45,9 @@ case "${1-}" in
   *) usage >&2; fail "unknown argument: $1" ;;
 esac
 [[ "$#" -le 1 ]] || { usage >&2; fail 'too many arguments'; }
+HOSTED_PMAP="${XNU_X86_HOSTED_PMAP:-0}"
+[[ "$HOSTED_PMAP" == 0 || "$HOSTED_PMAP" == 1 ]] || fail 'XNU_X86_HOSTED_PMAP must be 0 or 1'
+[[ "$HOSTED_PMAP" == 0 || -n "${XNU_X86_BUILD_DIR:-}" ]] || fail 'hosted build requires an explicit separate XNU_X86_BUILD_DIR'
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$SCRIPT_DIR/xnu-trustcache-scan-workspace.sh"
@@ -52,6 +57,7 @@ readonly XNU_COMMIT='ac9718fb1af618d5ce8678d0dc6e8a58f252216f'
 readonly XNU_TAG='xnu-12377.121.6'
 readonly XNU_SOURCE_PATCH_NAME='scripts/x86_64/tahoe-xnu-cpuid-vendor-guard.patch'
 readonly XNU_SOURCE_PATCH_PATH="$SCRIPT_DIR/../../$XNU_SOURCE_PATCH_NAME"
+readonly HOSTED_PMAP_PATCH="$SCRIPT_DIR/experimental-owned-pmap.patch"
 readonly LIBDISPATCH_URL='https://github.com/apple-oss-distributions/libdispatch.git'
 readonly LIBDISPATCH_COMMIT='701f4d1a24ae9c6863901bbbb22624b7d1b87321'
 readonly LIBDISPATCH_TAG='libdispatch-1542.100.32'
@@ -109,6 +115,17 @@ fi
 [[ -d "$BUILD_ROOT_INPUT" ]] || fail "build directory does not exist: $BUILD_ROOT_INPUT"
 BUILD_ROOT="$(cd "$BUILD_ROOT_INPUT" && pwd -P)"
 [[ "$BUILD_ROOT" != *" "* ]] || fail 'XNU build paths cannot contain spaces; choose XNU_X86_BUILD_DIR without spaces'
+HOSTED_MARKER="$BUILD_ROOT/.xnu-hosted-pmap-build"
+if [[ "$HOSTED_PMAP" == 1 ]]; then
+  if [[ ! -f "$HOSTED_MARKER" ]]; then
+    [[ -z "$(find "$BUILD_ROOT" -mindepth 1 -maxdepth 1 -print -quit)" ]] \
+      || fail 'hosted build requires an empty or previously marked build directory'
+    (( CHECK_ONLY )) && fail 'hosted build directory is not initialized'
+    : > "$HOSTED_MARKER"
+  fi
+elif [[ -e "$HOSTED_MARKER" ]]; then
+  fail 'normal build cannot reuse a hosted build directory'
+fi
 SOURCE_DIR="$BUILD_ROOT/source"
 LIBDISPATCH_SOURCE_DIR="$BUILD_ROOT/libdispatch-source"
 AVAILABILITY_SOURCE_DIR="$BUILD_ROOT/availability-versions"
@@ -1084,6 +1101,13 @@ I386_CPU_NUMBER_SHA256="$(shasum -a 256 "$SDK_DIR/usr/local/include/i386/cpu_num
 
 XNU_COMPAT_PATCH="$SCRIPT_DIR/tahoe-xnu-pointer-casts.patch"
 XNU_COMPAT_PATCH_SHA256="$(shasum -a 256 "$XNU_COMPAT_PATCH" | awk '{print $1}')"
+HOSTED_PMAP_SHA256=''
+HOSTED_PMAP_FLAG=''
+if [[ "$HOSTED_PMAP" == 1 ]]; then
+  [[ -s "$HOSTED_PMAP_PATCH" ]] || fail 'missing hosted page-table patch'
+  HOSTED_PMAP_SHA256="$(shasum -a 256 "$HOSTED_PMAP_PATCH" | awk '{print $1}')"
+  HOSTED_PMAP_FLAG=' -DXNU_LINUX_HOSTED_PMAP=1'
+fi
 
 write_build_environment() {
   cat >"$OUT_DIR/x86_64-build.env" <<EOF
@@ -1165,12 +1189,18 @@ build_process_arch=$HOST_PROCESS_ARCH
 build_process_translated=$HOST_PROCESS_TRANSLATED
 target_arch=x86_64
 xnu_compat_patch_sha256=$XNU_COMPAT_PATCH_SHA256
+xnu_hosted_pmap=$HOSTED_PMAP
+xnu_hosted_pmap_patch_sha256=$HOSTED_PMAP_SHA256
 EOF
 }
 
 # Retain the inputs and preflight state if compilation or verification fails.
 write_build_environment
 
+if [[ "$HOSTED_PMAP" == 1 ]]; then
+  git -C "$SOURCE_DIR" apply --whitespace=error "$HOSTED_PMAP_PATCH"
+  trap 'rc=$?; trap - EXIT; git -C "$SOURCE_DIR" apply --whitespace=error -R "$HOSTED_PMAP_PATCH" || exit 1; exit "$rc"' EXIT
+fi
 printf 'Building XNU %s for X86_64/NONE with %s\n' "$XNU_TAG" "$ACTUAL_XCODE_VERSION"
 rm -rf -- "$OBJROOT" "$SYMROOT" "$DSTROOT"
 # Xcode 26.6 enables three source-level warning classes for the pinned x86
@@ -1187,7 +1217,7 @@ if (
   make -k -C "$SOURCE_DIR" build \
   SDKROOT=macosx SDKROOT_RESOLVED="$SDK_DIR" HOST_SDKROOT=macosx HOST_SDKROOT_RESOLVED="$BASE_SDK_DIR" \
   SDKVERSION="$SDK_VERSION" KDKROOT="$KDKROOT" PLATFORM=MacOSX \
-  OTHER_CFLAGS='$(RC_NONARCH_CFLAGS) -isysroot $(SDKROOT)' \
+  OTHER_CFLAGS='$(RC_NONARCH_CFLAGS) -isysroot $(SDKROOT)'"$HOSTED_PMAP_FLAG" \
   ARCH_CONFIGS=X86_64 MACHINE_CONFIGS=NONE KERNEL_CONFIGS=DEVELOPMENT \
   INCFLAGS_SDK='$(if $(KDKROOT),-I$(KDKROOT)/$(KPINCDIR),-I$(SDKROOT)/$(KPINCDIR)) -I$(SDKROOT)/usr/local/include $(if $(KDKROOT),-I$(KDKROOT)/System/Library/KernelSupport) -Wno-error=reserved-identifier -Wno-error=unused-but-set-variable -Wno-error=void-pointer-to-enum-cast' \
   INCFLAGS_PLATFORM='$(if $(KDKROOT),-I$(KDKROOT)/$(KINCDIR)/platform -I$(KDKROOT)/$(KPINCDIR)/platform)' \
@@ -1204,6 +1234,11 @@ fi
 verify_source
 verify_xnu_host_tool_compile_commands
 verify_xnu_target_compile_commands
+if [[ "$HOSTED_PMAP" == 1 ]]; then
+  python3 "$SCRIPT_DIR/verify-xnu-hosted-compile.py" "$OBJROOT" "$SOURCE_DIR"
+  git -C "$SOURCE_DIR" apply --whitespace=error -R "$HOSTED_PMAP_PATCH"
+  trap - EXIT
+fi
 
 KERNEL="$OBJROOT/kernel.development"
 [[ -s "$KERNEL" ]] || fail "XNU build did not produce $KERNEL"
@@ -1232,7 +1267,8 @@ python3 - "$PACKAGE_KERNEL" "$RESULT" "$XNU_COMMIT" "$XNU_TAG" "$SOURCE_VERSION"
   "$KDK_PRIVATE_HEADER_SHA256" "$HOST_OS_VERSION" "$XNU_SOURCE_RELEASE" "$RUNTIME_TARGET_VERSION" \
   "$KDK_PRESENT" "$KDK_REQUIRED" "$KDK_PRODUCT_VERSION" "$KDK_PRODUCT_BUILD" "$KDK_XNU_VERSION" \
   "$TRUSTCACHE_HEADER_SOURCE" "$TRUSTCACHE_HEADER_SHA256" "$TRUSTCACHE_HEADER" \
-  "$RUNTIME_TARGET_BUILD" "$XNU_COMPAT_PATCH_SHA256" "$XNU_SOURCE_PATCH_SHA256" <<'PY'
+  "$RUNTIME_TARGET_BUILD" "$XNU_COMPAT_PATCH_SHA256" "$XNU_SOURCE_PATCH_SHA256" \
+  "$HOSTED_PMAP" "$HOSTED_PMAP_SHA256" <<'PY'
 import hashlib
 import json
 import pathlib
@@ -1308,6 +1344,8 @@ result = {
     "xnu_source_modified": True,
     "xnu_source_patch": "scripts/x86_64/tahoe-xnu-cpuid-vendor-guard.patch",
     "xnu_source_patch_sha256": sys.argv[56],
+    "xnu_hosted_pmap": sys.argv[57] == "1",
+    "xnu_hosted_pmap_patch_sha256": sys.argv[58] or None,
     "xnu_non_intel_vendor_policy": "refuse-before-cpuid_do_precpuid_was-and-cpuid_set_generic_info",
     "runtime_compatibility_verified": False,
     "kernel_source_runtime_match": False,

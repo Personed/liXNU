@@ -7,6 +7,9 @@ on:
     paths:
       - ".github/workflows/x86_64-xnu-kernel.yml"
       - "scripts/x86_64/build-xnu-kernel.sh"
+      - "scripts/x86_64/experimental-owned-pmap.patch"
+      - "scripts/x86_64/verify-xnu-hosted-compile.py"
+      - "tests/x86_64/test-verify-xnu-hosted-compile.py"
       - "scripts/x86_64/tahoe-xnu-pointer-casts.patch"
       - "scripts/x86_64/xnu-trustcache-scan-workspace.sh"
       - "scripts/x86_64/verify-xnu-kdk.py"
@@ -26,6 +29,9 @@ on:
     paths:
       - ".github/workflows/x86_64-xnu-kernel.yml"
       - "scripts/x86_64/build-xnu-kernel.sh"
+      - "scripts/x86_64/experimental-owned-pmap.patch"
+      - "scripts/x86_64/verify-xnu-hosted-compile.py"
+      - "tests/x86_64/test-verify-xnu-hosted-compile.py"
       - "scripts/x86_64/tahoe-xnu-pointer-casts.patch"
       - "scripts/x86_64/xnu-trustcache-scan-workspace.sh"
       - "scripts/x86_64/verify-xnu-kdk.py"
@@ -86,7 +92,7 @@ jobs:
             "$GITHUB_WORKSPACE/scripts/x86_64/tahoe-xnu-pointer-casts.patch"
   build-kernel:
     runs-on: macos-26-intel
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - name: Select pinned Xcode
@@ -291,6 +297,47 @@ jobs:
             ${{ runner.temp }}/xnulinux-x86_64-xnu/out/x86_64-build.env
             ${{ runner.temp }}/xnulinux-x86_64-xnu/out/libdispatch/dst/usr/local/lib/kernel/libfirehose_kernel.a
           if-no-files-found: error
+          retention-days: 5
+      - name: Test hosted compile-command verification
+        run: python3 tests/x86_64/test-verify-xnu-hosted-compile.py
+      - name: Build the experimental hosted XNU variant
+        env:
+          XNU_X86_BUILD_DIR: ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu
+          XNU_X86_KDKROOT: ${{ vars.XNU_X86_INTEL_KDKROOT }}
+          XNU_X86_HOSTED_PMAP: "1"
+        run: scripts/x86_64/build-xnu-kernel.sh
+      - name: Verify hosted build identity
+        env:
+          XNU_X86_BUILD_DIR: ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu
+        run: |
+          python3 - "$XNU_X86_BUILD_DIR/out/build-result.json" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from pathlib import Path
+          manifest = json.loads(Path(sys.argv[1]).read_text())
+          patch = Path("scripts/x86_64/experimental-owned-pmap.patch")
+          assert manifest["xnu_hosted_pmap"] is True
+          assert manifest["xnu_hosted_pmap_patch_sha256"] == hashlib.sha256(patch.read_bytes()).hexdigest()
+          assert manifest["runtime_compatibility_verified"] is False
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xnu-hosted-pmap-x86_64-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu/out/kernel.development
+            ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu/out/build-result.json
+            ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu/out/x86_64-build.env
+          if-no-files-found: error
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xnu-hosted-pmap-diagnostics-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu/out/*.log
+            ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu/out/x86_64-build.env
+          if-no-files-found: ignore
           retention-days: 5
       - name: Report Intel XNU compiler diagnostics
         if: failure() || cancelled()

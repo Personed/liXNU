@@ -200,6 +200,10 @@ def main():
     args = parser.parse_args()
 
     try:
+        for input_path in (args.collection, args.inventory or args.metadata):
+            if (args.output.resolve() == input_path.resolve() or
+                    (args.output.exists() and args.output.samefile(input_path))):
+                raise ValueError("output must be different from each input file")
         if args.inventory is not None:
             if args.mutate != "valid":
                 parser.error("--mutate is only supported with --metadata")

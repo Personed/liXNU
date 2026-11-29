@@ -219,10 +219,10 @@ static jmp_buf on_panic;
 #define FALSE 0
 typedef int boolean_t;
 typedef uint64_t addr64_t;
-boolean_t linux_hosted_phys_contains(uint64_t pa, uint64_t bytes)
-{
-  return linux_hosted_boot_contains(&linux_hosted_memory, pa, bytes);
-}
+boolean_t
+C
+  sed -n '/^linux_hosted_phys_contains(uint64_t pa, uint64_t bytes)$/,/^}$/p' "$SOURCE"
+  cat <<'C'
 static void panic(const char *format, ...) { (void)format; longjmp(on_panic, 1); }
 static boolean_t
 C
@@ -265,11 +265,11 @@ for profile in hosted native; do
     "${flags[@]}" -I"$STAGE/osfmk" "$STAGE/test-physmap.c" -o "$STAGE/test-physmap"
   "$STAGE/test-physmap"
 done
-python3 - "$PHYS" "$LOOSE" "$STAGE/range-guards.c" <<'PY'
+python3 - "$PHYS" "$LOOSE" "$SOURCE" "$STAGE/range-guards.c" <<'PY'
 import sys
 from pathlib import Path
 
-phys, loose = (Path(path).read_text() for path in sys.argv[1:3])
+phys, loose, init = (Path(path).read_text() for path in sys.argv[1:4])
 def guard(source, function):
     start = source.index(function)
     function_end = source.index("\n}", start)
@@ -279,7 +279,10 @@ def guard(source, function):
 read_guard = guard(loose, "ml_phys_read_data(")
 write_guard = guard(loose, "ml_phys_write_data(")
 assert read_guard == write_guard
-Path(sys.argv[3]).write_text("""
+range_start = init.index("linux_hosted_phys_contains(uint64_t pa, uint64_t bytes)")
+range_end = init.index("\n}", range_start) + len("\n}")
+range_function = init[range_start:range_end]
+Path(sys.argv[4]).write_text("""
 #include <assert.h>
 #include <setjmp.h>
 #include <stdint.h>
@@ -287,9 +290,8 @@ Path(sys.argv[3]).write_text("""
 #define EFAULT 14
 static struct linux_hosted_boot_memory linux_hosted_memory;
 static jmp_buf on_panic;
-int linux_hosted_phys_contains(uint64_t pa, uint64_t bytes) {
-    return linux_hosted_boot_contains(&linux_hosted_memory, pa, bytes);
-}
+int
+""" + range_function + """
 static void panic(const char *s) { (void)s; longjmp(on_panic, 1); }
 static int copy_guard(uint64_t src64, uint64_t dst64, uint64_t bytes) {
 """ + guard(phys, "ml_copy_phys(") + """

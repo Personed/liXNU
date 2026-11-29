@@ -16,6 +16,8 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/preempt.h>
+#include <linux/sched.h>
+#include <linux/smp.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <asm/processor.h>
@@ -62,6 +64,8 @@
 #define FDRT_MD_LIFECYCLE_CYCLES 8
 #define FDRT_MD_INJECT_ROUNDS 2
 #define FDRT_MD_CANCEL_CYCLES 4
+#define FDRT_MD_FOREIGN_BADGE_SHIFT 32
+#define FDRT_MD_FOREIGN_BADGE(id) (1ull << (FDRT_MD_FOREIGN_BADGE_SHIFT + (id)))
 
 #define L4H_TCB_FLAG_FPU_DISABLED 1UL
 #define L4H_TCB_FLAG_TRAP_SYSCALLS 2UL
@@ -85,6 +89,7 @@ struct fdrt_state {
 	unsigned int nr_objs;
 	unsigned int nr_slots;
 	unsigned long vspace;
+	unsigned long foreign_signal;
 	struct l4h_uctx u;
 	int cpu;
 	struct task_struct *signaler;
@@ -585,6 +590,9 @@ struct fdrt_md_domain {
 	struct completion cleanup_done;
 	atomic_t signal_arm;
 	atomic_t signal_sent;
+	atomic_t noise_arm;
+	atomic_t noise_runs;
+	int noise_sent;
 	int signal_cpu;
 	int sig_result;
 	int run_mode;
@@ -601,6 +609,9 @@ static int fdrt_md_setup(struct fdrt_md_domain *d, enum fdrt_md_inject inject)
 	d->preempts = 0;
 	atomic_set(&d->signal_arm, 0);
 	atomic_set(&d->signal_sent, 0);
+	atomic_set(&d->noise_arm, 0);
+	atomic_set(&d->noise_runs, 0);
+	d->noise_sent = 0;
 	d->signal_cpu = -1;
 	d->sig_result = 0;
 	d->run_result = 0;
@@ -635,6 +646,15 @@ static int fdrt_md_setup(struct fdrt_md_domain *d, enum fdrt_md_inject inject)
 	err = fdrt_prepare_context(s, d->cpu, false);
 	if (err)
 		return err;
+	s->foreign_signal = fdrt_slot(s);
+	if (!s->foreign_signal)
+		return -ENOMEM;
+	err = l4h_cnode_mint(s->foreign_signal, 64,
+				     L4H_SLOT_VCPU(d->cpu) + L4H_VCPU_NTFN, L4H_ROOT_DEPTH,
+				     L4H_RIGHTS_ALL, FDRT_MD_FOREIGN_BADGE(d->id));
+	if (err)
+		return -EIO;
+	s->slot_filled[s->nr_slots - 1] = true;
 	if (inject == FDRT_MD_INJECT_AFTER_OBJECTS)
 		return FDRT_ERR_INJECTED;
 	if (l4h_tcb_configure_user(s->u.tcb, l4h_empty_cnode_cptr(), s->vspace))
@@ -655,6 +675,13 @@ static int fdrt_md_setup(struct fdrt_md_domain *d, enum fdrt_md_inject inject)
 	return 0;
 }
 
+static void fdrt_md_noise_fn(void *data)
+{
+	struct fdrt_md_domain *d = data;
+
+	atomic_inc(&d->noise_runs);
+}
+
 static int fdrt_md_runner(void *data)
 {
 	struct fdrt_md_domain *d = data;
@@ -670,69 +697,77 @@ static int fdrt_md_runner(void *data)
 	}
 
 	for (int iter = 0; iter < 256; iter++) {
-		l4h_user_run(&s->u, d->gp, 1);
-		if (s->u.stop == L4H_STOP_INTERRUPT) {
-			unsigned long pending;
+		unsigned long pending = READ_ONCE(l4h_vcpus[d->cpu].ntfn_pending);
 
-			pending = READ_ONCE(l4h_vcpus[d->cpu].ntfn_pending);
-			if (!atomic_read(&d->signal_arm)) {
-				/* Before arming there can be no probe IPI, so generic event
-				 * collection cannot consume probe evidence. Once the user is
-				 * demonstrably spinning, drain the shared vCPU event path one
-				 * last time and arm the one-shot cross-vCPU signal. */
-				l4h_poll_events();
-				if (READ_ONCE(s->shared_words[1]) && READ_ONCE(s->shared_words[8])) {
-					l4h_poll_events();
-					atomic_set(&d->signal_arm, 1);
+		if (!(atomic_read(&d->signal_arm) && (pending & FDRT_MD_FOREIGN_BADGE(d->id)))) {
+			l4h_user_run(&s->u, d->gp, 1);
+			if (s->u.stop != L4H_STOP_INTERRUPT) {
+				if (s->u.stop == L4H_STOP_SYSCALL && d->gp[L4H_GP_AX] == FDRT_SYS_EXIT &&
+				    d->gp[L4H_GP_DI] == d->magic) {
+					if (d->run_mode == FDRT_MD_RUN_PREEMPT) {
+						pr_err("FDRT: FAIL md exit before preempt\n");
+						goto out;
+					}
+					err = 0;
+					goto out;
 				}
-				continue;
-			}
-			if (!(pending & L4H_BADGE_IPI)) {
-				/* The probe signal may already be active in the seL4 notification
-				 * without having been collected into ntfn_pending. Do not call the
-				 * generic event path here: its poll could consume that reasonless
-				 * bit. Timer expiry remains recoverable from timer_deadline even
-				 * if this shared badge copy is cleared for the short controlled window. */
-				if (pending & L4H_BADGE_TIMER)
-					fdrt_clear_badges(s, L4H_BADGE_TIMER);
-				continue;
-			}
-			if (READ_ONCE(l4h_vcpus[d->cpu].ipi_pending) ||
-			    d->signal_cpu == d->cpu || d->signal_cpu < 0 ||
-			    s->u.state != L4H_UCTX_PREEMPTED) {
-				pr_err("FDRT: FAIL md ambiguous/non-probe IPI state=%d pending=%lx reasons=%lx cpu=%d/%d\n",
-				       s->u.state, pending, READ_ONCE(l4h_vcpus[d->cpu].ipi_pending),
-				       d->signal_cpu, d->cpu);
+				pr_err("FDRT: FAIL md unexpected stop=%d ax=%lx di=%lx ip=%lx\n",
+				       s->u.stop, d->gp[L4H_GP_AX], d->gp[L4H_GP_DI], d->gp[L4H_GP_IP]);
 				goto out;
 			}
-			if (d->gp[L4H_GP_IP] < d->spin_loop_start ||
-			    d->gp[L4H_GP_IP] >= d->spin_loop_end) {
-				pr_err("FDRT: FAIL md preempt ip=%lx range=%lx-%lx\n",
-				       d->gp[L4H_GP_IP], d->spin_loop_start, d->spin_loop_end);
-				goto out;
-			}
-			d->preempts++;
-			fdrt_clear_badges(s, L4H_BADGE_IPI);
-			atomic_set(&d->signal_arm, 0);
+			pending = READ_ONCE(l4h_vcpus[d->cpu].ntfn_pending);
+		}
+
+		if (!atomic_read(&d->signal_arm)) {
+			/* Before arming there can be no probe signal, so generic event
+			 * collection cannot consume probe evidence. Once the user is
+			 * demonstrably spinning, drain the shared vCPU event path one
+			 * last time and arm the one-shot cross-vCPU signal. */
 			l4h_poll_events();
-			if (d->run_mode == FDRT_MD_RUN_PREEMPT) {
-				err = 0;
-				goto out;
+			if (!d->preempts && READ_ONCE(s->shared_words[1]) && READ_ONCE(s->shared_words[8])) {
+				l4h_poll_events();
+				atomic_set(&d->signal_arm, 1);
 			}
 			continue;
 		}
-		if (s->u.stop == L4H_STOP_SYSCALL && d->gp[L4H_GP_AX] == FDRT_SYS_EXIT &&
-		    d->gp[L4H_GP_DI] == d->magic) {
-			if (d->run_mode == FDRT_MD_RUN_PREEMPT) {
-				pr_err("FDRT: FAIL md exit before preempt\n");
-				goto out;
-			}
+		if (!(pending & FDRT_MD_FOREIGN_BADGE(d->id))) {
+			/* Linux IPIs may be pending in this short controlled window.
+			 * They are not probe evidence and are delivered after the
+			 * attributed foreign bit is consumed. Do not call the generic
+			 * event path here: it would drain foreign bits without routing. */
+			if ((pending & L4H_BADGE_IPI) && READ_ONCE(l4h_vcpus[d->cpu].ipi_pending))
+				pr_info("FDRT: md linux IPI deferred cpu=%d pending=%lx reasons=%lx\n",
+					d->cpu, pending, READ_ONCE(l4h_vcpus[d->cpu].ipi_pending));
+			if (pending & L4H_BADGE_TIMER)
+				fdrt_clear_badges(s, L4H_BADGE_TIMER);
+			continue;
+		}
+		if (d->signal_cpu == d->cpu || d->signal_cpu < 0 ||
+		    s->u.state != L4H_UCTX_PREEMPTED) {
+			pr_err("FDRT: FAIL md foreign probe state state=%d pending=%lx foreign=%llx cpu=%d/%d\n",
+			       s->u.state, pending, FDRT_MD_FOREIGN_BADGE(d->id),
+			       d->signal_cpu, d->cpu);
+			goto out;
+		}
+		if (d->gp[L4H_GP_IP] < d->spin_loop_start ||
+		    d->gp[L4H_GP_IP] >= d->spin_loop_end) {
+			pr_err("FDRT: FAIL md preempt ip=%lx range=%lx-%lx\n",
+			       d->gp[L4H_GP_IP], d->spin_loop_start, d->spin_loop_end);
+			goto out;
+		}
+		pr_info("FDRT: md foreign probe observed cpu=%d pending=%lx foreign=%llx\n",
+			d->cpu, pending, FDRT_MD_FOREIGN_BADGE(d->id));
+		if ((pending & L4H_BADGE_IPI) && READ_ONCE(l4h_vcpus[d->cpu].ipi_pending))
+			pr_info("FDRT: md foreign bit distinguished from Linux IPI cpu=%d pending=%lx\n",
+				d->cpu, pending);
+		d->preempts++;
+		fdrt_clear_badges(s, FDRT_MD_FOREIGN_BADGE(d->id));
+		atomic_set(&d->signal_arm, 0);
+		l4h_poll_events();
+		if (d->run_mode == FDRT_MD_RUN_PREEMPT) {
 			err = 0;
 			goto out;
 		}
-		pr_err("FDRT: FAIL md unexpected stop=%d ax=%lx di=%lx ip=%lx\n",
-		       s->u.stop, d->gp[L4H_GP_AX], d->gp[L4H_GP_DI], d->gp[L4H_GP_IP]);
-		goto out;
 	}
 	pr_err("FDRT: FAIL md event loop exhausted sent=%d cpu=%d/%d rendezvous=%lx heartbeat=%lx ipi=%lx ntfn=%lx state=%d stop=%d\n",
 	       atomic_read(&d->signal_sent), d->signal_cpu, d->cpu,
@@ -753,16 +788,26 @@ static int fdrt_md_signaler(void *data)
 
 	d->sig_result = -ETIMEDOUT;
 	while (time_before(jiffies, deadline)) {
-		if (s && atomic_read(&d->signal_arm) &&
-		    !READ_ONCE(l4h_vcpus[d->cpu].ipi_pending)) {
+		if (s && atomic_read(&d->signal_arm)) {
+			if (!d->noise_sent) {
+				d->noise_sent = 1;
+				if (!smp_call_function_single(d->cpu, fdrt_md_noise_fn, d, 0))
+					atomic_set(&d->noise_arm, 1);
+			}
 			d->signal_cpu = l4h_this_vcpu_id();
-			atomic_set(&d->signal_sent, 1);
-			l4h_signal(L4H_CPTR(L4H_SLOT_VCPU(d->cpu) + L4H_VCPU_IPI));
-			pr_info("FDRT: md probe signal sent cpu=%d target=%d\n",
-				d->signal_cpu, d->cpu);
+			if (!atomic_xchg(&d->signal_sent, 1))
+				pr_info("FDRT: md foreign probe signal sent cpu=%d target=%d badge=%llx\n",
+					d->signal_cpu, d->cpu, FDRT_MD_FOREIGN_BADGE(d->id));
+			/* The attributed bit is idempotent.  Retransmit it while armed so a
+			 * foreign bit consumed by the shared notification path cannot make a
+			 * controlled probe vanish; repetition cannot be mistaken for Linux IPI. */
+			l4h_signal(s->foreign_signal);
 			d->sig_result = 0;
-			break;
+			msleep(1);
+			continue;
 		}
+		if (atomic_read(&d->signal_sent))
+			break;
 		msleep(1);
 	}
 	if (d->sig_result)
@@ -794,6 +839,9 @@ static int fdrt_md_start_signaler(struct fdrt_md_domain *d, int origin_cpu)
 {
 	reinit_completion(&d->sig_done);
 	atomic_set(&d->signal_sent, 0);
+	atomic_set(&d->noise_arm, 0);
+	atomic_set(&d->noise_runs, 0);
+	d->noise_sent = 0;
 	d->signal_cpu = -1;
 	d->sig_result = -EIO;
 	d->signaler = kthread_create(fdrt_md_signaler, d, "fdrt_md_sig%d", d->id);
@@ -862,6 +910,10 @@ static int fdrt_md_preempt_once(struct fdrt_md_domain *d, int origin_cpu)
 		if (d->runner)
 			fdrt_md_wait_runner(d);
 	}
+	if (!err && atomic_read(&d->noise_arm) && !atomic_read(&d->noise_runs)) {
+		pr_err("FDRT: FAIL md deferred Linux IPI did not execute\n");
+		err = -EIO;
+	}
 	return err;
 }
 
@@ -871,6 +923,9 @@ static int fdrt_md_run_to_exit(struct fdrt_md_domain *d)
 	 * shared-vCPU events, not probe evidence. */
 	atomic_set(&d->signal_arm, 0);
 	atomic_set(&d->signal_sent, 0);
+	atomic_set(&d->noise_arm, 0);
+	atomic_set(&d->noise_runs, 0);
+	d->noise_sent = 0;
 	d->signal_cpu = -1;
 	int err = fdrt_md_start_runner(d, FDRT_MD_RUN_EXIT);
 
@@ -942,7 +997,7 @@ static int fdrt_md_concurrency_evidence(struct fdrt_md_domain *a,
 		unsigned long b0 = READ_ONCE(b->s->shared_words[8]);
 		unsigned long a1, b1;
 
-		udelay(100);
+		udelay(1000);
 		a1 = READ_ONCE(a->s->shared_words[8]);
 		b1 = READ_ONCE(b->s->shared_words[8]);
 		if (a1 != a0 && b1 != b0)

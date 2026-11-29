@@ -48,12 +48,12 @@ def compile_check() -> None:
             "#pragma once\n#include <limits.h>\n#define PAGE_SIZE 4096\n#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))\n#include \"printk.h\"\n"
         )
         (inc / "linux/smp.h").write_text(
-            "#pragma once\nstatic inline int smp_processor_id(void) { return 0; }\n"
+            "#pragma once\nstatic inline int smp_processor_id(void) { return 0; }\nint smp_call_function_single(int, void (*)(void *), void *, int);\n"
         )
         (inc / "linux/atomic.h").write_text(
             "#pragma once\ntypedef struct { int counter; } atomic_t;\n"
             "static inline int atomic_read(const atomic_t *v) { return v->counter; }\n"
-            "static inline void atomic_set(atomic_t *v, int i) { v->counter = i; }\n"
+            "static inline void atomic_set(atomic_t *v, int i) { v->counter = i; }\nstatic inline int atomic_xchg(atomic_t *v, int i) { int old = v->counter; v->counter = i; return old; }\nstatic inline void atomic_inc(atomic_t *v) { v->counter++; }\n"
         )
         (inc / "linux/completion.h").write_text(
             "#pragma once\nstruct completion { unsigned long done; };\n"
@@ -93,6 +93,7 @@ def compile_check() -> None:
         (inc / "linux/preempt.h").write_text(
             "#pragma once\nstatic inline void preempt_disable(void) {}\nstatic inline void preempt_enable(void) {}\n"
         )
+        (inc / "linux/sched.h").write_text("#pragma once\n#define TASK_INTERRUPTIBLE 1\n#define TASK_RUNNING 0\nstatic inline void set_current_state(int s) { (void)s; }\nstatic inline void __set_current_state(int s) { (void)s; }\nvoid schedule(void);\n")
         (inc / "linux/slab.h").write_text(
             "#pragma once\n#include <stddef.h>\nvoid *kzalloc(size_t, unsigned int);\nvoid *kcalloc(size_t, size_t, unsigned int);\nvoid kfree(const void *);\n"
         )
@@ -111,7 +112,7 @@ def compile_check() -> None:
             "enum { L4H_STOP_NONE = 0, L4H_STOP_SYSCALL, L4H_STOP_PAGEFAULT, L4H_STOP_EXCEPTION, L4H_STOP_INTERRUPT };\n"
             "enum { L4H_UCTX_NONE = 0, L4H_UCTX_FRESH, L4H_UCTX_FAULTED, L4H_UCTX_PREEMPTED };\n"
             "enum { L4H_GP_R15 = 0, L4H_GP_R14 = 1, L4H_GP_R13 = 2, L4H_GP_R12 = 3, L4H_GP_BP = 4, L4H_GP_BX = 5, L4H_GP_R11 = 6, L4H_GP_R10 = 7, L4H_GP_R9 = 8, L4H_GP_R8 = 9, L4H_GP_AX = 10, L4H_GP_CX = 11, L4H_GP_DX = 12, L4H_GP_SI = 13, L4H_GP_DI = 14, L4H_GP_ORIG_AX = 15, L4H_GP_IP = 16, L4H_GP_EFLAGS = 18, L4H_GP_SP = 19 };\n"
-            "#define L4H_ROOT_DEPTH 20\n#define L4H_SLOT_VCPU(v) (64 + (v) * 8)\n#define L4H_VCPU_EP 1\n#define L4H_VCPU_IPI 5\n#define L4H_BADGE_TIMER (1ull << 0)\n#define L4H_BADGE_IPI (1ull << 1)\n#define L4H_CPTR(root) (root)\n#define READ_ONCE(x) (x)\n#define WRITE_ONCE(x,v) ((x) = (v))\n"
+            "#define L4H_ROOT_DEPTH 20\n#define L4H_SLOT_VCPU(v) (64 + (v) * 8)\n#define L4H_VCPU_EP 1\n#define L4H_VCPU_NTFN 2\n#define L4H_VCPU_IPI 5\n#define L4H_BADGE_TIMER (1ull << 0)\n#define L4H_BADGE_IPI (1ull << 1)\n#define L4H_CPTR(root) (root)\n#define READ_ONCE(x) (x)\n#define WRITE_ONCE(x,v) ((x) = (v))\n"
             "extern const int l4h_pt_level_obj[L4H_NR_PT_LEVELS];\n"
             "struct l4h_obj { unsigned long cptr; void *chunk; unsigned long pad; };\n"
             "struct l4h_bootinfo { unsigned long ram_base_va; unsigned long long nr_vspaces; };\n"
@@ -285,6 +286,8 @@ def main() -> None:
         "multi-domain vspace capacity PASS", "FDRT_MD_INJECT_ROUNDS 2",
         "fdrt_md_cancel_validation", "FDRT_MD_CANCEL_CYCLES 4", "fdrt_md_preempted_inactive",
         "multi-domain preempted cancel PASS", "reverse = cycle & 1", "l4h_vcpus[d->cpu].sc_owner",
+        "FDRT_MD_FOREIGN_BADGE_SHIFT 32", "L4H_VCPU_NTFN", "s->foreign_signal",
+        "l4h_signal(s->foreign_signal)", "md linux IPI deferred", "fdrt_md_noise_fn", "smp_call_function_single",
     ]:
         need(runtime, phrase, f"multi-domain probe missing {phrase}")
     md_cleanup = runtime.split("static int fdrt_md_cleanup_thread", 1)[1].split("static void fdrt_md_cleanup", 1)[0]

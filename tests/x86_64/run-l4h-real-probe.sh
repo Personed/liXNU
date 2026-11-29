@@ -76,7 +76,8 @@ docker run "${docker_args[@]}" \
     PATH="/l4h/build/tcg-qemu-bin:$PATH" L4H_KERNEL_VARIANT=xapic-nopcid \
       L4H_QEMU_CPU="max,-vmx,-svm" L4H_DOM0_VCPUS=3 SEL4_PREFIX=/l4h/build/sel4-xapic-nopcid \
       L4H_GUEST_SDK=build/linux-l4h/sdk.erofs \
-      tools/run-dom0.sh "$out/fdrt.cpio.gz" "console=hvc0" '"$timeout"' >/dev/null || true
+      L4H_TEST_FAIL_PATTERN="FDRT: (multi-domain PASS|FAIL closed)" \
+        tools/run-dom0.sh "$out/fdrt.cpio.gz" "console=hvc0" '"$timeout"' >/dev/null || true
     grep -a "FDRT:\|l4h_fdprobe:" build/qemu.log || true
     if grep -aq "FDRT: FAIL" build/qemu.log; then exit 1; fi
     grep -aq "FDRT: SDK" build/qemu.log

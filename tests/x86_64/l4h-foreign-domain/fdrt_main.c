@@ -710,6 +710,12 @@ static int fdrt_md_noise_drain(struct fdrt_md_domain *d)
 	return err;
 }
 
+static void fdrt_md_kthread_wait_stop(void)
+{
+	while (!kthread_should_stop())
+		msleep(1);
+}
+
 static int fdrt_md_runner(void *data)
 {
 	struct fdrt_md_domain *d = data;
@@ -721,6 +727,7 @@ static int fdrt_md_runner(void *data)
 		pr_err("FDRT: FAIL md runner cpu mismatch cpu=%d target=%d\n",
 		       s ? l4h_this_vcpu_id() : -1, d->cpu);
 		complete(&d->run_done);
+		fdrt_md_kthread_wait_stop();
 		return 0;
 	}
 
@@ -805,6 +812,7 @@ static int fdrt_md_runner(void *data)
 out:
 	d->run_result = err;
 	complete(&d->run_done);
+	fdrt_md_kthread_wait_stop();
 	return 0;
 }
 
@@ -845,6 +853,7 @@ static int fdrt_md_signaler(void *data)
 		       s ? READ_ONCE(s->shared_words[8]) : 0,
 		       READ_ONCE(l4h_vcpus[d->cpu].ipi_pending));
 	complete(&d->sig_done);
+	fdrt_md_kthread_wait_stop();
 	return 0;
 }
 
@@ -978,6 +987,7 @@ static int fdrt_md_cleanup_thread(void *data)
 		d->s = NULL;
 	}
 	complete(&d->cleanup_done);
+	fdrt_md_kthread_wait_stop();
 	return 0;
 }
 
@@ -1422,6 +1432,7 @@ static int fdrt_md_orchestrator(void *data)
 		pr_err("FDRT: FAIL multi-domain requires a control vCPU plus two foreign vCPUs\n");
 		job->result = -ENODEV;
 		complete(&job->done);
+		fdrt_md_kthread_wait_stop();
 		return 0;
 	}
 	fdrt_md_init_domain(&a, 0, foreign0, FDRT_MD_MAGIC0);
@@ -1448,6 +1459,7 @@ static int fdrt_md_orchestrator(void *data)
 		pr_info("FDRT: multi-domain PASS\n");
 	job->result = err;
 	complete(&job->done);
+	fdrt_md_kthread_wait_stop();
 	return 0;
 }
 

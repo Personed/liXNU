@@ -576,12 +576,12 @@ fixture += '\n'.join(functions)
 fixture += r'''
 int main(void) {
   pmap_ro_zone_memcpy(1, 0x7ffff8, 0, 1, 8);
-  assert(pmap_ro_zone_atomic_op(1, 0x7ffff8, 0, 8, 123) == 123);
+  assert(pmap_ro_zone_atomic_op(1, 0x7ffff8, 0, 0x18, 123) == 123);
   pmap_ro_zone_bzero(1, 0x7ffff8, 0, 8);
   assert(writes == 3);
 #ifdef XNU_LINUX_HOSTED_PMAP
   if (!setjmp(failure)) { pmap_ro_zone_memcpy(1, 0x7ffff8, 0, 1, 9); assert(0); }
-  if (!setjmp(failure)) { pmap_ro_zone_atomic_op(1, 0x7ffff9, 0, 8, 123); assert(0); }
+  if (!setjmp(failure)) { pmap_ro_zone_atomic_op(1, 0x7ffff9, 0, 0x18, 123); assert(0); }
   if (!setjmp(failure)) { pmap_ro_zone_bzero(1, 0x7ffff8, 0, 9); assert(0); }
   if (!setjmp(failure)) { pmap_ro_zone_bzero(1, UINT64_MAX, 0, 2); assert(0); }
   assert(writes == 3);

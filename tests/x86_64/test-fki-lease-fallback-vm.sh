@@ -40,12 +40,17 @@ exec </dev/console >/dev/console 2>&1
 /bin/busybox insmod /fki.ko
 if /bin/busybox grep -q 'expect_fallback_error=' /proc/cmdline; then
   expected=$(/bin/busybox sed -n 's/.*expect_fallback_error=\([^ ]*\).*/\1/p' /proc/cmdline)
+  case "$expected" in
+    enodev) needle='No such device' ;;
+    erange) needle='Numerical result out of range' ;;
+    *) echo "unknown expected fallback error: $expected"; exit 1 ;;
+  esac
   if error=$(/bin/busybox insmod /fki_lease_probe.ko exact_large=1 2>&1); then
     echo 'unexpected successful lease-backed FKI allocation in negative profile'
     exit 1
   fi
   case "$error" in
-    *"$expected"*) ;;
+    *"$needle"*) ;;
     *) echo "$error"; exit 1 ;;
   esac
   echo LIXNU_FKI_LEASE_FALLBACK_VM_PASS
@@ -70,8 +75,8 @@ chmod 0755 "$stage/rootfs/init"
 ) | gzip -n > "$stage/initrd.gz"
 
 run_case() {
-  local name=$1 mode=$2 extra=$3 cpu=${4:-qemu64}
-  if ! timeout 180 qemu-system-x86_64 -machine q35 -accel "$qemu_accel" -cpu "$cpu" -smp 2 -m 1024 \
+  local name=$1 mode=$2 extra=$3 cpu=${4:-qemu64} memory=${5:-1024}
+  if ! timeout 180 qemu-system-x86_64 -machine q35 -accel "$qemu_accel" -cpu "$cpu" -smp 2 -m "$memory" \
     -nodefaults -display none -serial stdio -monitor none -no-reboot \
     -kernel "$kernel" -initrd "$stage/initrd.gz" \
     -append "console=ttyS0 rdinit=/init panic=1 loglevel=7 $extra" > "$stage/$name.log" 2>&1; then
@@ -95,6 +100,7 @@ run_case() {
 valid='lixnu_reserve=0x08000000:0x200000:0x3e800000'
 run_case valid_intel valid "$valid probe_vendor=GenuineIntel" Haswell
 run_case valid_amd valid "$valid probe_vendor=AuthenticAMD" qemu64
-run_case absent invalid 'expect_fallback_error=No such device'
-run_case undersized invalid 'expect_fallback_error=Numerical result out of range lixnu_reserve=0x04000000:0x200000:0x3e800000'
-run_case unavailable invalid 'expect_fallback_error=No such device lixnu_reserve=0x1000:0x1000:0x2000'
+run_case absent invalid 'expect_fallback_error=enodev'
+run_case undersized invalid 'expect_fallback_error=erange lixnu_reserve=0x04000000:0x200000:0x3e800000'
+run_case unavailable invalid 'expect_fallback_error=enodev lixnu_reserve=0x1000:0x1000:0x2000'
+run_case above_aperture invalid 'expect_fallback_error=erange lixnu_reserve=0x08000000:0x200000:0x100000000' qemu64 2048

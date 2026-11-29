@@ -49,7 +49,7 @@ The client-driven interface contract has five operation classes:
 
 In the client-driven profile, variable-length chunks are an implementation detail, but every chunk must have a generation, destination offset or span identifier, and length. A partial copy is not a valid staged image, and an error anywhere invalidates the whole transaction.
 
-Before copying, each profile must bind the owner to source identity: byte length, SHA-256, placement-plan version, reservation base/size, slide, and the exact synthetic collection or BootKC member being staged. The hash is an integrity/identity check for the test input, not a security or authenticity claim. For a real inventoried BootKC, the source must be a regular file whose size and hash match the planner inventory and must not change during staging. For the synthetic fixture, the harness must generate or transport the same single-source bytes parsed by the fixture rather than reconstructing independent constants. Hashing the source before and after staging can detect inconsistent input, but it is not a completeness proof for copied spans by itself; the final readback comparison remains mandatory. A mismatch invalidates the transaction even if every copied byte happened to match.
+Before copying, each profile must bind the owner to source identity: byte length, SHA-256, reservation base/size, slide, the exact input blob (synthetic collection, BootKC member, or planner-materialized image), and, for placement-aware staging, placement-plan version. The hash is an integrity/identity check for the test input, not a security or authenticity claim. For a real inventoried BootKC, the source must be a regular file whose size and hash match the planner inventory and must not change during staging. For the synthetic fixture, the harness must generate or transport the same single-source bytes parsed by the fixture rather than reconstructing independent constants. Hashing the source before and after staging can detect inconsistent input, but it is not a completeness proof for copied spans by itself; the final readback comparison remains mandatory. A mismatch invalidates the transaction even if every copied byte happened to match.
 
 ## Validation obligations
 
@@ -59,7 +59,7 @@ Common obligations before staging:
 
 - the base must be nonzero, aligned to the required allocation boundary, inside DMA32, below the effective aperture used by the layout validator, and able to contain the full allocated extent without overflow;
 - the pinned layout validator must accept the synthetic boot metadata for the actual base and allocation size;
-- the source length and hash must match the inventory or synthetic fixture identity.
+- the source length and hash must match the declared inventory, fixture, or planner-materialized image identity.
 
 Firmware-direct whole-image proof:
 

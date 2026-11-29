@@ -95,6 +95,14 @@ An implementation PR must add disposable-VM evidence on a patched upstream kerne
 
 The normal `alloc_contig_pages` FKI tests must remain green so the fallback does not regress the primary runtime-allocation path.
 
+## Compile-time fallback implementation boundary
+
+The x86 FKI backend may use the boot lease only when the kernel build evidence simultaneously shows that the normal `alloc_contig_pages`/`free_contig_range` wrapper is unavailable and both `lixnu_boot_reserve_acquire` and `lixnu_boot_reserve_release` are exported. If the normal wrapper exists, it remains the only large-allocation path even when lease symbols are also present. There is no opportunistic fallback after a runtime allocation failure.
+
+Under that compile-time condition, only an exact 128 MiB allocation request may use the lease. Rounded-up requests such as 80 MiB and small 4 KiB/2 MiB requests must not consume it. The backend validates the leased extent, reserved pages, BootKC alignment, bounds, generation, and pinned layout before any write; explicitly zeroes and verifies the complete extent before exposing it; keeps exactly one mapping for the allocation lifetime; scrubs and verifies the complete extent before unmapping and exact-generation release; and prevents further use of stale regions. Provider `-ENODEV`, `-EBUSY`, and `-EINVAL` acquisition errors are propagated without collapsing them into generic allocation failure or retrying without bound.
+
+The implementation evidence is allocator/fallback evidence only. It does not make the lease ABI stable or production-safe, and it does not weaken the staging, XNU-execution, page-table, quiescence, or physical-host limitations in this contract.
+
 ## Explicit non-goals
 
 This contract does not port the patch to a Debian distribution source tree, define a stable kernel ABI, execute XNU, apply chained fixups, create or install real boot page tables, validate permissions in real PTEs, establish safe release after foreign execution, validate memory encryption or physical Intel/AMD hosts, or authorize production use. Synthetic PTE validation remains a separate later lane after this contract and its implementation evidence are reviewed.

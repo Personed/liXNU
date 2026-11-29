@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Exercise the compile-time lease-backed FKI fallback in a disposable VM. */
+#include <linux/errno.h>
+#include <linux/io.h>
+#include <linux/lixnu_boot_reserve.h>
+#include <linux/mm.h>
+#include <linux/module.h>
+#include <linux/sizes.h>
+#include <linux/string.h>
+#include "fki.h"
+
+static bool small_control;
+module_param(small_control, bool, 0400);
+static bool exact_large;
+module_param(exact_large, bool, 0400);
+
+static int exercise_small(unsigned long size)
+{
+	struct fki_region region = {};
+	unsigned char *data;
+	int err;
+
+	err = fki_contig_alloc(size, &region);
+	if (err)
+		return err;
+	if (!region.va || region.size != size || memchr_inv(region.va, 0, size)) {
+		err = -EIO;
+		goto out;
+	}
+	data = region.va;
+	data[0] = 0x5a;
+	data[size - 1] = 0xa5;
+	if (data[0] != 0x5a || data[size - 1] != 0xa5)
+		err = -EIO;
+out:
+	fki_contig_free(&region);
+	return err;
+}
+
+static int exercise_lease(void)
+{
+	struct lixnu_boot_lease lease;
+	struct fki_region region = {};
+	unsigned char *data;
+	int err;
+
+	err = exercise_small(SZ_4K);
+	if (err)
+		return err;
+	err = exercise_small(SZ_2M);
+	if (err)
+		return err;
+	pr_info("LIXNU_FKI_LEASE_PROBE small_control result=pass\n");
+
+	err = fki_contig_alloc(80 * SZ_1M, &region);
+	if (err != -EOPNOTSUPP || region.va || region.pa || region.size || region.handle)
+		return -EINVAL;
+	pr_info("LIXNU_FKI_LEASE_PROBE rounded_control result=pass\n");
+
+	err = fki_contig_alloc(SZ_128M, &region);
+	if (err)
+		return err;
+	if (!region.va || region.pa == 0 || region.size != SZ_128M ||
+	    !IS_ALIGNED(region.pa, SZ_2M) || memchr_inv(region.va, 0, SZ_128M)) {
+		err = -EINVAL;
+		goto out;
+	}
+	err = lixnu_boot_reserve_acquire(&lease);
+	if (err != -EBUSY) {
+		if (!err)
+			lixnu_boot_reserve_release(&lease);
+		err = -EINVAL;
+		goto out;
+	}
+	err = 0;
+	data = region.va;
+	data[0] = 0x5a;
+	data[SZ_128M - 1] = 0xa5;
+	if (data[0] != 0x5a || data[SZ_128M - 1] != 0xa5) {
+		err = -EIO;
+		goto out;
+	}
+	pr_info("LIXNU_FKI_LEASE_PROBE writeback pa=%#llx result=pass\n",
+		(unsigned long long)region.pa);
+out:
+	fki_contig_free(&region);
+	if (err)
+		return err;
+	err = lixnu_boot_reserve_acquire(&lease);
+	if (err)
+		return err;
+	pr_info("LIXNU_FKI_LEASE_PROBE post_release pa=%#llx generation=%llu\n",
+		(unsigned long long)lease.start, (unsigned long long)lease.generation);
+	return lixnu_boot_reserve_release(&lease);
+}
+
+static int __init fki_lease_probe_init(void)
+{
+	if (small_control == exact_large)
+		return -EINVAL;
+	if (small_control)
+		return exercise_small(SZ_4K) ?: exercise_small(SZ_2M);
+	return exercise_lease();
+}
+
+static void __exit fki_lease_probe_exit(void) { }
+module_init(fki_lease_probe_init);
+module_exit(fki_lease_probe_exit);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Validate the bounded lease-backed x86 FKI fallback");

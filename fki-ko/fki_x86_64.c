@@ -22,6 +22,10 @@
 #include <linux/topology.h>
 #include <asm/fpu/api.h>
 #include <asm/io.h>
+#ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
+#include <linux/io.h>
+#include <linux/lixnu_boot_reserve.h>
+#endif
 
 #define FKI_ALT_STACK_ORDER get_order(2 * THREAD_SIZE)
 #define FKI_ALT_STACK_SIZE (PAGE_SIZE << FKI_ALT_STACK_ORDER)
@@ -32,7 +36,111 @@ struct fki_x86_contig_allocation {
 	void *address;
 	unsigned long size;
 	bool large;
+#ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
+	bool lease_backed;
+	struct lixnu_boot_lease lease;
+#endif
 };
+
+#ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
+#define FKI_BOOTKC_BYTES SZ_128M
+#define FKI_BOOTKC_IMAGE_BYTES 0x4078000UL
+#define FKI_BOOTKC_IMAGE_OFFSET SZ_1M
+#define FKI_BOOTKC_ALIGN SZ_2M
+
+static int fki_validate_bootkc_layout(u64 base, u64 bytes)
+{
+	u64 image_start, image_end, first_free, bootstrap_end;
+	u64 fixed_bytes, mapped_limit, physmap_l2, physmap_l3, dblmap_l1, table_bytes;
+
+	if (bytes != FKI_BOOTKC_BYTES || !base ||
+	    !IS_ALIGNED(base, FKI_BOOTKC_ALIGN) || base > U32_MAX - 2 * SZ_1M)
+		return -EINVAL;
+	if (base > U64_MAX - bytes)
+		return -ERANGE;
+	image_start = base + FKI_BOOTKC_IMAGE_OFFSET;
+	if (image_start < base || image_start > base + bytes ||
+	    FKI_BOOTKC_IMAGE_BYTES > base + bytes - image_start)
+		return -ERANGE;
+	image_end = image_start + FKI_BOOTKC_IMAGE_BYTES;
+	first_free = PAGE_ALIGN(image_end);
+	if (first_free < image_end || first_free > U64_MAX - 0x203000)
+		return -ERANGE;
+	bootstrap_end = first_free + 0x203000;
+	if (bootstrap_end > base + bytes)
+		return -ERANGE;
+	/* Boot args, one memory-map page, and the small ADT span precede the image. */
+	if (base + 2 * SZ_4K + 48 > image_start)
+		return -ERANGE;
+	fixed_bytes = (500 + 4 + 2) * PAGE_SIZE;
+	mapped_limit = 500ULL * 512 * PAGE_SIZE;
+	physmap_l2 = bytes / SZ_1G + 4;
+	if (bytes % SZ_1G)
+		physmap_l2++;
+	physmap_l3 = (physmap_l2 + 255 + 511) / 512;
+	dblmap_l1 = SZ_1M / SZ_2M;
+	if (SZ_1M % SZ_2M)
+		dblmap_l1++;
+	table_bytes = fixed_bytes +
+		(physmap_l2 + physmap_l3 + dblmap_l1 + 2) * PAGE_SIZE;
+	if (table_bytes > 0x203000 || first_free + fixed_bytes > mapped_limit)
+		return -ERANGE;
+	return 0;
+}
+
+static int fki_validate_bootkc_lease(const struct lixnu_boot_lease *lease)
+{
+	unsigned long pfn, end_pfn;
+
+	if (lease->start < PAGE_SIZE || lease->start % FKI_BOOTKC_ALIGN ||
+	    lease->size != FKI_BOOTKC_BYTES || !lease->generation ||
+	    lease->start > SZ_4G - lease->size)
+		return -ERANGE;
+	end_pfn = (lease->start + lease->size) >> PAGE_SHIFT;
+	for (pfn = lease->start >> PAGE_SHIFT; pfn < end_pfn; pfn++)
+		if (!pfn_valid(pfn) || !PageReserved(pfn_to_page(pfn)))
+			return -EFAULT;
+	return fki_validate_bootkc_layout(lease->start, lease->size);
+}
+
+static int fki_bootkc_lease_alloc(struct fki_x86_contig_allocation *allocation,
+					 void **address, phys_addr_t *physical)
+{
+	struct lixnu_boot_lease lease;
+	void *mapping;
+	int err, release_err;
+
+	err = lixnu_boot_reserve_acquire(&lease);
+	if (err)
+		return err;
+	err = fki_validate_bootkc_lease(&lease);
+	if (err)
+		goto release;
+	mapping = memremap(lease.start, lease.size, MEMREMAP_WB);
+	if (!mapping) {
+		err = -ENOMEM;
+		goto release;
+	}
+	memset(mapping, 0, lease.size);
+	if (memchr_inv(mapping, 0, lease.size)) {
+		memunmap(mapping);
+		err = -EIO;
+		goto release;
+	}
+	allocation->lease = lease;
+	allocation->lease_backed = true;
+	pr_info("LIXNU_FKI_LEASE acquired pa=%#llx generation=%llu\n",
+		(unsigned long long)lease.start, (unsigned long long)lease.generation);
+	*address = mapping;
+	*physical = lease.start;
+	return 0;
+release:
+	release_err = lixnu_boot_reserve_release(&lease);
+	if (release_err && !err)
+		err = release_err;
+	return err;
+}
+#endif
 
 int fki_contig_alloc(unsigned long size, struct fki_region *region)
 {
@@ -48,8 +156,12 @@ int fki_contig_alloc(unsigned long size, struct fki_region *region)
 	if (size > SZ_2G)
 		return -E2BIG;
 	rounded = roundup_pow_of_two(max(size, PAGE_SIZE));
-#ifndef FKI_HAVE_ALLOC_CONTIG_PAGES
+#if !defined(FKI_HAVE_ALLOC_CONTIG_PAGES) && !defined(FKI_HAVE_LIXNU_BOOT_RESERVE)
 	if (rounded > SZ_2M)
+		return -EOPNOTSUPP;
+#endif
+#ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
+	if (rounded > SZ_2M && size != FKI_BOOTKC_BYTES)
 		return -EOPNOTSUPP;
 #endif
 	allocation = kzalloc(sizeof(*allocation), GFP_KERNEL);
@@ -67,14 +179,32 @@ int fki_contig_alloc(unsigned long size, struct fki_region *region)
 			if (!address)
 				free_contig_range(page_to_pfn(page), rounded >> PAGE_SHIFT);
 		}
+#elif defined(FKI_HAVE_LIXNU_BOOT_RESERVE)
+		int err = fki_bootkc_lease_alloc(allocation, &address, &physical);
+
+		if (err) {
+			kfree(allocation);
+			return err;
+		}
 #endif
 	}
 	if (!address) {
 		kfree(allocation);
 		return -ENOMEM;
 	}
-	physical = virt_to_phys(address);
+#ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
+	if (!allocation->lease_backed)
+#endif
+		physical = virt_to_phys(address);
 	if (physical >= SZ_4G || rounded > SZ_4G - physical) {
+#ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
+		if (allocation->lease_backed) {
+			memunmap(address);
+			lixnu_boot_reserve_release(&allocation->lease);
+			kfree(allocation);
+			return -ERANGE;
+		}
+#endif
 #ifdef FKI_HAVE_ALLOC_CONTIG_PAGES
 		if (rounded > SZ_2M)
 			free_contig_range(PHYS_PFN(physical), rounded >> PAGE_SHIFT);
@@ -84,7 +214,10 @@ int fki_contig_alloc(unsigned long size, struct fki_region *region)
 		kfree(allocation);
 		return -ERANGE;
 	}
-	memset(address, 0, rounded);
+#ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
+	if (!allocation->lease_backed)
+#endif
+		memset(address, 0, rounded);
 	allocation->address = address;
 	allocation->size = rounded;
 	allocation->large = rounded > SZ_2M;
@@ -107,6 +240,34 @@ void fki_contig_free(struct fki_region *region)
 	allocation = xchg(&region->handle, NULL);
 	if (!allocation)
 		return;
+#ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
+	if (allocation->lease_backed) {
+		int release_err;
+
+		memset(allocation->address, 0, allocation->size);
+		if (memchr_inv(allocation->address, 0, allocation->size)) {
+			pr_err("fki: lease-backed scrub verification failed; lease retained\n");
+			kfree(allocation);
+			region->va = NULL;
+			region->pa = 0;
+			region->size = 0;
+			return;
+		}
+		memunmap(allocation->address);
+		release_err = lixnu_boot_reserve_release(&allocation->lease);
+		if (release_err)
+			pr_err("fki: lease release failed: %d\n", release_err);
+		else
+			pr_info("LIXNU_FKI_LEASE released pa=%#llx generation=%llu scrub=verified\n",
+				(unsigned long long)allocation->lease.start,
+				(unsigned long long)allocation->lease.generation);
+		kfree(allocation);
+		region->va = NULL;
+		region->pa = 0;
+		region->size = 0;
+		return;
+	}
+#endif
 #ifdef FKI_HAVE_ALLOC_CONTIG_PAGES
 	if (allocation->large)
 		free_contig_range(page_to_pfn(virt_to_page(allocation->address)),

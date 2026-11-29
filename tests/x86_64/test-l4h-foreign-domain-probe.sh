@@ -8,7 +8,7 @@ if [ -z "$src" ]; then
   trap 'rm -rf "$tmp"' EXIT
   git clone -q --filter=blob:none --no-checkout https://github.com/losfair/l4h "$tmp/l4h"
   git -C "$tmp/l4h" sparse-checkout init --cone >/dev/null
-  git -C "$tmp/l4h" sparse-checkout set DESIGN.md include/l4h guest/linux/arch/l4h guest/provider kernel/configs tests/guest/abitest tests/guest/kvmtest.c tests/guest/init-kvmtest tests/run-kvmtest.sh >/dev/null
+  git -C "$tmp/l4h" sparse-checkout set DESIGN.md include/l4h guest/linux/arch/l4h guest/provider kernel/configs host tests/guest/abitest tests/guest/kvmtest.c tests/guest/init-kvmtest tests/run-kvmtest.sh >/dev/null
   git -C "$tmp/l4h" checkout -q "$pin"
   src=$tmp/l4h
 fi

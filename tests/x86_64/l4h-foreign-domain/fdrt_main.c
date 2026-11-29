@@ -1266,7 +1266,8 @@ static int fdrt_timer_event(struct fdrt_state *s, unsigned long *gp,
 	fdrt_clear_badges(s, L4H_BADGE_TIMER);
 	fdrt_restore_timer(s);
 	s->timer_seen = true;
-	WRITE_ONCE(s->shared_words[0], 1UL);
+	if (s->shared_flush_seen)
+		WRITE_ONCE(s->shared_words[0], 1UL);
 	pr_info("FDRT: timer PASS\n");
 	return 1;
 }
@@ -1408,6 +1409,8 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 				return err;
 			s->shared_flush_test = false;
 			s->shared_flush_seen = true;
+			if (s->timer_seen)
+				WRITE_ONCE(s->shared_words[0], 1UL);
 			pr_info("FDRT: lease write-flush PASS\n");
 			continue;
 		}
@@ -1997,6 +2000,7 @@ static int fdrt_md_cleanup_thread(void *data)
 static int fdrt_md_cleanup(struct fdrt_md_domain *d)
 {
 	struct task_struct *t;
+	int err;
 
 	if (!d->s)
 		return 0;
@@ -2010,9 +2014,11 @@ static int fdrt_md_cleanup(struct fdrt_md_domain *d)
 	kthread_bind(t, d->cpu);
 	wake_up_process(t);
 	if (!wait_for_completion_timeout(&d->cleanup_done, FDRT_MD_TIMEOUT))
-		d->cleanup_result = -ETIMEDOUT;
+		err = -ETIMEDOUT;
+	else
+		err = d->cleanup_result;
 	kthread_stop(t);
-	return d->cleanup_result;
+	return err;
 }
 
 static int fdrt_md_cleanup_pair(struct fdrt_md_domain *a, struct fdrt_md_domain *b)

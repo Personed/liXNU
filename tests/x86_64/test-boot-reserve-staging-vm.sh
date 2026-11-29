@@ -26,7 +26,7 @@ install -m 0644 "$stage/module/lixnu_boot_stage_test.ko" "$stage/rootfs/boot_sta
 
 cc -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -I "$repo/xnu-ko" \
   "$repo/tests/x86_64/test-x86-boot-kc.c" "$repo/xnu-ko/macho_parse_x86_64.c" \
-  "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout,x86_64_boot_kc,x86_64_boot_ptd,x86_64_page_table_audit}.c \
+  "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout,x86_64_boot_kc,x86_64_boot_ptd,x86_64_page_table_audit,x86_64_pte_placement}.c \
   -o "$stage/test-x86-boot-kc"
 "$stage/test-x86-boot-kc" --dump-collection "$stage/collection.bin"
 "$stage/test-x86-boot-kc" --metadata > "$stage/metadata.txt"

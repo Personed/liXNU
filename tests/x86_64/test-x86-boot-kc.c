@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: APSL-2.0
 #include "x86_64_boot_kc.h"
 #include "x86_64_boot_ptd.h"
+#include "x86_64_pte_placement.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -184,12 +185,37 @@ int main(int argc, char **argv)
 	};
 	struct xnu_macho_x86_64_info observed_layout, changed;
 	struct xnu_x86_boot_args args;
+	unsigned char expected_fixup_bytes[16];
 	xnu_boot_u64 *ptd = tables + 2 * PAGE_ENTRIES;
 	xnu_boot_u64 *pt = tables + 6 * PAGE_ENTRIES;
 	unsigned int kernel_page = (KERNEL_VA - OUTER_TEXT_VA) / PAGE_BYTES;
 	xnu_boot_u64 leaf;
 	unsigned int i;
+	const xnu_boot_u64 kernel_data_pa = OWNED_PA + (KERNEL_VA - HIGH_ALIAS);
+	struct xnu_x86_pte_object_span placement_objects[] = {
+		{ { OUTER_PA, OUTER_TEXT_BYTES }, XNU_X86_PTE_OBJECT_COPY },
+		{ { kernel_data_pa, DATA_FILESIZE }, XNU_X86_PTE_OBJECT_COPY },
+		{ { kernel_data_pa + DATA_FILESIZE, DATA_VMSIZE - DATA_FILESIZE },
+		  XNU_X86_PTE_OBJECT_ZERO_FILL },
+		{ { FIXUPS_PA, FIXUPS_BYTES }, XNU_X86_PTE_OBJECT_COPY },
+		{ { IMAGE_PA + IMAGE_BYTES, 0x210000 },
+		  XNU_X86_PTE_OBJECT_BOOTSTRAP_ALLOC },
+		{ { IMAGE_PA, IMAGE_BYTES }, XNU_X86_PTE_OBJECT_BOOTKC_IMAGE },
+		{ { OWNED_PA, PAGE_BYTES }, XNU_X86_PTE_OBJECT_BOOT_ARGS },
+		{ { OWNED_PA + PAGE_BYTES, sizeof(struct xnu_x86_efi_memory_range) },
+		  XNU_X86_PTE_OBJECT_MEMORY_MAP },
+		{ { OWNED_PA + 2 * PAGE_BYTES, 48 }, XNU_X86_PTE_OBJECT_DEVICE_TREE },
+	};
+	const struct xnu_x86_pte_placement_input placement = {
+		.owned = { OWNED_PA, OWNED_BYTES },
+		.early_table_region = { TABLE_PA, sizeof(tables) },
+		.table_image = { TABLE_PA, sizeof(tables) },
+		.root_pa = TABLE_PA,
+		.objects = placement_objects,
+		.object_count = sizeof(placement_objects) / sizeof(placement_objects[0]),
+	};
 
+	assert(xnu_x86_pte_validate_table_placement(&placement) == 0);
 	tables[0] = (TABLE_PA + PAGE_BYTES) | 3;
 	tables[511] = tables[0];
 	for (i = 0; i < 4; i++)
@@ -200,6 +226,8 @@ int main(int argc, char **argv)
 	assert(xnu_x86_boot_args_build_core(&args, &core) == 0);
 	make_outer_commands();
 	make_kernel_commands(1);
+	memcpy(expected_fixup_bytes, collection + FIXUPS_FILEOFF,
+	       sizeof(expected_fixup_bytes));
 	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &observed_layout) == 0);
 
 	if (argc == 3 && !strcmp(argv[1], "--dump-collection")) {
@@ -320,6 +348,18 @@ int main(int argc, char **argv)
 	changed.kernel_entry_fixups.datasize = 0x100;
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&changed, OUTER_TEXT_VA) == -EOPNOTSUPP);
+
+	assert(memcmp(collection + FIXUPS_FILEOFF, expected_fixup_bytes,
+		      sizeof(expected_fixup_bytes)) == 0);
+	/* Byte corruption fails the separate byte identity check, while PTE
+	 * permission evidence correctly remains unchanged and reports no PTE error.
+	 */
+	collection[FIXUPS_FILEOFF] ^= 0xff;
+	assert(memcmp(collection + FIXUPS_FILEOFF, expected_fixup_bytes,
+		      sizeof(expected_fixup_bytes)) != 0);
+	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
+					&observed_layout, OUTER_TEXT_VA) == 0);
+	collection[FIXUPS_FILEOFF] ^= 0xff;
 
 	leaf = ptd[OUTER_PA / LARGE_BYTES];
 	ptd[OUTER_PA / LARGE_BYTES] &= ~2ULL;

@@ -36,14 +36,14 @@ static void make_tables(void)
 	ENTRY(2, 1) = (BASE + 3 * PAGE_BYTES) | PRESENT_RW;
 	ENTRY(2, 2) = (BASE + LARGE_BYTES) | PRESENT_RW | LARGE | LARGE_PAT | NX;
 	ENTRY(3, 0) = BASE | PRESENT_RW;
-	ENTRY(3, 1) = (BASE + OWNED_BYTES - PAGE_BYTES) | PRESENT_RW | NX;
+	ENTRY(3, 1) = (BASE + LARGE_BYTES - PAGE_BYTES) | PRESENT_RW | NX;
 }
 
 static void test_owned_leaves(void)
 {
 	make_tables();
 	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == 0);
-	ENTRY(3, 1) += PAGE_BYTES;
+	ENTRY(3, 1) = (BASE + OWNED_BYTES) | PRESENT_RW | NX;
 	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -ERANGE);
 	make_tables();
 	ENTRY(2, 2) += LARGE_BYTES;
@@ -63,18 +63,46 @@ static void test_bad_entries_and_snapshot(void)
 	changed.size -= PAGE_BYTES;
 	assert(xnu_x86_page_table_audit(&changed, BASE, OWNED_BYTES) == -ERANGE);
 	ENTRY(2, 2) |= 1ULL << 14;
+	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -EINVAL);
+	ENTRY(2, 2) |= 1ULL << 52;
 	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -ENOEXEC);
 	make_tables();
 	ENTRY(1, 0) = PRESENT_RW | LARGE;
 	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -EOPNOTSUPP);
 	make_tables();
 	ENTRY(3, 0) |= 1ULL << 46;
-	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -ENOEXEC);
+	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -EOVERFLOW);
 	make_tables();
 	ENTRY(3, 2) = 2; /* Absent but contains flags. */
 	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -ENOEXEC);
 	memset(pages, 0, sizeof(pages));
 	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -ENOEXEC);
+}
+
+
+static void test_cycles_and_leaf_overlap(void)
+{
+	struct xnu_x86_expected_mapping alias = {
+		.va = LARGE_BYTES + 2 * PAGE_BYTES,
+		.pa = BASE + LARGE_BYTES - PAGE_BYTES,
+		.size = 16,
+		.permissions = XNU_X86_PAGE_WRITE,
+		.permission_mask = XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER,
+	};
+
+	make_tables();
+	ENTRY(1, 0) = (BASE + PAGE_BYTES) | PRESENT_RW;
+	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -ELOOP);
+
+	make_tables();
+	ENTRY(3, 1) = (BASE + LARGE_BYTES + PAGE_BYTES) | PRESENT_RW | NX;
+	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -EADDRINUSE);
+
+	/* Repeating the exact same small leaf is a structural alias, not overlap. */
+	make_tables();
+	ENTRY(3, 2) = ENTRY(3, 1);
+	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == 0);
+	assert(xnu_x86_page_table_check_mapping(&snapshot, BASE, OWNED_BYTES, &alias) == 0);
 }
 
 static void test_work_limit(void)
@@ -200,6 +228,7 @@ int main(void)
 {
 	test_owned_leaves();
 	test_bad_entries_and_snapshot();
+	test_cycles_and_leaf_overlap();
 	test_work_limit();
 	test_bootstrap_tree();
 	test_expected_physical_mapping();

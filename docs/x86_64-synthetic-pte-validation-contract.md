@@ -9,6 +9,10 @@ This is a validation-only contract for constructing and auditing synthetic x86_6
 
 This document defines how a later implementation may validate permissions and mappings in synthetic tables. It does not implement that validation.
 
+## Current validation-only implementation status
+
+The first bounded implementation lane provides the shared userspace/kernel helper `xnu-ko/x86_64_pte_placement.c` and a hardened `xnu_x86_page_table_audit` implementation. The current userspace fixtures exercise same-path cycle rejection, independent low/high cross-path table sharing, partial physical leaf overlap rejection, exact same-leaf structural aliases, planned table-image placement, post-rebase rechecking, object overlap negatives, wrong-byte versus wrong-permission separation, and mutation-after-validation rejection. This coverage remains validation-only and does not yet integrate leases, FKI, disposable VMs, real owned-memory placement evidence, CR3, XNU execution, chained fixups, or production boot tables.
+
 ## Meaning of synthetic
 
 A synthetic page table is a private byte image whose entries use the x86_64 PTE encoding. It is not installed in CR3, not referenced by a running CPU as a translation root, not part of Linux's own page tables, and not evidence that XNU or any foreign kernel can execute. The audited object must remain stable for the duration of one validation transaction.

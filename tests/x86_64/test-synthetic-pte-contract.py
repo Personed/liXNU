@@ -96,7 +96,7 @@ def main():
             fail(f"overclaims support with phrase: {phrase!r}")
 
     print("SYNTHETIC_PTE_CONTRACT_PASS")
-    print("scope=docs-only,no-implementation,no-cr3,no-xnu,no-production")
+    print("scope=contract-validation-only,no-cr3,no-xnu,no-production")
 
 
 if __name__ == "__main__":

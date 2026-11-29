@@ -3,9 +3,11 @@
 
 #ifdef __KERNEL__
 #include <linux/errno.h>
+#include <linux/slab.h>
 #else
 #include <errno.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #endif
 
 #define PT_BYTES (1ULL << 12)
@@ -22,6 +24,11 @@
 #define PTE_NX (1ULL << 63)
 #define ALL_PERMISSIONS (XNU_X86_PAGE_WRITE | XNU_X86_PAGE_EXEC | XNU_X86_PAGE_USER)
 
+struct leaf_span {
+	xnu_boot_u64 pa;
+	xnu_boot_u64 size;
+};
+
 struct audit {
 	const struct xnu_x86_page_table_snapshot *snapshot;
 	xnu_boot_u64 owned_pa;
@@ -29,12 +36,55 @@ struct audit {
 	xnu_boot_u64 address_mask;
 	unsigned int visits;
 	bool mapped;
+	struct leaf_span *leaves;
+	size_t leaf_count;
+	size_t leaf_capacity;
 };
+
+static void *audit_calloc(size_t count, size_t size)
+{
+#ifdef __KERNEL__
+	return kvcalloc(count, size, GFP_KERNEL);
+#else
+	return calloc(count, size);
+#endif
+}
+
+static void audit_free(void *memory)
+{
+#ifdef __KERNEL__
+	kvfree(memory);
+#else
+	free(memory);
+#endif
+}
 
 static bool span_contains(xnu_boot_u64 base, xnu_boot_u64 bytes,
 			  xnu_boot_u64 pa, xnu_boot_u64 size)
 {
 	return pa >= base && size <= bytes && pa - base <= bytes - size;
+}
+
+static int record_leaf(struct audit *audit, xnu_boot_u64 pa, xnu_boot_u64 size)
+{
+	size_t i;
+
+	if (!audit->leaves)
+		return 0;
+	for (i = 0; i < audit->leaf_count; i++) {
+		const struct leaf_span *leaf = &audit->leaves[i];
+
+		if (leaf->pa == pa && leaf->size == size)
+			return 0;
+		if (pa < leaf->pa + leaf->size && leaf->pa < pa + size)
+			return -EADDRINUSE;
+	}
+	if (audit->leaf_count >= audit->leaf_capacity)
+		return -E2BIG;
+	audit->leaves[audit->leaf_count].pa = pa;
+	audit->leaves[audit->leaf_count].size = size;
+	audit->leaf_count++;
+	return 0;
 }
 
 static int read_table(struct audit *audit, xnu_boot_u64 table_pa,
@@ -55,9 +105,16 @@ static int decode_entry(const struct audit *audit, xnu_boot_u64 entry,
 			unsigned int level, xnu_boot_u64 *pa,
 			xnu_boot_u64 *leaf_size)
 {
-	if (!(entry & PTE_PRESENT) ||
-	    (entry & ~(audit->address_mask | PT_PAGE_MASK | PTE_NX)))
+	if (!(entry & PTE_PRESENT))
 		return -ENOEXEC;
+	if (entry & ~(audit->address_mask | PT_PAGE_MASK | PTE_NX)) {
+		const xnu_boot_u64 physical_field = entry &
+			(((1ULL << 52) - 1) & ~(xnu_boot_u64)PT_PAGE_MASK);
+
+		if (physical_field & ~audit->address_mask)
+			return -EOVERFLOW;
+		return -ENOEXEC;
+	}
 	*pa = entry & audit->address_mask;
 	if (level == 1) {
 		*leaf_size = PT_BYTES;
@@ -67,7 +124,7 @@ static int decode_entry(const struct audit *audit, xnu_boot_u64 entry,
 		*leaf_size = PT_LARGE_BYTES;
 		*pa &= ~PTE_LARGE_PAT;
 		if (*pa & (PT_LARGE_BYTES - 1))
-			return -ENOEXEC;
+			return -EINVAL;
 	} else {
 		*leaf_size = 0;
 		return 0;
@@ -77,12 +134,18 @@ static int decode_entry(const struct audit *audit, xnu_boot_u64 entry,
 	return 0;
 }
 
-static int walk(struct audit *audit, xnu_boot_u64 table_pa, unsigned int level)
+static int walk(struct audit *audit, xnu_boot_u64 table_pa, unsigned int level,
+		xnu_boot_u64 *path, unsigned int depth)
 {
 	const xnu_boot_u64 *table;
 	unsigned int i;
 	int err;
 
+	for (i = 0; i < depth; i++) {
+		if (path[i] == table_pa)
+			return -ELOOP;
+	}
+	path[depth] = table_pa;
 	err = read_table(audit, table_pa, &table);
 	if (err)
 		return err;
@@ -97,10 +160,13 @@ static int walk(struct audit *audit, xnu_boot_u64 table_pa, unsigned int level)
 		if (err)
 			return err;
 		if (!size) {
-			err = walk(audit, pa, level - 1);
+			err = walk(audit, pa, level - 1, path, depth + 1);
 			if (err)
 				return err;
 		} else {
+			err = record_leaf(audit, pa, size);
+			if (err)
+				return err;
 			audit->mapped = true;
 		}
 	}
@@ -109,9 +175,11 @@ static int walk(struct audit *audit, xnu_boot_u64 table_pa, unsigned int level)
 
 static int init_audit(struct audit *audit,
 		      const struct xnu_x86_page_table_snapshot *snapshot,
-		      xnu_boot_u64 owned_pa, xnu_boot_u64 owned_bytes)
+		      xnu_boot_u64 owned_pa, xnu_boot_u64 owned_bytes,
+		      int track_leaves)
 {
 	xnu_boot_u64 physical_limit;
+	size_t entry_count;
 
 	if (!snapshot || !snapshot->entries || !snapshot->size || !owned_bytes ||
 	    snapshot->physical_bits < 32 || snapshot->physical_bits > 52 ||
@@ -128,22 +196,34 @@ static int init_audit(struct audit *audit,
 		.owned_bytes = owned_bytes,
 		.address_mask = (physical_limit - 1) & ~PT_PAGE_MASK,
 	};
+	if (!track_leaves)
+		return 0;
+
+	entry_count = snapshot->size / sizeof(snapshot->entries[0]);
+	if (entry_count > (size_t)~0ULL / sizeof(*audit->leaves))
+		return -EINVAL;
+	audit->leaves = audit_calloc(entry_count, sizeof(*audit->leaves));
+	if (!audit->leaves)
+		return -ENOMEM;
+	audit->leaf_capacity = entry_count;
 	return 0;
 }
 
 int xnu_x86_page_table_audit(const struct xnu_x86_page_table_snapshot *snapshot,
 			     xnu_boot_u64 owned_pa, xnu_boot_u64 owned_bytes)
 {
+	xnu_boot_u64 path[4];
 	struct audit audit;
 	int err;
 
-	err = init_audit(&audit, snapshot, owned_pa, owned_bytes);
+	err = init_audit(&audit, snapshot, owned_pa, owned_bytes, 1);
 	if (err)
 		return err;
-	err = walk(&audit, snapshot->root_pa, 4);
-	if (err)
-		return err;
-	return audit.mapped ? 0 : -ENOEXEC;
+	err = walk(&audit, snapshot->root_pa, 4, path, 0);
+	if (!err)
+		err = audit.mapped ? 0 : -ENOEXEC;
+	audit_free(audit.leaves);
+	return err;
 }
 
 static int lookup(struct audit *audit, xnu_boot_u64 va, xnu_boot_u64 *pa,
@@ -207,7 +287,7 @@ int xnu_x86_page_table_check_mapping(
 	    (expected->permission_mask & ~ALL_PERMISSIONS) ||
 	    (expected->permissions & ~expected->permission_mask))
 		return -EINVAL;
-	err = init_audit(&audit, snapshot, owned_pa, owned_bytes);
+	err = init_audit(&audit, snapshot, owned_pa, owned_bytes, 0);
 	if (err)
 		return err;
 	if (!span_contains(owned_pa, owned_bytes, expected->pa, expected->size))

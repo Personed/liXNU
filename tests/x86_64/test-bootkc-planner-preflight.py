@@ -95,6 +95,7 @@ def compile_preflight(binary):
         str(ROOT / "xnu-ko/macho_parse_x86_64.c"), str(ROOT / "xnu-ko/x86_64_boot_args.c"),
         str(ROOT / "xnu-ko/x86_64_boot_layout.c"), str(ROOT / "xnu-ko/x86_64_boot_kc.c"),
         str(ROOT / "xnu-ko/x86_64_boot_ptd.c"), str(ROOT / "xnu-ko/x86_64_page_table_audit.c"),
+        str(ROOT / "xnu-ko/x86_64_pte_placement.c"),
         "-o", str(binary),
     ], cwd=ROOT, check=True)
 

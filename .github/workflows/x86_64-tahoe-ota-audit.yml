@@ -148,6 +148,29 @@ jobs:
           test "${#boot_fields[@]}" -eq 4
           "$work/verify-bootkc-staged" "$work/BootKernelExtensions.kc" \
             "$work/staged.bin" "${boot_fields[@]}"
+          cp -- "$work/staged.bin" "$work/staged-corrupt.bin"
+          python3 - "$work/staging-plan.json" "$work/staged-corrupt.bin" <<'PY'
+          import json
+          import sys
+          plan = json.load(open(sys.argv[1]))
+          hib = next(p for p in plan['placements']
+                     if bytes.fromhex(p['name_bytes_hex']).split(b'\0', 1)[0] == b'__HIB'
+                     and p['copy_bytes'])
+          offset = hib['destination_pa'] - plan['boot_args_fields']['kaddr'] + hib['copy_bytes'] - 1
+          with open(sys.argv[2], 'r+b') as image:
+              image.seek(offset)
+              byte = image.read(1)
+              assert len(byte) == 1
+              image.seek(offset)
+              image.write(bytes([byte[0] ^ 1]))
+          PY
+          if "$work/verify-bootkc-staged" "$work/BootKernelExtensions.kc" \
+            "$work/staged-corrupt.bin" "${boot_fields[@]}" 2>"$work/identity-corruption.txt"; then
+            echo 'corrupted BootKC image unexpectedly passed C identity check' >&2
+            exit 1
+          fi
+          grep -q 'BootKC staged identity failed: -74' "$work/identity-corruption.txt"
+          echo 'C identity verifier rejected a corrupted BootKC segment'
           staged_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["copy_rehearsal"]["staged_sha256"])' "$work/staging-plan.json")
           FKI_CONTIG_PROBE=1 BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \
             tests/x86_64/test-carveout-vm.sh "$KDIR" full

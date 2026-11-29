@@ -104,13 +104,14 @@ Required properties:
 1. one vCPU has exactly one canonical timer-mux sidecar;
 2. all arming, cancellation, acknowledgement, expiration scanning, and reprogramming decisions for that vCPU are serialized;
 3. a remote supervisor may request an operation for a target vCPU only through the contract's synchronization primitive; it must not write slots locklessly;
-4. the atomic update unit includes reading time, updating client state, selecting the earliest armed deadline, and deciding the value programmed into the underlying timer;
-5. expiry acknowledgement is generation-checked; stale wake badges may wake the provider but must not acknowledge or cancel a newer generation;
-6. cancellation at or after the deadline reports `expired`, not successful cancellation;
-7. delayed wakes do not lose expiries: every due armed slot becomes pending for its owner until acknowledgement;
-8. foreign activity cannot delete, overwrite, or delay the Linux client's slot; the earliest overall deadline may be foreign, but Linux expiry remains due at its original TSC deadline;
-9. rollback/drain is serialized with arming so a timer cannot re-arm after destruction begins;
-10. memory ordering must make slot/generation state visible before any notification or event bit that reports it.
+4. the atomic update unit includes reading time, updating client state, selecting the earliest armed deadline, deciding the value programmed into the underlying timer, and applying that program operation in the same serialization order;
+5. two concurrent queue updates must not allow an older or stale earliest-deadline program operation to overwrite the program operation selected by the later queue update;
+6. expiry acknowledgement is generation-checked; stale wake badges may wake the provider but must not acknowledge or cancel a newer generation;
+7. cancellation at or after the deadline reports `expired`, not successful cancellation;
+8. delayed wakes do not lose expiries: every due armed slot becomes pending for its owner until acknowledgement;
+9. foreign activity cannot delete, overwrite, or delay the Linux client's slot; the earliest overall deadline may be foreign, but Linux expiry remains due at its original TSC deadline;
+10. rollback/drain is serialized with arming so a timer cannot re-arm after destruction begins;
+11. memory ordering must make slot/generation state visible before any notification or event bit that reports it.
 
 The exact locking primitive is an upstream implementation choice, but it must be correct when called across vCPUs and when a timer notification preempts foreign execution. A simple downstream atomic-word emulation is insufficient if independent operations can interleave queue state and hardware programming.
 
@@ -153,6 +154,7 @@ Failure injection required in a future implementation:
 - wake delayed past several deadlines;
 - stale notification after cancellation and re-arm;
 - target-vCPU operation racing a remote owner;
+- two concurrent queue updates racing the underlying timer program operation, including proof that the effective program order cannot contradict queue-update order;
 - destruction while a foreign signal is pending.
 
 Every mismatch must be deterministic. There must be no silent fallback in which foreign timers appear accepted but are serviced by the legacy single-deadline variable.

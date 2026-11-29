@@ -12,10 +12,10 @@ index f791898..7199729 100644
  obj-y			+= bootflag.o e820.o
 diff --git a/arch/x86/kernel/lixnu_boot_reserve.c b/arch/x86/kernel/lixnu_boot_reserve.c
 new file mode 100644
-index 0000000..bac4334
+index 0000000..85d0f84
 --- /dev/null
 +++ b/arch/x86/kernel/lixnu_boot_reserve.c
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,142 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Experimental bounded early reservation for the liXNU x86 bootstrap. */
 +#include <linux/errno.h>
@@ -56,9 +56,12 @@ index 0000000..bac4334
 +
 +static int __init lixnu_parse_bytes(const char *text, unsigned long long *value)
 +{
++	const char *digits = text;
 +	unsigned int base = 10;
 +
-+	if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X'))
++	if (digits[0] == '+')
++		digits++;
++	if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'))
 +		base = 16;
 +	return kstrtoull(text, base, value);
 +}

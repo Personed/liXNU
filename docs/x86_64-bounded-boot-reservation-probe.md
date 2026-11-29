@@ -14,7 +14,8 @@ Porting it to a distribution kernel requires a separate source audit and test.
 ## Reservation and lease
 
 The optional `lixnu_reserve=SIZE:ALIGN:LIMIT` kernel argument uses decimal or
-`0x` hexadecimal bytes; leading zeroes in decimal values do not imply octal.
+`0x`/`0X` hexadecimal bytes with an optional single leading `+`; leading
+zeroes in decimal values do not imply octal.
 `LIMIT` is an exclusive physical upper bound. Size and
 limit must be page-aligned, alignment must be a power of two at least one page,
 and the limit must be at most 4 GiB. Invalid, duplicate, or unsatisfiable
@@ -57,8 +58,8 @@ guests with Intel and AMD virtual CPU identities. The GPL test module verifies a
 reserved, writes and reads the full extent, scrubs it, checks exclusive and
 concurrent acquisition, rejects modified and stale leases, and reacquires the
 same extent with a new generation. Separate boots exercise missing arguments,
-duplicate arguments, decimal values with leading zeroes, invalid alignment and
-ceiling, and an unavailable range.
+duplicate arguments, signed positive values, decimal values with leading zeroes,
+invalid alignment and ceiling, and an unavailable range.
 Each successful guest unloads the probe and powers off.
 
 To repeat with a disposable, unmodified upstream source checkout:

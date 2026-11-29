@@ -46,6 +46,7 @@ class OtaInventoryTests(unittest.TestCase):
             },
         }
         self.assertEqual(AUDIT["inspect_kernel_entry"](fileset), {
+            "thread_state_status": "valid",
             "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
             "declared_rip": "0x0000000000001010",
             "mapping_status": "mapped",
@@ -73,8 +74,9 @@ class OtaInventoryTests(unittest.TestCase):
             **fileset["kernel"]["thread_entry"], "declared_rip": "0x0000000000003000",
         }}}
         self.assertEqual(audit_entry(unmapped)["mapping_status"], "unmapped")
-        with self.assertRaisesRegex(AUDIT["AuditError"], "no valid x86_THREAD_STATE64"):
-            audit_entry({"kernel": {**fileset["kernel"], "thread_entry": None}})
+        missing = audit_entry({"kernel": {**fileset["kernel"], "thread_entry": None}})
+        self.assertEqual(missing["thread_state_status"], "absent")
+        self.assertEqual(missing["mapping_status"], "thread_state_unavailable")
 
     def test_outer_fileset_entry_and_nested_kernel_entry_are_independent(self):
         outer_entry = {
@@ -95,6 +97,7 @@ class OtaInventoryTests(unittest.TestCase):
             "flags": 0,
         }]
         self.assertEqual(AUDIT["inspect_thread_entry"](outer_entry, outer_segments), {
+            "thread_state_status": "valid",
             "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
             "declared_rip": "0xffffff8000100000",
             "mapping_status": "mapped",
@@ -104,6 +107,13 @@ class OtaInventoryTests(unittest.TestCase):
             "segment_offset": "0x0000000000000000",
             "segment_initprot": 5,
         })
+        unavailable = AUDIT["inspect_fileset_entry"]({
+            "thread_entry": outer_entry,
+            "outer": {"segment_result": -8, "segments": []},
+        })
+        self.assertEqual(unavailable["thread_state_status"], "valid")
+        self.assertEqual(unavailable["mapping_status"], "segments_unavailable")
+        self.assertEqual(unavailable["segment_inspection_result"], -8)
 
         nested_entry = {
             **outer_entry,
@@ -175,6 +185,55 @@ class OtaInventoryTests(unittest.TestCase):
                 str(ROOT / "tools/dev/x86_64/xnu-fileset-metadata.c"),
                 str(ROOT / "xnu-ko/macho_parse_x86_64.c"), "-o", str(helper),
             ], check=True)
+
+            threaded = bytes(fixtures["make_threaded_segmented_fileset"]())
+            path = directory / "threaded-fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], threaded)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](
+                    archive, helper, report, len(threaded), audit_kernel_entry=True,
+                )
+            self.assertEqual(report["fileset_thread_entry_mapping"]["mapping_status"], "mapped")
+            self.assertEqual(report["fileset_thread_entry_mapping"]["thread_state_status"], "valid")
+            self.assertEqual(report["fileset_thread_entry_mapping"]["segment"], "__HIB")
+            self.assertEqual(
+                report["fileset_thread_entry_mapping"]["file_offset"],
+                "0x0000000000000400",
+            )
+            self.assertEqual(report["kernel_thread_entry_mapping"]["mapping_status"], "unmapped")
+            self.assertEqual(report["kernel_thread_entry_mapping"]["thread_state_status"], "valid")
+            self.assertEqual(
+                report["kernel_thread_entry_mapping"]["declared_rip"],
+                "0xffffff00003e8000",
+            )
+
+            # A missing outer entry is reported independently and does not
+            # prevent inspection of the nested kernel entry.
+            without_outer_entry = bytearray(threaded)
+            outer_entry_command = 32 + 72 + 184
+            outer_thread_command = 32 + 72
+            without_outer_entry[outer_thread_command:outer_thread_command + 56] = \
+                without_outer_entry[outer_entry_command:outer_entry_command + 56]
+            struct.pack_into("<II", without_outer_entry, 16, 2, 72 + 56)
+            path = directory / "nested-only-thread-entry.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], without_outer_entry)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](
+                    archive, helper, report, len(without_outer_entry), audit_kernel_entry=True,
+                )
+            self.assertEqual(
+                report["fileset_thread_entry_mapping"]["mapping_status"],
+                "thread_state_unavailable",
+            )
+            self.assertEqual(
+                report["fileset_thread_entry_mapping"]["thread_state_status"], "absent",
+            )
+            self.assertEqual(report["kernel_thread_entry_mapping"]["mapping_status"], "unmapped")
+
             path = directory / "fixture.zip"
             with zipfile.ZipFile(path, "x") as archive:
                 archive.writestr(

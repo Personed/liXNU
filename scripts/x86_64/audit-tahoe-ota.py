@@ -144,18 +144,46 @@ def inspect_kernel_identity(image, kernel):
             "banner_counts_by_segment": counts}
 
 
-def inspect_thread_entry(entry, segments):
+def inspect_thread_entry(entry, segments, segment_result=0):
     """Report whether a declared thread RIP maps to one executable file range."""
-    if (not isinstance(entry, dict)
-            or entry.get("status") != "valid"
-            or entry.get("source") != "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP"
+    if not isinstance(entry, dict):
+        return {
+            "thread_state_status": "absent",
+            "mapping_status": "thread_state_unavailable",
+        }
+    thread_status = entry.get("status")
+    if thread_status != "valid":
+        if thread_status not in ("absent", "unsupported", "malformed", "duplicate", "unknown"):
+            raise AuditError("thread entry has an invalid state status")
+        return {
+            "thread_state_status": thread_status,
+            "mapping_status": "thread_state_unavailable",
+        }
+    if (entry.get("source") != "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP"
             or entry.get("flavor") != 4 or entry.get("count") != 42):
-        raise AuditError("fileset thread entry has no valid x86_THREAD_STATE64 state")
+        raise AuditError("valid thread entry metadata has an unsupported x86_THREAD_STATE64 layout")
     try:
         rip_text = entry["declared_rip"]
         if not isinstance(rip_text, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", rip_text):
             raise ValueError("entry is not a 64-bit hexadecimal address")
         rip = int(rip_text, 16)
+    except (KeyError, TypeError, ValueError) as error:
+        raise AuditError(f"invalid thread entry metadata: {error}") from error
+
+    result = {
+        "thread_state_status": thread_status,
+        "source": entry["source"],
+        "declared_rip": rip_text,
+        "mapping_status": "unmapped",
+    }
+    if segment_result != 0:
+        result.update({
+            "mapping_status": "segments_unavailable",
+            "segment_inspection_result": segment_result,
+        })
+        return result
+
+    try:
         if not isinstance(segments, list):
             raise ValueError("segment list is missing")
         containing = []
@@ -180,12 +208,7 @@ def inspect_thread_entry(entry, segments):
     except (KeyError, TypeError, ValueError) as error:
         raise AuditError(f"invalid thread entry metadata: {error}") from error
 
-    result = {
-        "source": entry["source"],
-        "declared_rip": rip_text,
-        "mapping_status": "unmapped",
-        "candidate_segment_count": len(containing),
-    }
+    result["candidate_segment_count"] = len(containing)
     if not containing:
         return result
     if len(containing) != 1:
@@ -231,7 +254,11 @@ def inspect_fileset_entry(fileset):
     outer = fileset.get("outer")
     if not isinstance(outer, dict):
         raise AuditError("outer fileset metadata is missing")
-    return inspect_thread_entry(fileset.get("thread_entry"), outer.get("segments"))
+    segment_result = outer.get("segment_result")
+    if type(segment_result) is not int:
+        raise AuditError("outer segment inspection result is missing")
+    return inspect_thread_entry(fileset.get("thread_entry"), outer.get("segments"),
+                                segment_result)
 
 
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,

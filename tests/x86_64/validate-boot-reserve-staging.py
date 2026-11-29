@@ -6,9 +6,11 @@ import re
 import sys
 from pathlib import Path
 
-FIELD_RE = re.compile(r"LIXNU_BOOT_STAGE (lease_acquired|layout_validated|zero_init|staged|stage_failed|scrubbed|lease_released|validation_failed|lease_failed|small_control|alignment_negative|scrub_failed|lease_quarantined)\b(.*)")
+FIELD_RE = re.compile(r"LIXNU_BOOT_STAGE (lease_acquired|layout_validated|zero_init|zero_init_failed|staged|stage_failed|refusal_checked|scrubbed|lease_released|validation_failed|lease_failed|small_control|alignment_negative|scrub_failed|lease_quarantined)\b(.*)")
 NEGATIVE_RE = re.compile(r"LIXNU_BOOT_STAGE negative_case name=([a-z0-9-]+)")
 PTE_REUSE_RE = re.compile(r"LIXNU_BOOT_STAGE pte_reuse_case name=after-quarantine")
+ZERO_INIT_CASE_RE = re.compile(r"LIXNU_BOOT_STAGE zero_init_case name=readback-failure")
+ZERO_INIT_REUSE_RE = re.compile(r"LIXNU_BOOT_STAGE zero_init_reuse_case name=after-quarantine")
 PTE_RE = re.compile(r"LIXNU_BOOT_PTE (placement_validated|placement_negative|stale_generation|cleanup_fault|audit_pass|mappings_pass|byte_identity|mapping_negative|audit_negative|mutation_checked)\b(.*)")
 EXPECTED_PLACEMENT_NEGATIVES = [
     "boot-args", "memory-map", "handoff", "copy", "bootkc-image", "bootstrap", "outside-region",
@@ -24,8 +26,8 @@ EXPECTED_AUDIT_NEGATIVES = [
     "malformed", "out-of-width", "out-of-owned", "unowned-low", "same-path-cycle", "partial-leaf-overlap", "work-limit",
 ]
 EXPECTED_NEGATIVES = [
-    "bad-version", "overlap-destination", "overlap-source", "truncated",
-    "digest-empty", "digest-short", "digest-wrong",
+    "whole-digest-wrong", "bad-version", "overlap-destination", "overlap-source", "truncated",
+    "digest-empty", "digest-short", "digest-wrong", "dirty-refusal",
 ]
 
 
@@ -46,7 +48,7 @@ def fail(message):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
-    parser.add_argument("mode", choices=["valid", "lease_failed", "validation_failed"])
+    parser.add_argument("mode", choices=["valid", "lease_failed", "validation_failed", "zero_init_quarantine"])
     args = parser.parse_args()
     events = []
     small = []
@@ -54,6 +56,8 @@ def main():
     unload_markers = []
     pte_events = []
     pte_reuse_marker = None
+    zero_init_cases = []
+    zero_init_reuse = []
     alignment_negative = False
     for index, line in enumerate(args.log.read_text(errors="replace").splitlines()):
         match = FIELD_RE.search(line)
@@ -72,6 +76,10 @@ def main():
             negative_markers.append((index, marker.group(1)))
         if PTE_REUSE_RE.search(line):
             pte_reuse_marker = index
+        if ZERO_INIT_CASE_RE.search(line):
+            zero_init_cases.append(index)
+        if ZERO_INIT_REUSE_RE.search(line):
+            zero_init_reuse.append(index)
         pte = PTE_RE.search(line)
         if pte:
             pte_events.append((index, pte.group(1), fields(pte.group(2))))
@@ -96,6 +104,27 @@ def main():
                 fail("validation failure is not tied to the acquired lease")
             if release.get("pa") != lease.get("pa") or release.get("generation") != lease.get("generation"):
                 fail("release after validation failure does not match generation")
+        return
+
+    if args.mode == "zero_init_quarantine":
+        kinds = [kind for _, kind, _ in events]
+        if kinds[:4] != ["lease_acquired", "layout_validated", "zero_init_failed", "lease_quarantined"]:
+            fail(f"unexpected zero-initialization quarantine sequence {kinds}")
+        pa = events[0][2].get("pa")
+        generation = events[0][2].get("generation")
+        if not pa or not generation or any(data.get("pa") != pa or data.get("generation") != generation
+                                          for _, _, data in events[:4]):
+            fail("zero-initialization failure and quarantine must identify the acquired lease")
+        if events[2][2].get("error") != "-5" or events[3][2].get("reason") != "zero-init":
+            fail("quarantine must follow an initial zero readback failure")
+        if not (len(zero_init_cases) == len(zero_init_reuse) == 1
+                and zero_init_cases[0] < events[0][0] < events[3][0] < zero_init_reuse[0]):
+            fail("missing ordered zero-initialization failure and explicit reuse attempt markers")
+        if any(kind != "lease_failed" or data.get("error") != "-16" for _, kind, data in events[4:]):
+            fail("unexpected event after zero-initialization quarantine")
+        if not any(index > zero_init_reuse[0] for index, _, _ in events[4:]):
+            fail("missing -EBUSY after the explicit zero-initialization quarantine reuse attempt")
+        print(f"BOOT_RESERVE_ZERO_INIT_QUARANTINE pa={pa} generation={generation} reuse=busy")
         return
 
     if len(small) != 1 or small[0].get("result") != "pass":
@@ -137,6 +166,8 @@ def main():
     pte_transaction = None
     pte_cleanup_transactions = []
     negative_counts = {name: 0 for name in EXPECTED_NEGATIVES}
+    last_negative_release = {}
+    last_successful_acquire = {}
     pte_quarantine_transactions = []
     pte_quarantines = 0
     generations = []
@@ -152,7 +183,7 @@ def main():
         for _, kind, data in txn["events"]:
             if data.get("pa") != pa or data.get("generation") != generation:
                 fail(f"{kind} is not tied to pa={pa} generation={generation}")
-        if txn["events"][0][1] != "layout_validated" or txn["events"][1][2].get("state") != "zeroed":
+        if kinds[:2] != ["layout_validated", "zero_init"] or txn["events"][1][2].get("state") != "zeroed":
             fail("layout was not validated before explicit zero-initialization")
         if txn.get("quarantined"):
             if kinds != ["layout_validated", "zero_init", "stage_failed", "scrub_failed", "lease_quarantined"]:
@@ -170,8 +201,10 @@ def main():
             staged = txn["events"][2][2]
             if staged.get("mode") == "whole":
                 positive_whole += 1
+                last_successful_acquire["whole"] = txn["index"]
             elif staged.get("mode") == "manifest" and int(staged.get("entries", "0")) > 0:
                 positive_manifest += 1
+                last_successful_acquire["manifest"] = txn["index"]
             elif staged.get("mode") == "pte":
                 positive_pte += 1
                 pte_transaction = txn
@@ -183,10 +216,9 @@ def main():
                 fail("post-write PTE cleanup failure has wrong mode/error/write state")
             pte_cleanup_failures += 1
             pte_cleanup_transactions.append(txn)
-        elif kinds == ["layout_validated", "zero_init", "stage_failed", "lease_released"]:
+        elif kinds[:4] == ["layout_validated", "zero_init", "stage_failed", "refusal_checked"]:
             failed = txn["events"][2][2]
-            if failed.get("written") != "0" or failed.get("error") != "-22":
-                fail("negative staging case was not pre-write/fail-closed")
+            checked = txn["events"][3][2]
             marker = None
             for marker_index, marker_name in negative_markers:
                 if marker_index < txn["index"]:
@@ -195,7 +227,18 @@ def main():
                     break
             if marker not in negative_counts:
                 fail("negative transaction is not associated with a case marker")
+            mode = "whole" if marker == "whole-digest-wrong" else "manifest"
+            if failed.get("written") != "0" or failed.get("mode") != mode:
+                fail(f"wrong stage mode or write state for refusal {marker}")
+            if marker == "dirty-refusal":
+                if (failed.get("error") != "-5" or checked.get("state") != "dirty"
+                        or kinds[4:] != ["scrubbed", "lease_released"]):
+                    fail("injected dirty refusal was not detected and scrubbed before release")
+            elif (failed.get("error") != "-22" or checked.get("state") != "unchanged"
+                    or kinds[4:] != ["lease_released"]):
+                fail(f"refusal {marker} lacks proof the lease stayed zero before release")
             negative_counts[marker] += 1
+            last_negative_release[mode] = txn["events"][-1][0]
         else:
             fail(f"unexpected transaction sequence {kinds}")
     negative = sum(negative_counts.values())
@@ -204,6 +247,9 @@ def main():
     for name, count in negative_counts.items():
         if count not in (1, 2):
             fail(f"negative case {name} has unsupported attempt count {count}")
+    for mode, release in last_negative_release.items():
+        if last_successful_acquire.get(mode, -1) <= release:
+            fail(f"missing successful {mode} retry after refusal and release")
     if len(set(generations)) != len(generations) or generations != sorted(generations):
         fail("lease generations are not unique and monotonic")
     if len(pas) != 1:
@@ -274,7 +320,7 @@ def main():
         for kind in ("mappings_pass", "byte_identity", "mapping_negative", "audit_negative", "mutation_checked"):
             if by_kind(cleanup_events, kind):
                 fail(f"cleanup PTE transaction unexpectedly contains {kind}")
-    print(f"BOOT_RESERVE_STAGING_EVIDENCE pa={pas.pop()} transactions={len(transactions)} whole=1 pte=1 manifest=2 negative_cases=7 attempts={negative} quarantined={pte_quarantines}")
+    print(f"BOOT_RESERVE_STAGING_EVIDENCE pa={pas.pop()} transactions={len(transactions)} whole=1 pte=1 manifest=2 negative_cases={len(EXPECTED_NEGATIVES)} attempts={negative} quarantined={pte_quarantines}")
 
 
 if __name__ == "__main__":

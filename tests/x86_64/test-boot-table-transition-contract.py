@@ -47,6 +47,8 @@ def main():
         "CR4.PCIDE governs whether PCID low bits are meaningful",
         "Writes to table bytes must be ordered before root publication",
         "wrong memory type, mutation without serialization",
+        "because the memory was never exposed to foreign execution or a translation root",
+        "No release may occur while a CPU, TLB entry, callback, alias, foreign object, or installed translation root can still reference the memory",
     ]:
         if phrase not in text:
             fail(f"missing required contract phrase: {phrase!r}")

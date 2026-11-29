@@ -55,14 +55,14 @@ Every failure class must have a deterministic outcome before implementation begi
 | Failure class | Required outcome |
 | --- | --- |
 | invalid input, stale generation, mutation, placement/audit/mapping failure | no installation, no partial use, preserve/scrub/release according to the already-validated lease rules |
-| serialization or quiescence unavailable | no installation, exact-generation release or quarantine according to scrub result |
+| serialization or quiescence primitives unavailable before installation | no installation and no foreign/translation use; because the memory was never exposed to foreign execution or a translation root, exact-generation release or quarantine according to scrub result |
 | TLB/PCID invalidation unavailable or incomplete | no installation or rollback before any foreign use |
 | fault before foreign execution | rollback without foreign-resume ambiguity |
 | fault after possible foreign execution | do not release memory until shutdown/quiescence proof exists; otherwise quarantine until reboot |
 | callback or alias cleanup failure | fail closed and retain/quarantine memory |
 | scrub verification failure | retain/quarantine the lease and refuse later reuse |
 
-Rollback must occur in reverse order: stop foreign execution, complete or reject callbacks, remove aliases, invalidate translations, restore host control state, validate host state, scrub memory, and only then release the exact generation. No release may occur while a CPU, TLB entry, callback, alias, or foreign object can still reference the memory.
+Rollback must occur in reverse order: stop foreign execution, complete or reject callbacks, remove aliases, invalidate translations, restore host control state, validate host state, scrub memory, and only then release the exact generation. No release may occur while a CPU, TLB entry, callback, alias, foreign object, or installed translation root can still reference the memory.
 
 ## Paging mode, control state, and table-memory ordering
 

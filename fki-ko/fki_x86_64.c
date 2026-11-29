@@ -86,16 +86,16 @@ static int fki_bootkc_lease_alloc(struct fki_x86_contig_allocation *allocation,
 		err = -ENOMEM;
 		goto release;
 	}
+	if (!try_module_get(THIS_MODULE)) {
+		memunmap(mapping);
+		err = -EBUSY;
+		goto release;
+	}
 	memset(mapping, 0, lease.size);
 	if (memchr_inv(mapping, 0, lease.size)) {
 		memunmap(mapping);
 		pr_err("fki: initial lease zero verification failed; lease retained\n");
 		return -EIO;
-	}
-	if (!try_module_get(THIS_MODULE)) {
-		memunmap(mapping);
-		err = -EBUSY;
-		goto release;
 	}
 	allocation->lease = lease;
 	allocation->lease_backed = true;

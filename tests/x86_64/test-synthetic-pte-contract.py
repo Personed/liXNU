@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Validate the synthetic x86 page-table validation contract document."""
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+DOC = ROOT / "docs/x86_64-synthetic-pte-validation-contract.md"
+
+
+def fail(message):
+    print(f"SYNTHETIC_PTE_CONTRACT_FAIL {message}")
+    sys.exit(1)
+
+
+def main():
+    if not DOC.is_file():
+        fail("contract document is missing")
+    text = DOC.read_text()
+    for phrase in [
+        "validation-only contract",
+        "tests/x86_64/test-x86-boot-kc.c",
+        "xnu-ko/x86_64_boot_ptd.c",
+        "xnu-ko/x86_64_page_table_audit.c",
+        "does not implement that validation",
+        "not installed in CR3",
+        "not evidence that XNU or any foreign kernel can execute",
+        "must place the table bytes and described leaves inside the actual owned or leased physical extent",
+        "Userspace must not inspect or mutate the extent through `/dev/mem`",
+        "validate the pinned BootKC layout and aperture for the actual base before constructing tables",
+        "exact lease generation",
+        "final rebased image must be audited",
+        "every reachable table page fit inside the audited snapshot",
+        "every present 4 KiB or 2 MiB leaf is contained in the same owned extent",
+        "bounded visit limit",
+        "intended low and high aliases are both audited",
+        "does not prove that the pointed-to bytes contain the correct collection",
+        "outer Mach-O header and load commands, supervisor-writable",
+        "embedded kernel header and load commands, supervisor-writable",
+        "outer chained-fixup blob, supervisor-readable",
+        "effective permissions derived through all ancestor entries",
+        "write, execute/NX, and user bits",
+        "flat-copy guess",
+        "wrong write permission, wrong NX/execute permission, wrong user permission",
+        "stale lease generation",
+        "mutation after validation",
+        "does not prove the pinned runtime aperture is correct",
+        "unowned low-memory leaves are absent",
+        "does not model or prove CR0.WP enforcement, EFER.NXE enablement",
+        "1 GiB leaves are unsupported",
+        "synthetic permission evidence, not a real memory-protection guarantee",
+        "does not prove memory-use quiescence",
+        "must remain owned, leased, or otherwise quarantined until reboot",
+        "wrong bytes versus wrong permissions",
+        "same physical base, size, provider kind, and lease generation",
+        "no CR3 write, XNU execution, real boot page-table use, or production claim",
+        "does not execute XNU, install synthetic tables in CR3",
+        "validate physical Intel or AMD hardware",
+    ]:
+        if phrase not in text:
+            fail(f"missing required contract phrase: {phrase!r}")
+
+    for phrase in [
+        "production-ready",
+        "stable ABI is defined",
+        "successfully executes XNU",
+    ]:
+        if phrase in text:
+            fail(f"overclaims support with phrase: {phrase!r}")
+
+    print("SYNTHETIC_PTE_CONTRACT_PASS")
+    print("scope=docs-only,no-implementation,no-cr3,no-xnu,no-production")
+
+
+if __name__ == "__main__":
+    main()

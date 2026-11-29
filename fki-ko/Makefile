@@ -12,6 +12,6 @@ ifneq ($(alloc_contig_exported),)
 CFLAGS_fki_x86_64.o += -DFKI_HAVE_ALLOC_CONTIG_PAGES
 else ifneq ($(lixnu_lease_exported),)
 CFLAGS_fki_x86_64.o += -DFKI_HAVE_LIXNU_BOOT_RESERVE
-fki-$(CONFIG_X86_64) += fki_x86_boot_layout_embed.o
+fki-$(CONFIG_X86_64) += x86_64_boot_args.o x86_64_boot_layout.o x86_64_bootkc_layout.o
 endif
 endif

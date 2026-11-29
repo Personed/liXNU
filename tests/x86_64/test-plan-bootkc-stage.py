@@ -1,10 +1,18 @@
 # SPDX-License-Identifier: GPL-2.0-only
+import hashlib
+from io import BytesIO
+import json
 from pathlib import Path
 import runpy
+import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-PLAN = runpy.run_path(str(ROOT / "tools/dev/x86_64/plan-bootkc-stage.py"))["plan"]
+TOOL = ROOT / "tools/dev/x86_64/plan-bootkc-stage.py"
+STAGING = runpy.run_path(str(TOOL))
+PLAN = STAGING["plan"]
 ALIAS = 0xFFFFFF8000000000
 SLIDE = 0x02000000
 RESERVE_BYTES = 0x00800000
@@ -71,6 +79,67 @@ class BootKCStagePlanTest(unittest.TestCase):
             PLAN(inventory(incomplete, self.hib), SLIDE, SLIDE, RESERVE_BYTES)
         with self.assertRaisesRegex(ValueError, "2 MiB aligned"):
             PLAN(inventory(self.text, self.hib), SLIDE, SLIDE + 1, RESERVE_BYTES)
+
+    def run_rehearsal(self, report, contents):
+        with tempfile.TemporaryDirectory() as directory:
+            inventory_path = Path(directory) / "inventory.json"
+            bootkc_path = Path(directory) / "BootKernelExtensions.kc"
+            inventory_path.write_text(json.dumps(report))
+            bootkc_path.write_bytes(contents)
+            return subprocess.run([
+                sys.executable, str(TOOL), str(inventory_path), "--bootkc", str(bootkc_path),
+                "--slide", hex(SLIDE), "--reservation-pa", hex(SLIDE),
+                "--reservation-bytes", hex(RESERVE_BYTES),
+            ], text=True, capture_output=True)
+
+    def rehearsal_fixture(self):
+        linkedit = segment("__LINKEDIT", 0x300000, 0x1000, 0x3000, 0x1000)
+        # The unplaced final block and every copied block have distinct nonzero bytes.
+        contents = b"".join(bytes([i]) * 0x1000 for i in range(1, 6))
+        report = inventory(self.text, self.hib, linkedit)
+        collection = report["ota_boot_collection"]
+        collection["sha256"] = hashlib.sha256(contents).hexdigest()
+        collection["fileset"].update(
+            kernel={"fileoff": "0x1800", "vmaddr": hex(ALIAS + 0x100800),
+                    "load_command_bytes": 0x80},
+            chained_fixups={"dataoff": "0x3200", "datasize": "0x80", "linkedit": linkedit},
+        )
+        return report, contents
+
+    def test_rehearsal_reads_back_placed_bytes_and_zero_fill(self):
+        report, contents = self.rehearsal_fixture()
+        completed = self.run_rehearsal(report, contents)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        result = json.loads(completed.stdout)["copy_rehearsal"]
+        self.assertEqual(result["source_sha256"], hashlib.sha256(contents).hexdigest())
+        self.assertEqual(result["copied_bytes"], 0x4000)
+        self.assertEqual(result["zero_filled_bytes"], 0x1000)
+        self.assertEqual(result["verified_positions"], {
+            "outer_header": 0x2200000, "kernel_header": 0x2100800, "outer_fixups": 0x2300200,
+        })
+
+        planned = PLAN(report, SLIDE, SLIDE, RESERVE_BYTES)
+        image = bytearray(b"\xa5" * planned["boot_args_fields"]["ksize"])
+        STAGING["apply_placements"](BytesIO(contents), image, planned)
+        self.assertEqual(image[:0x2000], contents[0x1000:0x3000])
+        self.assertEqual(image[0x2000:0x3000], bytes(0x1000))
+        self.assertEqual(image[0x3000:0x100000], b"\xa5" * (0x100000 - 0x3000))
+        self.assertEqual(image[0x100000:0x101000], contents[:0x1000])
+        self.assertEqual(image[0x200000:0x201000], contents[0x3000:0x4000])
+
+    def test_rehearsal_rejects_source_or_inconsistent_metadata(self):
+        report, contents = self.rehearsal_fixture()
+        for changed, error in ((contents[:-1], "size"), (b"X" + contents[1:], "SHA-256")):
+            with self.subTest(error=error):
+                completed = self.run_rehearsal(report, changed)
+                self.assertEqual(completed.returncode, 1, completed.stderr)
+                self.assertIn(error, completed.stderr)
+                self.assertEqual(completed.stdout, "")
+        report["ota_boot_collection"]["fileset"]["kernel"]["vmaddr"] = hex(ALIAS + 0x100808)
+        completed = self.run_rehearsal(report, contents)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertIn("kernel_header", completed.stderr)
+        self.assertEqual(completed.stdout, "")
 
 
 if __name__ == "__main__":

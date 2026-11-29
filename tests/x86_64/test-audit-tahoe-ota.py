@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import runpy
 import stat
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -88,6 +89,35 @@ class OtaInventoryTests(unittest.TestCase):
             self.assertEqual(report["sha256"], hashlib.sha256(image).hexdigest())
             self.assertEqual(report["sha1"], hashlib.sha1(image).hexdigest())
             self.assertEqual(report["xnu_release_candidates"], ["12377.161.15.701.48~2"])
+
+            # Extend the fixture with the outer layout used by the staging audit.
+            staged = bytearray(0x4000)
+            staged[:88] = image[:88]
+            staged[0x800:0x800 + len(image) - 128] = image[128:]
+            alias = 0xFFFFFF8000000000
+            struct.pack_into("<II", staged, 16, 5, 56 + 3 * 72 + 16)
+            struct.pack_into("<QQ", staged, 40, alias + 0x200800, 0x800)
+            struct.pack_into("<QQQQ", staged, 0x800 + 32 + 24, alias + 0x200800, 0x800, 0x800, 0x800)
+            for i, (name, vm, fileoff) in enumerate((
+                (b"__TEXT", 0x200000, 0), (b"__HIB", 0x100000, 0x1000),
+                (b"__LINKEDIT", 0x300000, 0x2000),
+            )):
+                struct.pack_into("<II16sQQQQIIII", staged, 88 + i * 72,
+                                 0x19, 72, name, alias + vm, 0x1000, fileoff, 0x1000, 7, 1, 0, 0)
+            struct.pack_into("<IIII", staged, 88 + 3 * 72, 0x80000034, 16, 0x2100, 0x80)
+            staged[0x2100:0x2180] = b"F" * 0x80
+            path = directory / "staged-fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], staged)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](archive, helper, report, len(staged), stage_copy=True)
+            rehearsal = report["staging_rehearsal"]
+            self.assertEqual(rehearsal["placement_count"], 3)
+            self.assertEqual(rehearsal["copy_rehearsal"]["source_sha256"], report["sha256"])
+            self.assertEqual(rehearsal["copy_rehearsal"]["verified_positions"], {
+                "outer_header": 0x2200000, "kernel_header": 0x2200800, "outer_fixups": 0x2300100,
+            })
 
     def test_verified_directory_distinguishes_collection_from_delta(self):
         payload_count = AUDIT["MAX_REPORT_ENTRIES"] + 3

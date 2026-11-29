@@ -126,3 +126,24 @@ segment starts at file offset zero and that both its file size and VM
 size cover the entire outer Mach-O header and load commands. The tool
 bounds segment extents and section records. Staging, member ownership,
 chain interpretation, and executable mappings require separate checks.
+
+## Rehearsing BootKC copies
+
+```sh
+python3 tools/dev/x86_64/plan-bootkc-stage.py tahoe-intel-ota.json \
+  --bootkc /path/to/BootKernelExtensions.kc \
+  --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000
+```
+
+With `--bootkc`, the planner requires the collection's inventoried size and
+SHA-256 before copying segments into private, non-executable process memory.
+It reads back the copied bytes and zero-filled tails and verifies the reported
+file-backed positions of the outer header, embedded kernel header, and outer
+fixup blob. Without `--bootkc`, the command returns the placement plan alone.
+
+The pinned Intel OTA workflow requests the same rehearsal with
+`--rehearse-staging`. The job stages the temporarily extracted boot member
+using the proposed 80 MiB profile and uploads only the JSON report. The
+reported physical addresses describe the proposed layout. Actual Linux
+memory ownership, page-table mappings, fixup application, and boot require
+separate validation.

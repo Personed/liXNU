@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Validate a physical staging plan from Intel OTA BootKC inspection metadata."""
+"""Plan BootKC placement and optionally rehearse the copies in userspace."""
 
 import argparse
+import hashlib
 import json
+import mmap
+import os
 from pathlib import Path
+import stat
 import sys
 
 ALIAS = 0xFFFFFF8000000000
@@ -13,6 +17,7 @@ PA_END = 1 << 32
 PAGE_BYTES = 4096
 RESERVATION_ALIGNMENT = 1 << 21
 MACH_HEADER_BYTES = 32
+COPY_CHUNK_BYTES = 1 << 20
 
 
 def hex_value(value):
@@ -117,9 +122,102 @@ def plan(report, slide, owned_pa, owned_bytes):
     }
 
 
+def apply_placements(source, image, result):
+    image_pa = result["boot_args_fields"]["kaddr"]
+    zeroes = bytes(COPY_CHUNK_BYTES)
+    for placement in result["placements"]:
+        dest = placement["destination_pa"] - image_pa
+        source.seek(placement["source_file_offset"])
+        copy_end = dest + placement["copy_bytes"]
+        for start in range(dest, copy_end, COPY_CHUNK_BYTES):
+            end = min(start + COPY_CHUNK_BYTES, copy_end)
+            chunk = source.read(end - start)
+            if len(chunk) != end - start:
+                raise ValueError("BootKC source truncated during copies")
+            image[start:end] = chunk
+            if image[start:end] != chunk:
+                raise ValueError("BootKC segment readback mismatch")
+        fill_end = copy_end + placement["zero_fill_bytes"]
+        for start in range(copy_end, fill_end, COPY_CHUNK_BYTES):
+            end = min(start + COPY_CHUNK_BYTES, fill_end)
+            chunk = zeroes[:end - start]
+            image[start:end] = chunk
+            if image[start:end] != chunk:
+                raise ValueError("BootKC zero-fill readback mismatch")
+
+
+def verify_boot_ranges(source, image, fileset, result):
+    boot = result["boot_args_fields"]
+    kernel = fileset["kernel"]
+    fixups = fileset["chained_fixups"]
+    fixups_fileoff = hex_value(fixups["dataoff"])
+    linkedit = fixups["linkedit"]
+    slide = boot["kslide"]
+    ranges = (
+        ("outer_header", 0, MACH_HEADER_BYTES + fileset["load_command_bytes"], boot["KC_hdrs_vaddr"]),
+        ("kernel_header", hex_value(kernel["fileoff"]), MACH_HEADER_BYTES + kernel["load_command_bytes"],
+         hex_value(kernel["vmaddr"]) - ALIAS + slide),
+        ("outer_fixups", fixups_fileoff, hex_value(fixups["datasize"]),
+         hex_value(linkedit["vmaddr"]) - ALIAS + slide + fixups_fileoff - hex_value(linkedit["fileoff"])),
+    )
+    positions = {}
+    for name, offset, size, pa in ranges:
+        if size <= 0 or not any(
+            0 <= offset - p["source_file_offset"] <= p["copy_bytes"] - size
+            and pa == p["destination_pa"] + offset - p["source_file_offset"]
+            for p in result["placements"]
+        ):
+            raise ValueError(f"{name} does not match a file-backed placement")
+        source.seek(offset)
+        dest = pa - boot["kaddr"]
+        for start in range(dest, dest + size, COPY_CHUNK_BYTES):
+            end = min(start + COPY_CHUNK_BYTES, dest + size)
+            if image[start:end] != source.read(end - start):
+                raise ValueError(f"{name} readback mismatch")
+        positions[name] = pa
+    return positions
+
+
+def rehearse_copy(path, collection, result):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_size != collection["bytes"]:
+            raise ValueError("BootKC source must be a regular file of the inventoried size")
+        digest = hashlib.sha256()
+        remaining = before.st_size
+        while remaining:
+            chunk = source.read(min(remaining, COPY_CHUNK_BYTES))
+            if not chunk:
+                raise ValueError("BootKC source truncated during hashing")
+            digest.update(chunk)
+            remaining -= len(chunk)
+        sha256 = digest.hexdigest()
+        if sha256 != collection["sha256"]:
+            raise ValueError("BootKC source SHA-256 does not match inventory")
+
+        with mmap.mmap(-1, result["boot_args_fields"]["ksize"], flags=mmap.MAP_PRIVATE) as image:
+            apply_placements(source, image, result)
+            positions = verify_boot_ranges(source, image, collection["fileset"], result)
+
+        after = os.fstat(fd)
+        if (before.st_size, before.st_ctime_ns, before.st_mtime_ns) != (
+            after.st_size, after.st_ctime_ns, after.st_mtime_ns
+        ):
+            raise ValueError("BootKC source changed during rehearsal")
+
+    return {
+        "source_sha256": sha256,
+        "copied_bytes": sum(p["copy_bytes"] for p in result["placements"]),
+        "zero_filled_bytes": sum(p["zero_fill_bytes"] for p in result["placements"]),
+        "verified_positions": positions,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inventory", type=Path, help="JSON from the Intel Tahoe OTA audit")
+    parser.add_argument("--bootkc", type=Path, help="rehearse the plan using the matching BootKC file")
     parser.add_argument("--slide", required=True, type=lambda s: int(s, 0))
     parser.add_argument("--reservation-pa", required=True, type=lambda s: int(s, 0))
     parser.add_argument("--reservation-bytes", required=True, type=lambda s: int(s, 0))
@@ -128,6 +226,8 @@ def main():
         with args.inventory.open() as stream:
             inventory = json.load(stream)
         result = plan(inventory, args.slide, args.reservation_pa, args.reservation_bytes)
+        if args.bootkc is not None:
+            result["copy_rehearsal"] = rehearse_copy(args.bootkc, inventory["ota_boot_collection"], result)
     except (OSError, KeyError, TypeError, ValueError) as exc:
         print(f"BootKC staging plan: {exc}", file=sys.stderr)
         return 1

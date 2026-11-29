@@ -40,6 +40,9 @@ starts at the reservation's physical base and stops at the end of the
 fixed page table allocations. The physmap leaves all 2 MiB entries outside
 the reservation absent while preserving physical offsets. The `__HIB`
 double map must fit inside the same reservation and its L2 table.
+`PHYSMAP_PTOV_check()` rejects a starting physical address outside the
+reservation. Callers accessing multiple bytes must still validate their
+complete range before dereferencing the returned alias.
 
 The remaining integration gate is to build this variant and inspect the
 actual `IdlePML4` tree before loading it. Verify the virtual addresses

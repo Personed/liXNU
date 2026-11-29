@@ -21,7 +21,7 @@ index d66e3f8..44ad514 100644
  void idt64_remap(void);
  
 +#if defined(XNU_LINUX_HOSTED_PMAP)
-+static struct linux_hosted_boot_memory linux_hosted_memory;
++struct linux_hosted_boot_memory linux_hosted_memory;
 +
 +static void
 +linux_hosted_validate_boot_memory(const boot_args *args, uintptr_t args_pa)
@@ -142,6 +142,34 @@ diff --git a/osfmk/i386/pal_routines.c b/osfmk/i386/pal_routines.c
  }
  
  void
+diff --git a/osfmk/i386/pmap.h b/osfmk/i386/pmap.h
+--- a/osfmk/i386/pmap.h
++++ b/osfmk/i386/pmap.h
+@@ -511,6 +511,11 @@ physmap_enclosed(addr64_t a)
+ 	return a < (NPHYSMAP * GB);
+ }
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++#include <i386/linux_hosted_boot_memory.h>
++extern struct linux_hosted_boot_memory linux_hosted_memory;
++#endif
++
+ static  inline void *
+ PHYSMAP_PTOV_check(void *paddr)
+ {
+@@ -517,5 +522,12 @@ PHYSMAP_PTOV_check(void *paddr)
+ 	uint64_t pvaddr = (uint64_t)paddr + physmap_base;
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* The physmap contains leaves only for the owned reservation. */
++	if (!linux_hosted_boot_contains(&linux_hosted_memory, (uint64_t)paddr, 1)) {
++		panic("PHYSMAP_PTOV outside hosted reservation");
++	}
++#endif
++
+ 	if (__improbable(pvaddr >= physmap_max)) {
+ 		panic("PHYSMAP_PTOV bounds exceeded, 0x%qx, 0x%qx, 0x%qx",
+ 		    pvaddr, physmap_base, physmap_max);
 diff --git a/osfmk/kdp/kdp_udp.c b/osfmk/kdp/kdp_udp.c
 --- a/osfmk/kdp/kdp_udp.c
 +++ b/osfmk/kdp/kdp_udp.c

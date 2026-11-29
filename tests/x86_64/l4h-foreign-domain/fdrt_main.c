@@ -1266,7 +1266,8 @@ static int fdrt_timer_event(struct fdrt_state *s, unsigned long *gp,
 	fdrt_clear_badges(s, L4H_BADGE_TIMER);
 	fdrt_restore_timer(s);
 	s->timer_seen = true;
-	WRITE_ONCE(s->shared_words[0], 1UL);
+	if (s->shared_flush_seen)
+		WRITE_ONCE(s->shared_words[0], 1UL);
 	pr_info("FDRT: timer PASS\n");
 	return 1;
 }
@@ -1408,6 +1409,8 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 				return err;
 			s->shared_flush_test = false;
 			s->shared_flush_seen = true;
+			if (s->timer_seen)
+				WRITE_ONCE(s->shared_words[0], 1UL);
 			pr_info("FDRT: lease write-flush PASS\n");
 			continue;
 		}

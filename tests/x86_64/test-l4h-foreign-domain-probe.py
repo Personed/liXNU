@@ -113,7 +113,7 @@ def compile_check() -> None:
             "enum { L4H_STOP_NONE = 0, L4H_STOP_SYSCALL, L4H_STOP_PAGEFAULT, L4H_STOP_EXCEPTION, L4H_STOP_INTERRUPT };\n"
             "enum { L4H_UCTX_NONE = 0, L4H_UCTX_FRESH, L4H_UCTX_FAULTED, L4H_UCTX_PREEMPTED };\n"
             "enum { L4H_GP_R15 = 0, L4H_GP_R14 = 1, L4H_GP_R13 = 2, L4H_GP_R12 = 3, L4H_GP_BP = 4, L4H_GP_BX = 5, L4H_GP_R11 = 6, L4H_GP_R10 = 7, L4H_GP_R9 = 8, L4H_GP_R8 = 9, L4H_GP_AX = 10, L4H_GP_CX = 11, L4H_GP_DX = 12, L4H_GP_SI = 13, L4H_GP_DI = 14, L4H_GP_ORIG_AX = 15, L4H_GP_IP = 16, L4H_GP_EFLAGS = 18, L4H_GP_SP = 19 };\n"
-            "#define L4H_ROOT_DEPTH 20\n#define L4H_SLOT_VCPU(v) (64 + (v) * 8)\n#define L4H_VCPU_EP 1\n#define L4H_VCPU_NTFN 2\n#define L4H_VCPU_IPI 5\n#define L4H_BADGE_TIMER (1ull << 0)\n#define L4H_BADGE_IPI (1ull << 1)\n#define L4H_EVENT_FOREIGN_PENDING 0\n#define L4H_CPTR(root) (root)\n#define READ_ONCE(x) (x)\n#define WRITE_ONCE(x,v) ((x) = (v))\n"
+            "#define L4H_ROOT_DEPTH 20\n#define L4H_SLOT_VCPU(v) (64 + (v) * 8)\n#define L4H_VCPU_EP 1\n#define L4H_VCPU_NTFN 2\n#define L4H_VCPU_IPI 5\n#define L4H_BADGE_TIMER (1ull << 0)\n#define L4H_BADGE_IPI (1ull << 1)\n#define L4H_EVENT_FOREIGN_PENDING 0\n#define L4H_EVENT_FOREIGN_OWNERS 1\n#define L4H_CPTR(root) (root)\n#define READ_ONCE(x) (x)\n#define WRITE_ONCE(x,v) ((x) = (v))\n"
             "extern const int l4h_pt_level_obj[L4H_NR_PT_LEVELS];\n"
             "struct l4h_obj { unsigned long cptr; void *chunk; unsigned long pad; };\n"
             "struct l4h_bootinfo { unsigned long ram_base_va; unsigned long long nr_vspaces; };\n"
@@ -137,7 +137,7 @@ def compile_check() -> None:
             "int l4h_tcb_suspend(unsigned long);\nunsigned long l4h_fpu_state_size(void);\nint l4h_fpu_read(struct l4h_uctx *, void *, unsigned long);\nint l4h_fpu_write(struct l4h_uctx *, const void *, unsigned long);\nvoid l4h_timer_arm(unsigned long long);\n"
             "int l4h_user_run(struct l4h_uctx *, unsigned long *, int);\nvoid l4h_user_sync_regs(struct l4h_uctx *, unsigned long *);\nvoid l4h_user_sync_seg(struct l4h_uctx *, unsigned long *);\n"
             "void l4h_user_mark_dirty(struct l4h_uctx *, int);\n"
-            "void l4h_user_deschedule(struct l4h_uctx *);\nvoid l4h_poll_events(void);\nvoid l4h_signal(unsigned long);\nunsigned long l4h_foreign_events_collect(unsigned long);\n"
+            "void l4h_user_deschedule(struct l4h_uctx *);\nvoid l4h_poll_events(void);\nvoid l4h_signal(unsigned long);\nunsigned long l4h_foreign_events_collect(unsigned long);\nint l4h_foreign_events_claim(unsigned long, unsigned long);\nint l4h_foreign_events_release(unsigned long, unsigned long);\nint l4h_foreign_events_collect_owned(unsigned long, unsigned long, unsigned long *);\n"
         )
         (inc / "l4h_sys.h").write_text(api)
         (inc / "l4h").mkdir()
@@ -280,7 +280,9 @@ def main() -> None:
         "FDRT_SD_FOREIGN_BADGE (1ull << 34)", "sd foreign probe observed",
         "foreign bit preserved across generic poll", "foreign_poll_tested",
         "foreign poll not generic-capable", "irqs_enabled", "in_irq", "foreign_pending",
-        "fdrt_foreign_events_collect(FDRT_SD_FOREIGN_BADGE)", "foreign bit not moved",
+        "fdrt_foreign_events_collect(s, FDRT_SD_FOREIGN_BADGE)", "foreign bit not moved",
+        "FDRT_SD_FOREIGN_OWNER 3ul", "foreign claim/collision/release/reclaim PASS",
+        "foreign wrong-owner/non-owner rejected", "fdrt_foreign_claim", "fdrt_foreign_release",
         "fdrt_foreign_pending_read",
         "sd linux IPI deferred", "controlled_window", "atomic_set(&s->signal_arm, 0)",
         "l4h_poll_events();\n\t\t\tatomic_set(&s->signal_arm, 1)",
@@ -301,7 +303,7 @@ def main() -> None:
         "multi-domain vspace capacity PASS", "FDRT_MD_INJECT_ROUNDS 2",
         "fdrt_md_cancel_validation", "FDRT_MD_CANCEL_CYCLES 4", "fdrt_md_preempted_inactive",
         "multi-domain preempted cancel PASS", "reverse = cycle & 1", "l4h_vcpus[d->cpu].sc_owner",
-        "FDRT_MD_FOREIGN_BADGE_SHIFT 32", "L4H_VCPU_NTFN", "s->foreign_signal",
+        "FDRT_MD_FOREIGN_BADGE_SHIFT 32", "FDRT_MD_FOREIGN_OWNER(id)", "L4H_VCPU_NTFN", "s->foreign_signal",
         "l4h_signal(s->foreign_signal)", "md linux IPI deferred", "fdrt_md_noise_fn", "smp_call_function_single",
         "fdrt_md_noise_drain", "fdrt_md_noise_barrier_fn", "noise_done", "L4H_RIGHT_WRITE",
     ]:
@@ -343,16 +345,22 @@ def main() -> None:
         "L4H_BADGE_TIMER | L4H_BADGE_IPI | L4H_BADGE_EVENT",
         "__atomic_or_fetch(&v->evt->reserved[L4H_EVENT_FOREIGN_PENDING], foreign",
         "l4h_foreign_events_collect", "__atomic_fetch_and(&v->ntfn_pending, ~mask",
-        "__atomic_fetch_and(&v->evt->reserved[L4H_EVENT_FOREIGN_PENDING], ~mask", "L4H_BADGE_FOREIGN_MASK",
+        "l4h_foreign_collect_bits", "L4H_BADGE_FOREIGN_MASK",
         "L4H_EVENT_FOREIGN_PENDING", "reserved[L4H_EVENT_FOREIGN_PENDING]",
         "unsigned long l4h_foreign_events_collect(unsigned long mask);",
         "EXPORT_SYMBOL_GPL(l4h_foreign_events_collect)",
         "L4H_PROVIDER_OP(unsigned long, l4h_foreign_events_collect",
+        "L4H_EVENT_FOREIGN_OWNERS", "l4h_foreign_events_claim", "l4h_foreign_events_release",
+        "l4h_foreign_events_collect_owned", "EXPORT_SYMBOL_GPL(l4h_foreign_events_claim)",
+        "EXPORT_SYMBOL_GPL(l4h_foreign_events_release)", "EXPORT_SYMBOL_GPL(l4h_foreign_events_collect_owned)",
+        "L4H_PROVIDER_OP(int, l4h_foreign_events_claim", "L4H_PROVIDER_OP(int, l4h_foreign_events_release",
+        "L4H_PROVIDER_OP(int, l4h_foreign_events_collect_owned", "guest/provider/cpu.c",
+        "__atomic_store_n(&v->evt->reserved[L4H_EVENT_FOREIGN_OWNERS], 0",
     ]:
         need(patch, phrase, f"foreign-preservation overlay missing {phrase}")
     with tempfile.TemporaryDirectory() as td:
         for rel in [
-            "guest/provider/events.c", "guest/linux/arch/l4h/kernel/ksyms.c",
+            "guest/provider/events.c", "guest/provider/cpu.c", "guest/linux/arch/l4h/kernel/ksyms.c",
             "include/l4h/abi.h", "include/l4h/guest.h", "include/l4h/provider-ops.h",
         ]:
             base = subprocess.run(
@@ -362,12 +370,68 @@ def main() -> None:
             target = pathlib.Path(td) / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(base)
+        patch_path = ROOT / "tests/x86_64/l4h-upstream-patches/0001-preserve-foreign-notification-bits.patch"
         applied = subprocess.run(
-            ["git", "apply", "--check", str(ROOT / "tests/x86_64/l4h-upstream-patches/0001-preserve-foreign-notification-bits.patch")],
+            ["git", "apply", "--check", str(patch_path)],
             cwd=td, capture_output=True, text=True,
         )
         if applied.returncode:
             fail(f"foreign-preservation overlay does not apply to pinned base: {applied.stderr.strip()}")
+        applied = subprocess.run(["git", "apply", str(patch_path)], cwd=td, capture_output=True, text=True)
+        if applied.returncode:
+            fail(f"foreign-preservation overlay apply failed after check: {applied.stderr.strip()}")
+        pathlib.Path(td, "layout_check.c").write_text(
+            "#include <stddef.h>\n#include \"include/l4h/abi.h\"\n"
+            "_Static_assert(sizeof(((struct l4h_event_page *)0)->pending) == 64, \"pending words\");\n"
+            "_Static_assert(offsetof(struct l4h_event_page, reserved) == 112, \"reserved offset\");\n"
+            "_Static_assert(offsetof(struct l4h_event_page, reserved[L4H_EVENT_FOREIGN_PENDING]) == 112, \"foreign pending offset\");\n"
+            "_Static_assert(offsetof(struct l4h_event_page, reserved[L4H_EVENT_FOREIGN_OWNERS]) == 120, \"foreign owners offset\");\n"
+            "_Static_assert(sizeof(((struct l4h_event_page *)0)->reserved[L4H_EVENT_FOREIGN_OWNERS]) == 8, \"owner word size\");\n"
+        )
+        layout = subprocess.run(
+            ["gcc", "-fsyntax-only", "-std=gnu11", "-I", td, "layout_check.c"],
+            cwd=td, capture_output=True, text=True,
+        )
+        if layout.returncode:
+            fail(f"real applied event-page layout assertion failed: {layout.stderr.strip()}")
+        abi_applied = pathlib.Path(td, "include/l4h/abi.h").read_text()
+        need(abi_applied, "#define L4H_EVENT_FOREIGN_PENDING 0", "applied real foreign pending index missing")
+        need(abi_applied, "#define L4H_EVENT_FOREIGN_OWNERS 1", "applied real foreign owners index missing")
+        host_rust = subprocess.run(
+            ["git", "-C", str(src), "show", f"{PIN}:host/l4h-abi/src/lib.rs"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        need(host_rust, "pub reserved: [u64; 2],", "Rust EventPage reserved layout evidence missing")
+        guest_events_base = subprocess.run(
+            ["git", "-C", str(src), "show", f"{PIN}:guest/provider/events.c"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        if "reserved[" in guest_events_base:
+            fail("pinned provider already writes event-page reserved words")
+        host_guest = subprocess.run(
+            ["git", "-C", str(src), "show", f"{PIN}:host/l4h-vmmgr/src/guest.rs"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        if "reserved[" in host_guest:
+            fail("pinned host guest manager writes event-page reserved words")
+        names = subprocess.run(
+            ["git", "-C", str(src), "ls-tree", "-r", "--name-only", PIN, "host", "guest", "include"],
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        for rel in names:
+            if rel.endswith((".patch", ".ld", ".lds")) or not (rel.startswith("host/") or rel.startswith("guest/provider/")):
+                continue
+            text = subprocess.run(
+                ["git", "-C", str(src), "show", f"{PIN}:{rel}"],
+                check=True, capture_output=True, text=True,
+            ).stdout
+            if not re.search(r"event_page|EventPage|l4h_event_page", text):
+                continue
+            if rel in {"include/l4h/abi.h", "host/l4h-abi/src/lib.rs"}:
+                continue
+            for line in text.splitlines():
+                if re.search(r"reserved\s*\[", line):
+                    fail(f"pinned event-page user writes reserved words in {rel}")
     need(harness, "grep -aq \"FDRT: FAIL\"", "real harness does not reject probe failure markers")
     need(harness, "WARNING:|use-after-free|refcount_t:", "real harness does not reject kernel warning evidence")
     need(harness, "rm -f build/qemu.log", "real harness does not remove stale QEMU evidence")
@@ -388,6 +452,8 @@ def main() -> None:
         need(user_asm, phrase, f"user probe missing machine-ABI evidence {phrase}")
     need(harness, "FDRT: fpu PASS", "real harness does not require FPU proof")
     need(harness, "FDRT: fsgs PASS", "real harness does not require fs/gs proof")
+    need(harness, "FDRT: foreign claim/collision/release/reclaim PASS", "real harness does not require ownership lifecycle proof")
+    need(harness, "FDRT: foreign wrong-owner/non-owner rejected", "real harness does not require wrong-owner negative proof")
     need(harness, "FDRT: timer PASS", "real harness does not require timer proof")
     need(harness, "FDRT: user exception PASS", "real harness does not require user exception proof")
     need(harness, "FDRT: multi-domain lifecycle stress PASS", "real harness does not require lifecycle stress proof")

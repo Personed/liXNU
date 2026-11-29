@@ -67,6 +67,9 @@
 #define FDRT_MD_FOREIGN_BADGE_SHIFT 32
 #define FDRT_MD_FOREIGN_BADGE(id) (1ull << (FDRT_MD_FOREIGN_BADGE_SHIFT + (id)))
 #define FDRT_SD_FOREIGN_BADGE (1ull << 34)
+#define FDRT_MD_FOREIGN_OWNER(id) ((unsigned long)(id) + 1)
+#define FDRT_SD_FOREIGN_OWNER 3ul
+#define FDRT_FOREIGN_WRONG_OWNER 0xfful
 
 #define L4H_TCB_FLAG_FPU_DISABLED 1UL
 #define L4H_TCB_FLAG_TRAP_SYSCALLS 2UL
@@ -91,6 +94,8 @@ struct fdrt_state {
 	unsigned int nr_slots;
 	unsigned long vspace;
 	unsigned long foreign_signal;
+	unsigned long foreign_owner;
+	bool foreign_claimed;
 	struct l4h_uctx u;
 	int cpu;
 	struct task_struct *signaler;
@@ -279,21 +284,68 @@ static unsigned long fdrt_foreign_pending_read(int cpu)
 	return evt ? READ_ONCE(evt->reserved[L4H_EVENT_FOREIGN_PENDING]) : 0;
 }
 
-static unsigned long fdrt_foreign_events_collect(unsigned long mask)
+static unsigned long fdrt_foreign_events_collect(struct fdrt_state *s, unsigned long mask)
 {
-	unsigned long got = 0;
+	unsigned long out = 0, wrong = 0, legacy;
 
-	/* The provider can be in the bounded ntfn_pending -> foreign_pending
-	 * transfer window when another generic collector is active.  Retrying here
-	 * cannot lose a level bit; it only waits for that transfer to finish. */
-	for (int i = 0; i < 16 && !got; i++) {
-		got = l4h_foreign_events_collect(mask);
-		if (!got)
-			udelay(1);
+	if (!l4h_foreign_events_collect_owned(mask, FDRT_FOREIGN_WRONG_OWNER, &wrong) || wrong) {
+		pr_err("FDRT: FAIL foreign wrong-owner collect cpu=%d wrong=%lx\n", s->cpu, wrong);
+		return 0;
 	}
-	return got;
+	legacy = l4h_foreign_events_collect(mask);
+	if (legacy) {
+		pr_err("FDRT: FAIL foreign non-owner collect cpu=%d legacy=%lx\n", s->cpu, legacy);
+		return 0;
+	}
+	pr_info("FDRT: foreign wrong-owner/non-owner rejected cpu=%d owner=%lx\n",
+		s->cpu, s->foreign_owner);
+	for (int i = 0; i < 16 && !out; i++) {
+		if (!l4h_foreign_events_collect_owned(mask, s->foreign_owner, &out) && out)
+			break;
+		out = 0;
+		udelay(1);
+	}
+	return out;
 }
 
+static int fdrt_foreign_claim(struct fdrt_state *s, unsigned long mask, unsigned long owner)
+{
+	if (l4h_foreign_events_claim(mask, owner)) {
+		pr_err("FDRT: FAIL foreign initial claim cpu=%d mask=%lx owner=%lx\n", s->cpu, mask, owner);
+		return -EIO;
+	}
+	s->foreign_owner = owner;
+	s->foreign_claimed = true;
+	if (!l4h_foreign_events_claim(mask, FDRT_FOREIGN_WRONG_OWNER)) {
+		pr_err("FDRT: FAIL foreign collision accepted cpu=%d mask=%lx\n", s->cpu, mask);
+		return -EIO;
+	}
+	if (l4h_foreign_events_release(mask, owner) ||
+	    l4h_foreign_events_claim(mask, FDRT_FOREIGN_WRONG_OWNER) ||
+	    l4h_foreign_events_release(mask, FDRT_FOREIGN_WRONG_OWNER) ||
+	    l4h_foreign_events_claim(mask, owner)) {
+		pr_err("FDRT: FAIL foreign release/reclaim cpu=%d mask=%lx owner=%lx\n", s->cpu, mask, owner);
+		return -EIO;
+	}
+	pr_info("FDRT: foreign claim/collision/release/reclaim PASS cpu=%d mask=%lx owner=%lx\n",
+		s->cpu, mask, owner);
+	return 0;
+}
+
+static int fdrt_foreign_release(struct fdrt_state *s, unsigned long mask)
+{
+	int err = 0;
+
+	if (!s->foreign_claimed)
+		return 0;
+	if (l4h_foreign_events_release(mask, s->foreign_owner)) {
+		pr_err("FDRT: FAIL foreign final release cpu=%d mask=%lx owner=%lx\n",
+		       s->cpu, mask, s->foreign_owner);
+		err = -EIO;
+	}
+	s->foreign_claimed = false;
+	return err;
+}
 
 static unsigned long long fdrt_rdtsc(void)
 {
@@ -446,7 +498,7 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 						       fdrt_foreign_pending_read(s->cpu));
 						return -EIO;
 					}
-					foreign = fdrt_foreign_events_collect(FDRT_SD_FOREIGN_BADGE);
+					foreign = fdrt_foreign_events_collect(s, FDRT_SD_FOREIGN_BADGE);
 					if (!(foreign & FDRT_SD_FOREIGN_BADGE)) {
 						pr_err("FDRT: FAIL foreign bit lost across generic poll pending=%lx foreignq=%lx\n",
 						       READ_ONCE(l4h_vcpus[s->cpu].ntfn_pending),
@@ -457,7 +509,7 @@ static int fdrt_run_loop(struct fdrt_state *s, struct fdrt_frame *zero,
 					pr_info("FDRT: foreign bit preserved across generic poll cpu=%d foreign=%lx\n",
 						s->cpu, foreign);
 				} else {
-					foreign = fdrt_foreign_events_collect(FDRT_SD_FOREIGN_BADGE);
+					foreign = fdrt_foreign_events_collect(s, FDRT_SD_FOREIGN_BADGE);
 					if (!(foreign & FDRT_SD_FOREIGN_BADGE)) {
 						pr_err("FDRT: FAIL foreign bit collect pending=%lx foreignq=%lx\n",
 						       pending, fdrt_foreign_pending_read(s->cpu));
@@ -807,6 +859,9 @@ static int fdrt_md_runner(void *data)
 		return 0;
 	}
 
+	if (fdrt_foreign_claim(s, FDRT_MD_FOREIGN_BADGE(d->id), FDRT_MD_FOREIGN_OWNER(d->id)))
+		goto out;
+
 	for (int iter = 0; iter < 256; iter++) {
 		unsigned long pending = READ_ONCE(l4h_vcpus[d->cpu].ntfn_pending);
 
@@ -868,7 +923,7 @@ static int fdrt_md_runner(void *data)
 			goto out;
 		}
 		{
-			unsigned long foreign = fdrt_foreign_events_collect(FDRT_MD_FOREIGN_BADGE(d->id));
+			unsigned long foreign = fdrt_foreign_events_collect(s, FDRT_MD_FOREIGN_BADGE(d->id));
 			unsigned long probe_pending = pending | foreign;
 
 			if (!(foreign & FDRT_MD_FOREIGN_BADGE(d->id))) {
@@ -896,6 +951,12 @@ static int fdrt_md_runner(void *data)
 	       READ_ONCE(l4h_vcpus[d->cpu].ipi_pending), READ_ONCE(l4h_vcpus[d->cpu].ntfn_pending),
 	       s->u.state, s->u.stop);
 out:
+	{
+		int release_err = fdrt_foreign_release(s, FDRT_MD_FOREIGN_BADGE(d->id));
+
+		if (release_err && !err)
+			err = release_err;
+	}
 	d->run_result = err;
 	complete(&d->run_done);
 	fdrt_kthread_wait_stop();
@@ -1660,6 +1721,8 @@ static int __init fdrt_init(void)
 				err = -EIO;
 		}
 	}
+	if (!err)
+		err = fdrt_foreign_claim(s, FDRT_SD_FOREIGN_BADGE, FDRT_SD_FOREIGN_OWNER);
 	if (!err && l4h_tcb_configure_user(s->u.tcb, l4h_empty_cnode_cptr(), s->vspace))
 		err = -EIO;
 	if (!err)
@@ -1668,6 +1731,12 @@ static int __init fdrt_init(void)
 					 FDRT_USER_VA + (fdrt_user_spin_end - fdrt_user_prog),
 					 ud2_ip, ud2_fault_ip);
 	fdrt_restore_timer(s);
+	{
+		int release_err = fdrt_foreign_release(s, FDRT_SD_FOREIGN_BADGE);
+
+		if (release_err && !err)
+			err = release_err;
+	}
 	if (s->u.tcb)
 		l4h_tcb_suspend(s->u.tcb);
 	if (s->u.sc_vcpu >= 0)

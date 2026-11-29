@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Exercise the exported FKI allocator inside a disposable VM. */
 #include <linux/errno.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/sizes.h>
 #include <linux/string.h>
@@ -15,7 +16,10 @@ module_param(copy_image, bool, 0400);
 static int exercise_region(unsigned long requested, unsigned long expected)
 {
 	struct fki_region region = {};
-	unsigned char *data;
+	unsigned char *data = NULL;
+	unsigned long pinned = 0;
+	unsigned long i;
+	fki_u64 physical = 0;
 	bool image_written = false;
 	int err;
 
@@ -29,9 +33,9 @@ static int exercise_region(unsigned long requested, unsigned long expected)
 		goto out;
 	}
 	data = region.va;
-	data[0] = 0x5a;
-	data[expected - 1] = 0xa5;
-	if (data[0] != 0x5a || data[expected - 1] != 0xa5) {
+	WRITE_ONCE(data[0], 0x5a);
+	WRITE_ONCE(data[expected - 1], 0xa5);
+	if (READ_ONCE(data[0]) != 0x5a || READ_ONCE(data[expected - 1]) != 0xa5) {
 		err = -EIO;
 		goto out;
 	}
@@ -44,10 +48,32 @@ static int exercise_region(unsigned long requested, unsigned long expected)
 	}
 	pr_info("LIXNU_FKI_CONTIG acquired pa=%#llx bytes=%llu\n",
 		(unsigned long long)region.pa, (unsigned long long)region.size);
+	physical = region.pa;
+	/* Retain a reference to every page so the allocator cannot reuse it. */
+	for (i = 0; i < expected; i += PAGE_SIZE) {
+		struct page *page = virt_to_page(data + i);
+
+		if (page_ref_count(page) != 1) {
+			err = -EIO;
+			goto out;
+		}
+		get_page(page);
+		pinned++;
+	}
 out:
 	if (image_written)
 		memzero_explicit(data + BOOTKC_IMAGE_OFFSET, BOOTKC_IMAGE_BYTES);
 	fki_contig_free(&region);
+	for (i = 0; i < pinned; i++) {
+		struct page *page = virt_to_page(data + i * PAGE_SIZE);
+
+		if (page_ref_count(page) != 1)
+			err = -EIO;
+		put_page(page);
+	}
+	if (!err)
+		pr_info("LIXNU_FKI_CONTIG released pa=%#llx pages=%lu refcounts=verified\n",
+			(unsigned long long)physical, pinned);
 	if (region.va || region.pa || region.size || region.handle)
 		return -EIO;
 	fki_contig_free(&region);

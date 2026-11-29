@@ -190,6 +190,30 @@ fi
 grep -E 'LIXNU_CARVEOUT|LIXNU_BOOTKC|LIXNU_FKI_CONTIG|LIXNU_FKI_BOOTKC|reboot: Power down' "$stage/serial.txt"
 if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   grep -F 'LIXNU_FKI_CONTIG_VM_PASS' "$stage/serial.txt" >/dev/null
+  mapfile -t fki_events < <(sed -n -E 's/^.*LIXNU_FKI_CONTIG (acquired|released) /\1 /p' "$stage/serial.txt")
+  if [[ $profile == full ]]; then
+    fki_sizes=(2097152 2097152 134217728 134217728)
+  else
+    fki_sizes=(2097152 2097152 2097152)
+  fi
+  if (( ${#fki_events[@]} != 2 * ${#fki_sizes[@]} )); then
+    echo "unexpected number of FKI allocation and release events" >&2
+    exit 1
+  fi
+  for i in "${!fki_sizes[@]}"; do
+    acquired=${fki_events[i*2]}
+    size=${fki_sizes[i]}
+    if [[ $acquired != acquired\ pa=*" bytes=$size" ]]; then
+      echo "missing FKI allocation $i" >&2
+      exit 1
+    fi
+    base=${acquired#acquired pa=}
+    base=${base% bytes=*}
+    if [[ ${fki_events[i*2+1]} != "released pa=$base pages=$((size / 4096)) refcounts=verified" ]]; then
+      echo "missing FKI page-reference verification for allocation $i" >&2
+      exit 1
+    fi
+  done
   if [[ -n ${BOOTKC_STAGED_IMAGE:-} ]]; then
     mapfile -t fki_copies < <(sed -n 's/^.*LIXNU_FKI_BOOTKC copied pa=\([^ ]*\) bytes=67600384 omission=detected readback=matched$/\1/p' "$stage/serial.txt")
     if (( ${#fki_copies[@]} != 2 )); then

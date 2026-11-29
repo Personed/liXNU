@@ -12,6 +12,8 @@ on:
       - "tests/x86_64/test-plan-bootkc-stage.py"
       - "tests/x86_64/test-carveout-vm.sh"
       - "tests/x86_64/carveout-probe/**"
+      - "tests/x86_64/fki-contig-probe/**"
+      - "fki-ko/**"
       - "xnu-ko/x86_64_boot_args.*"
       - "xnu-ko/x86_64_boot_layout.*"
       - "tools/dev/x86_64/plan-bootkc-stage.py"

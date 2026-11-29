@@ -22,7 +22,7 @@ The finite borrowed pool is **not sufficient** for the production foreign-domain
 4. The **Linux/FKI supervisor** is a lease client. It may request operations and own domain policy, but it does not own the raw VSpace root, ASID, or capability namespace.
 5. A **foreign domain** is the execution/memory object using the lease. It never receives raw ownership of the root or authority to allocate additional roots.
 
-A lease handle is `{lease_id, generation, owner_token, revoke_token, quota_class}`. The raw root cptr is provider-private; clients receive only the handle and, where strictly necessary for the prototype, a scoped root reference whose lifetime is subordinate to the handle. A stale handle, wrong owner token, wrong generation, or wrong revoke token must fail closed without mutation.
+A lease handle is `{lease_id, generation, owner_token, revoke_token, quota_class}`. In the future upstream/provider design the raw root cptr is provider-private and clients receive only the handle. The bounded downstream prototype cannot enforce that encapsulation because existing module-visible mapping operations need the borrowed root cptr; it must treat that root as a scoped non-security reference subordinate to the handle and must not claim production encapsulation from it. A stale handle, wrong owner token, wrong generation, wrong revoke token, or use of the scoped root after teardown must fail closed without mutation.
 
 `owner_token` and `revoke_token` are generation-checked cooperative kernel tokens in the prototype, not capability security against a malicious guest-kernel module. Any production security claim requires an upstream capability/authorization design.
 
@@ -31,7 +31,7 @@ A lease handle is `{lease_id, generation, owner_token, revoke_token, quota_class
 The future implementation must expose these semantic operations even if their names differ:
 
 - `lease_create(request) -> handle`: reserve or create one VSpace/ASID lease under a quota class. It is all-or-none and returns zero partially initialized state on failure.
-- `lease_enter(handle, enter_spec)`: bind exactly one prepared execution context and enter/resume it only when configuration is complete and stop state is coherent.
+- `lease_enter(handle, enter_spec)`: bind one prepared execution context per call and enter/resume it only when configuration is complete, the context belongs to this lease generation, and stop state is coherent. The aggregate lease may contain multiple contexts only where the quota class permits them; the bounded prototype clamps that quota to one.
 - `lease_stop(handle, stop_spec)`: stop or request stop of active execution, synchronize register/FPU state, and report whether quiescence completed.
 - `lease_resume(handle)`: resume only a stopped/repairable context owned by the same generation; never resurrect destroyed or revoked state.
 - `lease_inspect(handle) -> state`: expose state, generation, fault/stop metadata, capacity counters, mapping counts, teardown stage, and error provenance without exposing raw authority.
@@ -79,7 +79,7 @@ Errors must be non-ambiguous and must not collapse capacity failure, stale gener
 
 ### Hierarchical revoke
 
-Hierarchical capability revoke may reclaim object trees only after active execution is stopped and new use is excluded. Revoking capabilities is not proof by itself that TLB entries, in-flight faults, running TCBs, or Linux callbacks cannot reference the memory. The implementation must separately prove execution quiescence, completion of callbacks, translation invalidation, and absence of borrowed references before release or memory reuse.
+Hierarchical revoke is a production/upstream-wrapper mode, not something the bounded borrowed-pool prototype can claim merely by returning a lent root. Hierarchical capability revoke may reclaim object trees only after active execution is stopped and new use is excluded. Revoking capabilities is not proof by itself that TLB entries, in-flight faults, running TCBs, or Linux callbacks cannot reference the memory. The implementation must separately prove execution quiescence, completion of callbacks, translation invalidation, and absence of borrowed references before release or memory reuse.
 
 ### Failure teardown
 
@@ -111,6 +111,10 @@ The future implementation lane must run in the pinned QEMU/L4H harness and repor
 8. TLB/VSpace flush behavior after protect/unmap/remap, including cross-vCPU execution when representable in the harness.
 9. No leaked root/ASID/frame/page-table/capability/slot within the limits of module-visible accounting; QEMU logs contain no kernel warning, use-after-free, or refcount diagnostics.
 10. Both positive and negative runs are reproducible and bounded; a timeout, missing terminal marker, or ambiguous pass marker is failure.
+
+## Non-goals
+
+The bounded prototype must use synchronous-proof teardown; hierarchical revoke remains an upstream/production mode until the host/vmmgr interface gives the wrapper real ownership of the object tree.
 
 ## Non-goals
 

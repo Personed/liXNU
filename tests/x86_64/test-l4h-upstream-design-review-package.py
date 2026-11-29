@@ -56,7 +56,9 @@ def main():
         "The relationship is therefore contextual and stylistic",
         "should not be posted as an implementation PR",
         "Upstream-facing draft",
-        "Design review request: dynamic foreign-domain VSpace/ASID leases",
+        "Design: dynamic foreign-domain VSpace/ASID leases",
+        "Evidence and review posture",
+        "design-first: decide ownership, transport, state, capacity, and rollback semantics",
         "Problem and objective",
         "finite set of process VSpaces",
         "must not become a production mechanism",
@@ -178,7 +180,7 @@ def main():
     if positions != sorted(positions):
         fail("copyable draft, readiness snapshot, checklist, and boundary are out of order")
     copyable = text[positions[0]:positions[1]]
-    need(copyable, "Design review request: dynamic foreign-domain VSpace/ASID leases", "copyable draft lost the upstream proposal title")
+    need(copyable, "Design: dynamic foreign-domain VSpace/ASID leases", "copyable draft lost the upstream proposal title")
     need(copyable, "### Minimum acceptance criteria before implementation", "copyable draft lost acceptance criteria")
     for local in headings[1:]:
         if local in copyable:

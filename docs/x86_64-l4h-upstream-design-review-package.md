@@ -16,11 +16,15 @@ The section titled **Upstream-facing draft (copyable text)** is intended to be c
 
 ### Title
 
-Design review request: dynamic foreign-domain VSpace/ASID leases and ownership boundaries
+Design: dynamic foreign-domain VSpace/ASID leases and ownership boundaries
 
 ### Status
 
 Draft for design review, revision 1, 2026-11-29. No implementation is included or requested. The numeric operation assignments, public ABI status, revocation mode, and root-capability exposure are intentionally unresolved pending upstream feedback.
+
+### Evidence and review posture
+
+No upstream implementation exists in this request. Downstream validation-only experiments exercise bounded mechanics and are summarized below, but they are not production evidence and are not a substitute for upstream design acceptance. The requested review posture is design-first: decide ownership, transport, state, capacity, and rollback semantics before any implementation.
 
 ### Problem and objective
 

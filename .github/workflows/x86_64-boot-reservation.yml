@@ -19,6 +19,7 @@ on:
       - 'fki-ko/**'
       - 'xnu-ko/x86_64_boot_args.*'
       - 'xnu-ko/x86_64_boot_layout.*'
+      - 'xnu-ko/x86_64_bootkc_layout.*'
       - '.github/workflows/x86_64-boot-reservation.yml'
   pull_request:
     paths:
@@ -37,6 +38,7 @@ on:
       - 'fki-ko/**'
       - 'xnu-ko/x86_64_boot_args.*'
       - 'xnu-ko/x86_64_boot_layout.*'
+      - 'xnu-ko/x86_64_bootkc_layout.*'
       - '.github/workflows/x86_64-boot-reservation.yml'
 
 jobs:

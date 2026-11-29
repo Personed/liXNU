@@ -23,6 +23,7 @@
 #include <asm/fpu/api.h>
 #include <asm/io.h>
 #ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
+#include "../xnu-ko/x86_64_bootkc_layout.h"
 #include <linux/io.h>
 #include <linux/lixnu_boot_reserve.h>
 #endif
@@ -44,48 +45,11 @@ struct fki_x86_contig_allocation {
 
 #ifdef FKI_HAVE_LIXNU_BOOT_RESERVE
 #define FKI_BOOTKC_BYTES SZ_128M
-#define FKI_BOOTKC_IMAGE_BYTES 0x4078000UL
-#define FKI_BOOTKC_IMAGE_OFFSET SZ_1M
 #define FKI_BOOTKC_ALIGN SZ_2M
 
 static int fki_validate_bootkc_layout(u64 base, u64 bytes)
 {
-	u64 image_start, image_end, first_free, bootstrap_end;
-	u64 fixed_bytes, mapped_limit, physmap_l2, physmap_l3, dblmap_l1, table_bytes;
-
-	if (bytes != FKI_BOOTKC_BYTES || !base ||
-	    !IS_ALIGNED(base, FKI_BOOTKC_ALIGN) || base > U32_MAX - 2 * SZ_1M)
-		return -EINVAL;
-	if (base > U64_MAX - bytes)
-		return -ERANGE;
-	image_start = base + FKI_BOOTKC_IMAGE_OFFSET;
-	if (image_start < base || image_start > base + bytes ||
-	    FKI_BOOTKC_IMAGE_BYTES > base + bytes - image_start)
-		return -ERANGE;
-	image_end = image_start + FKI_BOOTKC_IMAGE_BYTES;
-	first_free = PAGE_ALIGN(image_end);
-	if (first_free < image_end || first_free > U64_MAX - 0x203000)
-		return -ERANGE;
-	bootstrap_end = first_free + 0x203000;
-	if (bootstrap_end > base + bytes)
-		return -ERANGE;
-	/* Boot args, one memory-map page, and the small ADT span precede the image. */
-	if (base + 2 * SZ_4K + 48 > image_start)
-		return -ERANGE;
-	fixed_bytes = (500 + 4 + 2) * PAGE_SIZE;
-	mapped_limit = 500ULL * 512 * PAGE_SIZE;
-	physmap_l2 = bytes / SZ_1G + 4;
-	if (bytes % SZ_1G)
-		physmap_l2++;
-	physmap_l3 = (physmap_l2 + 255 + 511) / 512;
-	dblmap_l1 = SZ_1M / SZ_2M;
-	if (SZ_1M % SZ_2M)
-		dblmap_l1++;
-	table_bytes = fixed_bytes +
-		(physmap_l2 + physmap_l3 + dblmap_l1 + 2) * PAGE_SIZE;
-	if (table_bytes > 0x203000 || first_free + fixed_bytes > mapped_limit)
-		return -ERANGE;
-	return 0;
+	return xnu_x86_bootkc_validate_layout(base, bytes);
 }
 
 static int fki_validate_bootkc_lease(const struct lixnu_boot_lease *lease)
@@ -125,6 +89,11 @@ static int fki_bootkc_lease_alloc(struct fki_x86_contig_allocation *allocation,
 	if (memchr_inv(mapping, 0, lease.size)) {
 		memunmap(mapping);
 		err = -EIO;
+		goto release;
+	}
+	if (!try_module_get(THIS_MODULE)) {
+		memunmap(mapping);
+		err = -EBUSY;
 		goto release;
 	}
 	allocation->lease = lease;
@@ -265,6 +234,7 @@ void fki_contig_free(struct fki_region *region)
 		region->va = NULL;
 		region->pa = 0;
 		region->size = 0;
+		module_put(THIS_MODULE);
 		return;
 	}
 #endif

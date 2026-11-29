@@ -59,7 +59,7 @@ The early-table region and the final rebased table image must not overlap any of
 - copy destinations, zero-fill destinations, scratch/readback areas, or source bytes staged inside the owned extent;
 - pinned fixed tables, physmap tables, double-map tables, or bootstrap allocations when those spans are part of the selected artifact model, except that an exactly identified span represented by the synthetic table image is identity rather than overlap.
 
-Overlap checking must use final physical addresses after the single rebase to the acquired base. Passing overlap checks on a template before rebase is insufficient. The final rebased image must preserve the same separation, and any later mutation of table base, image base, boot layout, or object placements requires a fresh containment and overlap check before audit evidence is valid.
+Overlap checking must use final physical addresses after the single rebase to the acquired base and must complete successfully before the first table-image write. A plan that overlaps an already prepared object must be rejected without overwriting those bytes. Passing overlap checks on a template before rebase is insufficient. The final rebased image must preserve the same separation, and any later mutation of table base, image base, boot layout, or object placements requires a fresh containment and overlap check before audit evidence is valid.
 
 Negative validation must independently cover at least table/image overlap, table/boot-args overlap, table/MemoryMap or ADT overlap where those objects exist, table/copy-or-zero-fill overlap, table/handoff-object overlap, and a table image partially or wholly outside the planned early-table region.
 

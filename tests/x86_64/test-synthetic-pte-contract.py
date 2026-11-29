@@ -41,6 +41,8 @@ def main():
         "entry code, entry stack, handoff data, outer/kernel headers, fixup blob",
         "copy destinations, zero-fill destinations",
         "Overlap checking must use final physical addresses after the single rebase",
+        "must complete successfully before the first table-image write",
+        "rejected without overwriting those bytes",
         "table/image overlap, table/boot-args overlap",
         "outside the planned early-table region",
         "every reachable table page fit inside the audited snapshot",

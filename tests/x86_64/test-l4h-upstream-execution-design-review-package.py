@@ -55,7 +55,7 @@ def main():
         offset += len(line)
     positions = []
     for heading in headings:
-        matches = [n for n, line in enumerate(lines) if line.rstrip("\n") == heading]
+        matches = [n for n, line in enumerate(lines) if line.rstrip() == heading]
         if len(matches) != 1:
             fail(f"structural heading must appear exactly once ({len(matches)} occurrences): {heading}")
         positions.append(line_offsets[matches[0]])

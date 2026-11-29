@@ -120,8 +120,9 @@ and the declared protections. The report keeps the outer segment result
 independent of the embedded kernel metadata. A nonzero outer result
 leaves its segment list empty.
 
-Use the outer __TEXT descriptor to inspect where the header maps.
-Its file range must cover the outer Mach-O header and load commands
-before using its unslid VM address as placement input. The tool bounds
-the segment extents and section records. It does not establish staging
-or member ownership, interpret chains, or validate executable mappings.
+Use a unique outer `__TEXT` descriptor to inspect where the header maps.
+Before using its unslid VM address as placement input, check that the
+segment starts at file offset zero and that both its file size and VM
+size cover the entire outer Mach-O header and load commands. The tool
+bounds segment extents and section records. Staging, member ownership,
+chain interpretation, and executable mappings require separate checks.

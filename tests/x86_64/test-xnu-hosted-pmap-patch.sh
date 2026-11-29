@@ -581,7 +581,7 @@ int main(void) {
   assert(writes == 3);
 #ifdef XNU_LINUX_HOSTED_PMAP
   if (!setjmp(failure)) { pmap_ro_zone_memcpy(1, 0x7ffff8, 0, 1, 9); assert(0); }
-  if (!setjmp(failure)) { pmap_ro_zone_atomic_op(1, 0x7ffff8, 0, 9, 123); assert(0); }
+  if (!setjmp(failure)) { pmap_ro_zone_atomic_op(1, 0x7ffff9, 0, 8, 123); assert(0); }
   if (!setjmp(failure)) { pmap_ro_zone_bzero(1, 0x7ffff8, 0, 9); assert(0); }
   if (!setjmp(failure)) { pmap_ro_zone_bzero(1, UINT64_MAX, 0, 2); assert(0); }
   assert(writes == 3);

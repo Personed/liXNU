@@ -137,6 +137,19 @@ def main():
     if positions != sorted(positions):
         fail("copyable draft, readiness snapshot, checklist, and boundary are out of order")
     copyable = text[positions[0]:positions[1]]
+    checklist = text[positions[2]:positions[3]]
+    checklist_phrases = [
+        "read and analyze every upstream response to `losfair/l4h#272`",
+        "decide whether execution/events/fault/timer ownership remains relevant",
+        "split or narrow this draft if upstream asks for a smaller first design question",
+        "keep VSpace/ASID memory ownership and execution ownership as separate review requests",
+        "obtain separate explicit owner approval before posting publicly",
+        "do not reply publicly to upstream comments from this package alone",
+    ]
+    for phrase in checklist_phrases:
+        need(checklist, phrase, f"local use checklist missing required phrase: {phrase}")
+        if phrase in copyable:
+            fail(f"local checklist content is inside the copyable upstream draft: {phrase}")
     need(copyable, "Design: foreign-domain execution, event, fault, and timer ownership boundaries", "copyable draft lost the future proposal title")
     need(copyable, "### Minimum acceptance criteria before implementation", "copyable draft lost acceptance criteria")
     for local in headings[1:]:

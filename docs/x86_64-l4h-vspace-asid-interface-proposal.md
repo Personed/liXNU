@@ -28,11 +28,16 @@ The pinned transport has one global control page per dom0, not one channel per c
 1. the provider/l4h control-transport component is the only component that writes the control page, advances `seq`, signals kick, and waits for `done`;
 2. `/dev/l4hctl` becomes a userspace frontend to that same kernel transport rather than an independent owner of the page;
 3. non-lease host operations and lease operations share one global submission queue, with at most one request written to the control page at a time;
-4. once a request is written it is non-replaceable from the guest side: later requests queue instead of overwriting a request waiting for a deferred answer;
-5. a caller may cancel its wait, but cancellation never cancels or reuses the host-visible `seq`; the transport owner still consumes the terminal response before submitting the next request;
-6. lease operations carry no special priority over host-critical operations, but the queue must be FIFO enough to prevent starvation and must report queueing/backpressure errors rather than silently dropping a lease request.
+4. lease operations are non-replaceable once written and must have upstream-defined terminal completion behavior: success, bounded failure, bounded timeout, or an explicit host cancellation result. A lease request that never reaches `done` is a transport-fatal upstream defect; the provider fails closed rather than reusing its `seq`;
+5. existing non-lease operations must be classified before lease traffic is enabled. An operation that can wait indefinitely in the pin is a legacy replaceable operation: the transport may replace it only after host `taken` or before it is taken, reports local cancellation to its caller, and must never attribute a later response to the wrong seq. An operation that is not safe to replace must follow the same terminal-completion rule as lease traffic;
+6. mutating lease operations (`CREATE`, `REVOKE`, and `RELEASE`) are not caller-cancellable after submission. A thread waiting for one may be interrupted locally, but the provider completion owner still consumes the terminal response and owns any resulting cleanup. Non-mutating `INFO`/`INSPECT` waits may be canceled because their late responses transfer no resource ownership;
+7. lease operations carry no special priority over host-critical operations, but the queue must be FIFO enough to prevent starvation and must report queueing/backpressure errors rather than silently dropping a lease request.
 
 This is an upstream/provider boundary change relative to the pin. If upstream does not accept that single kernel-mediated owner and non-replacement rule, the lease interface must use an alternate upstream-defined channel rather than the dom0 control page. There is no downstream fallback in which the lease manager, `/dev/l4hctl` userspace, and other operations independently write the same page.
+
+Replacement of a legacy operation is safe only if upstream guarantees that the replaced request will never later write a response or consume the shared response area. If the host cannot guarantee that suppression, indefinite legacy operations must be made terminally completing before lease traffic is enabled, or the lease interface must use the alternate transport. Replacement is never a valid way to cancel a lease operation.
+
+The completion owner for mutating lease operations is the provider lease registry, not the thread that happened to wait for completion. If a waiter is interrupted or exits, the registry still receives the response keyed by host-visible `seq`. A successful late `CREATE` is either inserted into the registry as a valid lease or immediately revoked/released before the completion record is dropped; it must never become an ownerless lease merely because its original waiter was canceled.
 
 ## Exact upstream operation set
 
@@ -83,28 +88,30 @@ Response on success:
 |---|---|
 | `vals[0]` | `lease_id`, nonzero within the guest/host epoch |
 | `vals[1]` | `generation`, nonzero, unique for `(lease_id,generation)` reuse detection |
-| `vals[2]` | granted frame/byte capacity |
-| `vals[3]` | granted mapping capacity |
-| `vals[4]` | granted page-table capacity |
-| `vals[5]` | state, initially `RESERVED` |
-| `data[0..63]` | little-endian `l4h_vspace_lease_create_resp_v1` record defined below |
+| `vals[2]` | host-generated nonzero full 64-bit `owner_token` |
+| `vals[3]` | host-generated nonzero full 64-bit `revoke_token` |
+| `vals[4]` | state, initially `RESERVED` |
+| `vals[5]` | inline payload size in bytes, exactly 80 for interface minor 1 |
+| `data[0..79]` | little-endian `l4h_vspace_lease_create_resp_v1` record defined below |
 
-The successful `CREATE` inline payload is exactly 64 bytes in interface minor 1. All integer fields are little-endian and all reserved bytes are zero:
+The fixed `vals` carry the identifiers and cleanup tokens outside the versioned payload. This is deliberate: even if the payload layout is malformed or unknown, the provider can still use the fixed-format `REVOKE` and `RELEASE` operations to clean up a committed lease. The successful `CREATE` inline payload is exactly 80 bytes in interface minor 1. All integer fields are little-endian and all reserved bytes are zero:
 
 | Offset | Type | Meaning |
 |---:|---|---|
 | 0 | `u16` | payload layout version, exactly 1 |
-| 2 | `u16` | payload size in bytes, exactly 64 |
+| 2 | `u16` | payload size in bytes, exactly 80 |
 | 4 | `u32` | payload flags; bit 0 means root metadata is present, bit 1 means hierarchical revoke was granted, other bits zero |
-| 8 | `u64` | host-generated nonzero `owner_token` |
-| 16 | `u64` | host-generated nonzero `revoke_token` |
-| 24 | `u64` | host lease epoch used for reuse diagnostics |
-| 32 | `u64` | root reference kind: 0 = host-mediated/no root copy, 1 = provider-private root copy authorized, 2 = upstream extension; other values invalid |
-| 40 | `u64` | opaque root reference handle or slot identifier when kind 1 is granted, otherwise zero; this is not authority for the foreign domain and is never a userspace handle |
-| 48 | `u64` | granted quota class echo |
-| 56 | `u64` | upstream extension offset within the inline data area, or zero when no extension exists |
+| 8 | `u64` | granted frame/byte capacity |
+| 16 | `u64` | granted simultaneous mapping capacity |
+| 24 | `u64` | granted page-table object capacity |
+| 32 | `u64` | host lease epoch used for reuse diagnostics |
+| 40 | `u64` | root reference kind: 0 = host-mediated/no root copy, 1 = provider-private root copy authorized, 2 = upstream extension; other values invalid |
+| 48 | `u64` | opaque root reference handle or slot identifier when kind 1 is granted, otherwise zero; this is not authority for the foreign domain and is never a userspace handle |
+| 56 | `u64` | granted quota class echo |
+| 64 | `u64` | upstream extension offset within the inline data area, or zero when no extension exists |
+| 72 | `u64` | upstream extension length in bytes, zero when no extension exists |
 
-A host that does not implement the exact version-1 layout must not return success for interface minor 1. A downstream consumer validates version, size, nonzero tokens, reserved zero bits/bytes, root kind, and consistency with discovered capabilities before using the handle. Unknown layout versions or malformed root metadata fail closed and require the lease to be revoked/released if the host already committed it.
+A host that does not implement the exact version-1 layout must not return success for interface minor 1. A downstream consumer first validates fixed `vals`: nonzero lease id/generation/tokens, state `RESERVED`, and payload size 80. It then validates payload version, size, reserved zero bits/bytes, root kind, extension bounds, and consistency with discovered capabilities before using the handle. If fixed values are valid but payload validation fails, the provider must use those fixed tokens to attempt `REVOKE` and `RELEASE` before reporting create failure. If fixed values themselves are malformed or that cleanup fails, the upstream interface is not implementation-ready and the lease manager must fail closed; leaving such a lease charged is an upstream acceptance failure, not a downstream workaround.
 
 The operation is all-or-none. A failure after object allocation but before response must be rolled back by vmmgr before `done`; the client must never receive a partially usable lease. The host must reserve at least the normal per-vCPU/process VSpace minimum before admitting dynamic leases. Capacity exhaustion returns `-ENOSPC`; malformed alignment/range/class returns `-EINVAL`; policy denial returns `-EPERM`; missing upstream support returns `-ENOSYS`.
 
@@ -144,7 +151,7 @@ Request:
 | `args[2]` | full 64-bit `revoke_token` |
 | `args[3]` | full 64-bit `owner_token` |
 | `args[4]` | revocation mode: synchronous-empty-only or hierarchical-verified, intersected with discovered support |
-| `args[5]` | timeout/ordering class, or zero for upstream default |
+| `args[5]` | bits 0..15 timeout/ordering class, bits 16..47 revocation attempt number starting at 1, bits 48..63 zero |
 
 Response:
 
@@ -157,7 +164,7 @@ Response:
 | `vals[4]` | completion class: synchronous-complete, deferred-terminal, failed-nonempty, failed-timeout |
 | `vals[5]` | error/provenance code |
 
-Revocation is idempotent only when the same `(lease_id,generation,revoke_token)` repeats; replay returns the same terminal state without double-freeing. A wrong token or stale generation fails closed. Revoking capabilities is not proof that execution stopped or memory is unreachable; the provider must separately prove quiescence and memory unreachability before release.
+Revocation is idempotent only when the same `(lease_id,generation,revoke_token,attempt)` repeats; replay of that exact attempt returns the same terminal result without double-freeing or starting a second concurrent revocation. A failed revocation is not the end of the state machine: after the provider repairs the reported cause, it retries with the same tokens and the next monotonically increasing attempt number. The host must reject non-monotonic, zero, or concurrent attempt numbers without mutation. `FAILED -> REVOKING` therefore means a new accepted attempt, not reuse of the failed attempt. A wrong token or stale generation fails closed. Revoking capabilities is not proof that execution stopped or memory is unreachable; the provider must separately prove quiescence and memory unreachability before release.
 
 ### `VSPACE_LEASE_RELEASE` — final destruction/accounting release
 
@@ -229,10 +236,10 @@ These points are intentionally not frozen by this document:
 
 1. **Revocation semantics**: whether upstream implements synchronous-empty-only revocation, provider-assisted hierarchical verified revoke, or both. The downstream prototype uses synchronous-proof teardown; production mode requires an upstream decision.
 2. **Raw root privacy/copying**: whether vmmgr ever copies the root capability into a provider-private guest CNode, or whether all map/unmap/protect/flush operations remain host-mediated. A root copy is a capability delegation design question, not a downstream convenience.
-3. **Cancellation/replacement in flight**: the pinned control protocol allows a newer request to replace a request waiting for a later answer. Upstream must define whether lease operations are non-cancellable, whether replacement is rejected while lease operations are pending, or whether a cancellation/completion token exists.
-4. **Completion ordering for long revoke**: upstream must define whether deferred completion remains attached to the original `seq`, how progress is inspected, and how failure is reported if the dom0 requester exits or reboots.
+3. **Transport replacement coexistence**: whether upstream accepts the proposed lease-nonreplaceable/legacy-replaceable classification and single kernel-mediated owner, or requires an alternate transport with equivalent ordering instead.
+4. **Completion ordering for long revoke**: upstream must confirm that deferred completion remains attached to the original `seq`, define progress inspection, and define host cleanup if the whole dom0 instance exits or reboots; interruption of one waiting thread is already registry-owned and is not cancellation.
 5. **Rollback partial failure ownership**: upstream must specify which side performs rollback for host-mediated map/configure operations if this interface grows beyond create/revoke/release.
-6. Exact numeric operation assignments, quota-class values, payload layout versioning, maximum token representation, and stable/public ABI status.
+6. Exact numeric operation assignments, quota-class values, whether upstream modifies the proposed payload layout before acceptance, and stable/public ABI status.
 
 Until answered, downstream implementation must fail closed rather than infer behavior from the pin.
 
@@ -277,8 +284,11 @@ A later implementation must prove, in pinned QEMU/L4H evidence before any broade
 - no reuse of `(lease_id,generation)` after release within a host epoch;
 - revoke while execution is active cannot leave runnable foreign context or reachable memory;
 - completion ordering around `seq`, `taken`, `done`, and deferred answers, including proof that userspace `/dev/l4hctl` traffic and non-lease host operations queue through the same transport and cannot replace an in-flight lease request;
-- wait-cancellation safety: a canceled caller never cancels/reuses the host-visible `seq` and the transport consumes the terminal response before the next submission;
+- wait-cancellation/interruption safety: cancellation never cancels or reuses the host-visible `seq`; mutating lease operations remain registry-owned to terminal completion, while only non-mutating waits may be locally canceled;
 - rollback after injected partial create/revoke/memory failures leaves zero partial state;
+- interrupted or orphaned `CREATE` completion is owned by the provider lease registry and is either registered or revoked/released, never ownerless;
+- malformed fixed create values or malformed create payloads follow the defined fixed-token cleanup path or fail upstream acceptance;
+- failed revocation can be retried with monotonically increasing attempt numbers, exact-attempt replay is idempotent, and stale/non-monotonic attempts are rejected;
 - no-starvation evidence under Linux process, IPI, device, and timer traffic;
 - quiescence evidence before memory withdrawal and before release.
 

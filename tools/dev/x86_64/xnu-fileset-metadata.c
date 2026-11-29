@@ -19,7 +19,8 @@
 
 #define MAX_COLLECTION_SIZE (1ULL << 30)
 
-static void print_segment(const struct xnu_macho_x86_64_segment *segment)
+static void print_segment(const struct xnu_macho_x86_64_segment *segment,
+			  int include_protections)
 {
 	unsigned int i;
 
@@ -28,10 +29,14 @@ static void print_segment(const struct xnu_macho_x86_64_segment *segment)
 		printf("%02x", (unsigned int)segment->name[i]);
 	printf("\",\"vmaddr\":\"0x%016" PRIx64 "\",\"vmsize\":\"0x%016" PRIx64 "\","
 	       "\"fileoff\":\"0x%016" PRIx64 "\",\"filesize\":\"0x%016" PRIx64 "\","
-	       "\"section_count\":%u}",
+	       "\"section_count\":%u",
 	       (uint64_t)segment->vmaddr, (uint64_t)segment->vmsize,
 	       (uint64_t)segment->fileoff, (uint64_t)segment->filesize,
 	       segment->section_count);
+	if (include_protections)
+		printf(",\"maxprot\":%u,\"initprot\":%u,\"flags\":%u",
+		       segment->maxprot, segment->initprot, segment->flags);
+	putchar('}');
 }
 
 static void print_fixups(const struct xnu_macho_x86_64_fixup_extent *fixups)
@@ -50,7 +55,25 @@ static void print_fixups(const struct xnu_macho_x86_64_fixup_extent *fixups)
 	       (uint64_t)fixups->linkedit_fileoff, (uint64_t)fixups->linkedit_filesize);
 }
 
-static void print_fileset(const struct xnu_macho_x86_64_info *info)
+static void print_outer_segments(const unsigned char *file, unsigned long size)
+{
+	struct xnu_macho_x86_64_segment segments[XNU_MACHO_X86_64_MAX_SEGMENTS];
+	unsigned int i, count;
+	int err;
+
+	err = xnu_macho_x86_64_inspect_outer_segments(file, size, segments,
+						    XNU_MACHO_X86_64_MAX_SEGMENTS, &count);
+	printf(",\"outer\":{\"segment_result\":%d,\"segments\":[", err);
+	for (i = 0; i < count; i++) {
+		if (i)
+			putchar(',');
+		print_segment(&segments[i], 1);
+	}
+	printf("]}");
+}
+
+static void print_fileset(const struct xnu_macho_x86_64_info *info,
+			  const unsigned char *file, unsigned long size)
 {
 	unsigned int i;
 
@@ -61,6 +84,7 @@ static void print_fileset(const struct xnu_macho_x86_64_info *info)
 	       info->file_type, info->cpu_subtype, info->load_command_count,
 	       info->load_command_bytes, info->fileset_entry_count);
 	print_fixups(&info->fileset_fixups);
+	print_outer_segments(file, size);
 	printf(",\"kernel\":{\"file_type\":%u,\"cpu_subtype\":%u,"
 	       "\"load_command_count\":%u,\"load_command_bytes\":%u,"
 	       "\"fileoff\":\"0x%016" PRIx64 "\",\"vmaddr\":\"0x%016" PRIx64 "\",\"chained_fixups\":",
@@ -73,7 +97,7 @@ static void print_fileset(const struct xnu_macho_x86_64_info *info)
 	for (i = 0; i < info->kernel_entry_segment_count; i++) {
 		if (i)
 			putchar(',');
-		print_segment(&info->segments[i]);
+		print_segment(&info->segments[i], 0);
 	}
 	puts("]}}");
 }
@@ -112,7 +136,7 @@ int main(int argc, char **argv)
 		if (err)
 			printf("{\"status\":\"parser_rejected\",\"parser_result\":%d}\n", err);
 		else
-			print_fileset(&info);
+			print_fileset(&info, file, (unsigned long)size);
 	}
 	munmap((void *)file, size);
 	return fflush(stdout) == EOF || ferror(stdout) ? 2 : 0;

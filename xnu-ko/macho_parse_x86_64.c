@@ -1212,6 +1212,50 @@ static int parse_image(const void *input, unsigned long file_size,
 }
 
 #ifndef __KERNEL__
+int xnu_macho_x86_64_inspect_outer_segments(const void *input,
+					    unsigned long file_size,
+					    struct xnu_macho_x86_64_segment *segments,
+					    unsigned int capacity, unsigned int *count)
+{
+	const unsigned char *file = input;
+	struct header_region header;
+	unsigned long offset;
+	unsigned int i, used = 0;
+	int err;
+
+	if (!count)
+		return -XNU_MACHO_X86_64_PARSE_EINVAL;
+	*count = 0;
+	if (!file || !segments || !capacity)
+		return -XNU_MACHO_X86_64_PARSE_EINVAL;
+	err = parse_header_region(file, file_size, 0, &header);
+	if (err)
+		return err;
+	if (header.file_type != MH_FILESET)
+		return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
+
+	offset = header.command_off;
+	for (i = 0; i < header.ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4);
+
+		if (command == LC_SEGMENT_64) {
+			struct segment_info segment;
+
+			if (used == capacity)
+				return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
+			err = read_segment_bounds(file, file_size, offset, size, &segment);
+			if (err)
+				return err;
+			segments[used] = (struct xnu_macho_x86_64_segment){ 0 };
+			export_segment(&segments[used++], &segment);
+		}
+		offset += size;
+	}
+	*count = used;
+	return 0;
+}
+
 int xnu_macho_x86_64_inspect_hib_entry(const void *input, unsigned long file_size,
 				     struct xnu_macho_x86_64_info *out,
 				     xnu_macho_u64 *entry_fileoff)

@@ -110,3 +110,18 @@ uploads its structural report with that job's artifact. It does not inspect or
 include the separate Apple Silicon cross-build artifact.
 
 No Apple image or firmware is included in this repository.
+
+## Inspecting a primary Intel kernel collection
+
+The Tahoe OTA and Recovery audits use the read-only
+xnu-fileset-metadata helper. The outer report contains up to 24 outer
+segment descriptors in load-command order, including file/VM extents
+and the declared protections. The report keeps the outer segment result
+independent of the embedded kernel metadata. A nonzero outer result
+leaves its segment list empty.
+
+Use the outer __TEXT descriptor to inspect where the header maps.
+Its file range must cover the outer Mach-O header and load commands
+before using its unslid VM address as placement input. The tool bounds
+the segment extents and section records. It does not establish staging
+or member ownership, interpret chains, or validate executable mappings.

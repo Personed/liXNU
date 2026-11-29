@@ -178,7 +178,7 @@ def verify_boot_ranges(source, image, fileset, result):
     return positions
 
 
-def rehearse_copy(path, collection, result):
+def rehearse_copy(path, collection, result, staged_image=None):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         before = os.fstat(fd)
@@ -199,15 +199,25 @@ def rehearse_copy(path, collection, result):
         with mmap.mmap(-1, result["boot_args_fields"]["ksize"], flags=mmap.MAP_PRIVATE) as image:
             apply_placements(source, image, result)
             positions = verify_boot_ranges(source, image, collection["fileset"], result)
-
-        after = os.fstat(fd)
-        if (before.st_size, before.st_ctime_ns, before.st_mtime_ns) != (
-            after.st_size, after.st_ctime_ns, after.st_mtime_ns
-        ):
-            raise ValueError("BootKC source changed during rehearsal")
+            after = os.fstat(fd)
+            if (before.st_size, before.st_ctime_ns, before.st_mtime_ns) != (
+                after.st_size, after.st_ctime_ns, after.st_mtime_ns
+            ):
+                raise ValueError("BootKC source changed during rehearsal")
+            image_sha256 = hashlib.sha256(image).hexdigest()
+            if staged_image is not None:
+                output_fd = os.open(staged_image, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    with os.fdopen(output_fd, "wb") as output:
+                        for start in range(0, len(image), COPY_CHUNK_BYTES):
+                            output.write(image[start:start + COPY_CHUNK_BYTES])
+                except BaseException:
+                    os.unlink(staged_image)
+                    raise
 
     return {
         "source_sha256": sha256,
+        "staged_sha256": image_sha256,
         "copied_bytes": sum(p["copy_bytes"] for p in result["placements"]),
         "zero_filled_bytes": sum(p["zero_fill_bytes"] for p in result["placements"]),
         "verified_positions": positions,
@@ -218,16 +228,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inventory", type=Path, help="JSON from the Intel Tahoe OTA audit")
     parser.add_argument("--bootkc", type=Path, help="rehearse the plan using the matching BootKC file")
+    parser.add_argument("--staged-image", type=Path,
+                        help="write the verified private staging image to a new file")
     parser.add_argument("--slide", required=True, type=lambda s: int(s, 0))
     parser.add_argument("--reservation-pa", required=True, type=lambda s: int(s, 0))
     parser.add_argument("--reservation-bytes", required=True, type=lambda s: int(s, 0))
     args = parser.parse_args()
+    if args.staged_image is not None and args.bootkc is None:
+        parser.error("--staged-image requires --bootkc")
     try:
         with args.inventory.open() as stream:
             inventory = json.load(stream)
         result = plan(inventory, args.slide, args.reservation_pa, args.reservation_bytes)
         if args.bootkc is not None:
-            result["copy_rehearsal"] = rehearse_copy(args.bootkc, inventory["ota_boot_collection"], result)
+            result["copy_rehearsal"] = rehearse_copy(
+                args.bootkc, inventory["ota_boot_collection"], result, args.staged_image,
+            )
     except (OSError, KeyError, TypeError, ValueError) as exc:
         print(f"BootKC staging plan: {exc}", file=sys.stderr)
         return 1

@@ -199,6 +199,24 @@ def main():
     if positions != sorted(positions):
         fail("copyable draft, readiness snapshot, checklist, and boundary are out of order")
     copyable = text[positions[0]:positions[1]]
+    record = text[positions[2]:positions[3]]
+    record_phrases = [
+        "https://github.com/losfair/l4h/issues/272",
+        "The channel used was a new GitHub design issue",
+        "read-only check after submission found the issue open with zero comments",
+        "duplicate `### Title` and `### Status` labels were removed",
+        "Markdown headings were promoted one level",
+        "downstream validation-only references were added",
+        "bounded validation PRs #302, #305, and #308",
+        "no operation semantics, payload layout, ownership rule, acceptance criterion, evidence limitation, or technical design content was changed",
+        "Monitoring rule: check upstream issue #272",
+        "must first become read-only analysis inside liXNU",
+        "Do not reply publicly or implement based on upstream comments",
+    ]
+    for phrase in record_phrases:
+        need(record, phrase, f"submission record missing required phrase: {phrase}")
+        if phrase in copyable:
+            fail(f"submission record content is inside the copyable upstream draft: {phrase}")
     need(copyable, "Design: dynamic foreign-domain VSpace/ASID leases", "copyable draft lost the upstream proposal title")
     need(copyable, "### Minimum acceptance criteria before implementation", "copyable draft lost acceptance criteria")
     for local in headings[1:]:

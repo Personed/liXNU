@@ -170,7 +170,7 @@ Open upstream decisions: exact priority classes, whether foreign scheduling cont
 
 | Alternative | Assessment |
 |---|---|
-| Provider deadline queue/multiplexed timer service | **Recommended.** One owner programs the earliest deadline; Linux, provider waits, and foreign timers are clients. This directly solves ownership and rollback. |
+| Provider-mediated multiplexed timer service with kernel-owned state | **Recommended.** The provider mediates operations and programs the earliest deadline, but the canonical mutable queue storage is a kernel-owned sidecar as refined in `docs/x86_64-l4h-timer-state-storage-decision.md` and `docs/x86_64-l4h-timer-sidecar-contract.md`; Linux, provider waits, and foreign timers are clients. This directly solves ownership and rollback without provider-owned writable globals. |
 | Helper TCB/notification timer per foreign domain | Isolates some state but costs threads/scheduling contexts and still needs priority, rollback, and fan-in design. It also does not protect the existing shared vCPU timer from other users. |
 | Save/overwrite/restore by module | Valid only for short controlled probe windows, as #256/#258 demonstrated. Not production-safe. |
 
@@ -184,7 +184,7 @@ foreign_timer_ack(timer_handle, generation) -> accepts expiry
 foreign_timer_destroy(timer_handle) -> after cancel/drain
 ```
 
-The provider keeps per-vCPU ordered deadlines in the same TSC time base as the pinned timer path. Only the earliest deadline is programmed into `seL4_TCB_SetTimer`. Expiry is routed to the owning client and becomes an attributed foreign event when the client is foreign. Linux clockevent expiry remains owned by Linux. Provider internal waits are anonymous short-lived clients or use a separate internal priority class.
+The provider operates per-vCPU ordered deadline state stored in the kernel-owned sidecar, in the same TSC time base as the pinned timer path. Only the earliest deadline is programmed into `seL4_TCB_SetTimer`. Expiry is routed to the owning client and becomes an attributed foreign event when the client is foreign. Linux clockevent expiry remains owned by Linux. Provider internal waits are anonymous short-lived clients or use a separate internal priority class.
 
 Coalescing and ordering rules:
 
@@ -211,7 +211,7 @@ For a first more robust experimental mediation lane, the minimum upstream surfac
 
 1. attributed foreign-event preservation/routing in the existing notification word;
 2. a provider-integrated scheduling policy hook sufficient to prevent ad hoc `SC_U` misuse, even if initially fixed-priority and pinned;
-3. multiplexed timer ownership for at least one foreign timer per domain;
+3. provider-mediated multiplexed timer ownership, backed by kernel-owned sidecar state, for at least one foreign timer per domain;
 4. bounded host-mediated VSpace lease semantics layered on the existing finite pool, with explicit capacity and revocation accounting.
 
 Full production additionally requires dynamic/scalable VSpace+ASID allocation, multi-domain quotas and fairness policy, delivery while no supervisor is active, migration or explicit no-migration semantics, repeated create/destroy without leaks, stress under Linux IPI/device/timer traffic, and physical-host validation. Neither subset is an ABI freeze or XNU integration.

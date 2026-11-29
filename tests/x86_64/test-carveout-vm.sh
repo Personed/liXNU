@@ -9,8 +9,8 @@ fi
 kdir=$(cd "$1" && pwd)
 profile=$2
 case "$profile" in
-  small) bytes=2097152 ;;
-  full) bytes=134217728 ;;
+  small) bytes=2097152; guest_mib=768 ;;
+  full) bytes=134217728; guest_mib=1536 ;;
   *) echo "invalid carveout profile: $profile" >&2; exit 2 ;;
 esac
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -43,6 +43,7 @@ make -C "$kdir" ARCH=x86_64 M="$stage/module" CONFIG_DEBUG_INFO_BTF_MODULES= mod
 cc -std=c11 -Wall -Wextra -Werror -I "$repo/xnu-ko" \
   "$repo/tests/x86_64/carveout-probe/check_bootkc_layout.c" \
   "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout}.c -o "$stage/check-layout"
+"$stage/check-layout" --boundary
 install -m 0755 "$busybox" "$stage/rootfs/bin/busybox"
 install -m 0644 "$stage/module/carveout_probe.ko" "$stage/rootfs/carveout_probe.ko"
 printf '%s\n' "$bytes" > "$stage/rootfs/bytes"
@@ -87,7 +88,7 @@ chmod 0755 "$stage/rootfs/init"
   find . -print0 | cpio --null --create --format=newc --owner=0:0
 ) | gzip -n > "$stage/initrd.gz"
 
-if ! timeout 180 qemu-system-x86_64 -machine q35 -accel tcg -smp 1 -m 768 \
+if ! timeout 180 qemu-system-x86_64 -machine q35 -accel tcg -smp 1 -m "$guest_mib" \
   -nodefaults -display none -serial stdio -monitor none -no-reboot \
   -kernel "$kernel" -initrd "$stage/initrd.gz" \
   -append 'console=ttyS0 rdinit=/init panic=1 loglevel=7' > "$stage/serial.log" 2>&1; then
@@ -95,9 +96,13 @@ if ! timeout 180 qemu-system-x86_64 -machine q35 -accel tcg -smp 1 -m 768 \
   exit 1
 fi
 tr -d '\r' < "$stage/serial.log" > "$stage/serial.txt"
+if ! grep -Fx LIXNU_CARVEOUT_VM_PASS "$stage/serial.txt" >/dev/null ||
+   ! grep -F 'reboot: Power down' "$stage/serial.txt" >/dev/null; then
+  cat "$stage/serial.txt" >&2
+  echo "VM did not report the carveout pass and power-down markers" >&2
+  exit 1
+fi
 grep -E 'LIXNU_CARVEOUT|reboot: Power down' "$stage/serial.txt"
-grep -Fx LIXNU_CARVEOUT_VM_PASS "$stage/serial.txt" >/dev/null
-grep -F 'reboot: Power down' "$stage/serial.txt" >/dev/null
 
 mapfile -t events < <(sed -n 's/^.*LIXNU_CARVEOUT \(.*\)$/\1/p' "$stage/serial.txt")
 # Some insmod implementations retry a rejected finit_module via init_module.

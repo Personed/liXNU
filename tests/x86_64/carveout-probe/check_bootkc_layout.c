@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Placement dimensions from the 25G342 OTA BootKC in #278. */
 #define IMAGE_BYTES 0x4078000U
@@ -28,22 +29,8 @@ static unsigned long parse_value(const char *text)
 	return value;
 }
 
-int main(int argc, char **argv)
+static int check_layout(unsigned long base, unsigned long bytes, int expected)
 {
-	unsigned long base, bytes;
-	int result, expected;
-
-	if (argc != 3) {
-		fprintf(stderr, "usage: %s PHYSICAL_BASE ALLOCATED_BYTES\n", argv[0]);
-		return 2;
-	}
-	base = parse_value(argv[1]);
-	bytes = parse_value(argv[2]);
-	if (!base || base % SMALL_BYTES || base > MAX_BASE ||
-	    (bytes != SMALL_BYTES && bytes != FULL_BYTES)) {
-		fprintf(stderr, "unexpected carveout base=%#lx bytes=%lu\n", base, bytes);
-		return 1;
-	}
 	const struct xnu_x86_boot_args args = {
 		.Version = 2, .Revision = 1, .efiMode = 64,
 		.kaddr = base + 0x100000, .ksize = IMAGE_BYTES, .kslide = base,
@@ -59,10 +46,33 @@ int main(int argc, char **argv)
 		.bootstrap_bytes = BOOTSTRAP_BYTES, .hib_bytes = HIB_BYTES,
 		.idle_kernel_pt_pages = NKPT,
 	};
+	int result = xnu_x86_boot_layout_validate(&args, &layout);
 
-	result = xnu_x86_boot_layout_validate(&args, &layout);
-	expected = bytes == FULL_BYTES ? 0 : -ERANGE;
 	printf("LIXNU_CARVEOUT layout base=%#lx bytes=%lu result=%d expected=%d\n",
 	       base, bytes, result, expected);
 	return result != expected;
+}
+
+int main(int argc, char **argv)
+{
+	unsigned long base, bytes;
+
+	if (argc == 2 && !strcmp(argv[1], "--boundary")) {
+		int at_limit = check_layout(MAX_BASE, FULL_BYTES, 0);
+		int above_limit = check_layout(MAX_BASE + SMALL_BYTES, FULL_BYTES, -ERANGE);
+
+		return at_limit || above_limit;
+	}
+	if (argc != 3) {
+		fprintf(stderr, "usage: %s PHYSICAL_BASE ALLOCATED_BYTES | --boundary\n", argv[0]);
+		return 2;
+	}
+	base = parse_value(argv[1]);
+	bytes = parse_value(argv[2]);
+	if (!base || base % SMALL_BYTES || base > MAX_BASE ||
+	    (bytes != SMALL_BYTES && bytes != FULL_BYTES)) {
+		fprintf(stderr, "unexpected carveout base=%#lx bytes=%lu\n", base, bytes);
+		return 1;
+	}
+	return check_layout(base, bytes, bytes == FULL_BYTES ? 0 : -ERANGE);
 }

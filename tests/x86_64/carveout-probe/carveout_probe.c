@@ -3,6 +3,7 @@
 #include <linux/gfp.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/topology.h>
 #include <linux/sizes.h>
 #include <asm/io.h>
 
@@ -41,7 +42,7 @@ static int __init carveout_probe_init(void)
 #ifdef HAVE_CONTIG_PAGES
 		{
 			struct page *page = alloc_contig_pages(bytes >> PAGE_SHIFT,
-							       flags, NUMA_NO_NODE, NULL);
+						       flags, numa_mem_id(), NULL);
 
 			if (page)
 				memory = page_address(page);
@@ -83,3 +84,4 @@ static int __init carveout_probe_init(void)
 module_init(carveout_probe_init);
 module_exit(release_owned_pages);
 MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Probe Linux-owned x86 physical reservations in a test VM");

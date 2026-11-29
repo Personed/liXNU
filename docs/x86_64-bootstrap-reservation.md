@@ -48,7 +48,12 @@ an injected zero address ceiling, then acquire and release pages twice and
 power down the VM. The module writes, checks, and restores distinct bytes at
 the endpoints of each successful allocation.
 
-The tests use a 768 MiB QEMU TCG Linux VM. They establish allocation, cleanup,
-and the layout arithmetic for their profiles. A bounded boot-time lease,
-staging the BootKC into Linux-owned pages, and native hardware boot require
-separate validation.
+The QEMU TCG guests use 1,536 MiB for the full profile and 768 MiB for the
+small profile. The full profile passes a valid local memory node to the
+allocator and tests repeated 128 MiB requests with room for fragmentation.
+The layout validator separately tests that the 2 MiB aligned base
+`0x3a400000` passes with the measured image dimensions and `NKPT=500`, and
+that the next aligned base returns `-ERANGE`. The guest measurements cover
+allocation and cleanup for these specific profiles. A bounded boot-time
+lease, staging the BootKC into Linux-owned pages, and native hardware boot
+require separate validation.

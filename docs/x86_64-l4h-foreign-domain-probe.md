@@ -12,7 +12,7 @@ Pinned upstream evidence: `losfair/l4h` commit `69c0a8d24d2c0e6d830ff515b79f71c2
 
 The overlay appends three GPL-exported experimental provider operations. All three ownership operations act on the **current** vCPU only: callers that manage another vCPU must execute on or bind a thread to that target vCPU before claiming, releasing, or collecting its bits. They are: `l4h_foreign_events_claim(mask, owner)`, `l4h_foreign_events_release(mask, owner)`, and `l4h_foreign_events_collect_owned(mask, owner, out)`. In this experiment a **logical owner** is a nonzero cooperative byte selected downstream for a foreign bit on a particular vCPU; the harness uses owner `bit_index+1` (owners 1/2/3 for bits 32/33/34). Claim and release are compare/exchange-backed all-or-none operations over the requested mask; colliding ownership, invalid masks, zero or oversized owners, wrong-owner release, and wrong-owner collection fail closed without mutation or consumption. Collection is strict: every requested bit must be owned by the caller before the owner can collect it. The earlier `l4h_foreign_events_collect(mask)` remains only as compatibility for unclaimed bits; once a bit is claimed it cannot observe or consume that bit. This is not capability security or a production registry: owner bytes are cooperative identifiers, a bit must be claimed before it is signaled, ownership release/reclaim is not synchronized with arbitrary concurrent consumers, and the small byte namespace has no upstream authority or revocation model. A caller racing the bounded transfer from `ntfn_pending` to `foreign_pending` can miss temporarily and must retry; the bit is level state and is not lost. This is not upstream acceptance, an ownership/registry/quota interface suitable for production, a stable ABI, or production event multiplexing/delivery; an owner must actively collect the bits.
 
-The ownership harness now performs negative validation in addition to the positive owner-collection path. On the single-domain vCPU it rejects zero masks, bits outside 32–39, owner zero, and owners above `0xff` for claim/release/owned collection, verifying that invalid input mutates neither owner bytes nor pending bits. It verifies legacy collection only for an unclaimed bit; after the bit is claimed and then signaled, legacy collection can no longer observe or consume it while owner collection can. Using harness-local bits 35/36, it verifies strict multi-bit all-or-none behavior: a partial collision mutates no bit in the mask, wrong-owner multi-bit release does not mutate ownership, wrong-owner collection does not consume pending bits, and a partially owned mask fails without consumption. During the bounded two-domain concurrency phase, both foreign vCPUs simultaneously claim the same harness-local bit 37 with distinct owners and rendezvous while both claims remain active; this validates per-vCPU owner-byte isolation for the experimental overlay. Stale signaling before claim remains outside the supported experimental contract rather than a defined production behavior. These are negative/hardening tests only, not capability security, a production registry, quota enforcement, or stable ABI.
+The ownership harness now performs negative validation in addition to the positive owner-collection path. On the single-domain vCPU it rejects zero masks, bits outside 32–39, owner zero, and owners above `0xff` for claim/release/owned collection, verifying independently that the API fails and that neither owner bytes nor pending bits change. It also rejects mixed masks containing one valid harness-local bit plus either invalid bit 31 or invalid bit 40 for claim, release, owner collection, and legacy collection; the valid bit is explicitly owned or pending where needed so an implementation cannot pass by silently filtering the invalid bit. It verifies legacy collection only for an unclaimed bit; after the bit is claimed and then signaled, legacy collection can no longer observe or consume it while owner collection can and does consume it. Using harness-local bits 35/36, it verifies strict multi-bit all-or-none behavior: a partial collision mutates no bit in the mask, wrong-owner multi-bit release does not mutate ownership, wrong-owner collection does not consume pending bits, a mixed-owner multi-bit release is rejected without changing either owner byte, and a partially owned mask fails without consumption. During the bounded two-domain concurrency phase, both foreign vCPUs simultaneously claim the same harness-local bit 37 with distinct owners and rendezvous while both claims remain active; this validates per-vCPU owner-byte isolation for the experimental overlay. Stale signaling before claim remains outside the supported experimental contract rather than a defined production behavior. These are negative/hardening tests only, not capability security, a production registry, quota enforcement, or stable ABI.
 
 `tests/x86_64/l4h-foreign-domain/fdrt_main.c` and `fdrt_user.S` form the first synthetic runtime probe. The runtime probe:
 
@@ -100,33 +100,19 @@ This harness is intentionally outside normal CI because it downloads and builds 
 
 ## Validated local result
 
-On 2026-11-29 the hardened experimental foreign-event ownership harness completed end-to-end **twice consecutively** in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and three dom0 vCPUs. The runtime/harness implementation content was validation head `4ce44360bebedd0079bd436a6defd00fb2ab278a`; this documentation note is added by a later docs-only commit. Both repetitions printed `L4H_REAL_RUNTIME_PROBE_PASS`; neither QEMU log contained `FDRT: FAIL`, kernel warnings, use-after-free, or refcount diagnostics. Each run contained one `FDRT: foreign invalid input rejected`, one `FDRT: foreign legacy unclaimed compatibility PASS`, one `FDRT: foreign multi-bit all-or-none PASS`, and two `FDRT: foreign same-bit vCPU isolation PASS` markers, alongside the existing ownership lifecycle, wrong-owner/non-owner, generic-poll preservation, machine-ABI, lifecycle/capacity/cancellation/rollback/concurrency regressions. The hardening cases proved independent rejection of invalid masks/owners, no mutation or consumption on invalid/wrong-owner/partial-owner operations, explicit consumption on positive legacy/owner collection, strict multi-bit all-or-none ownership behavior, and simultaneous same-bit ownership on distinct vCPUs. This remains experimental hardening evidence only, not production ownership enforcement, capability security, stable ABI, scheduling, timer multiplexing, VSpace ownership, XNU evidence, production use, or physical-host support.
+On 2026-11-29 the hardened experimental foreign-event ownership harness completed end-to-end **twice consecutively** in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and three dom0 vCPUs. The runtime/harness implementation content was validation head `c1ad3ac1bbee8d3265da63a47e95ff6e8703da24`; this documentation note is added by a later docs-only commit. Both repetitions printed `L4H_REAL_RUNTIME_PROBE_PASS`; neither QEMU log contained `FDRT: FAIL`, kernel warnings, use-after-free, or refcount diagnostics. Each run contained one `FDRT: foreign invalid input rejected`, one `FDRT: foreign legacy unclaimed compatibility PASS`, one `FDRT: foreign multi-bit all-or-none PASS`, and two `FDRT: foreign same-bit vCPU isolation PASS` markers, alongside the existing ownership lifecycle, wrong-owner/non-owner, generic-poll preservation, machine-ABI, lifecycle/capacity/cancellation/rollback/concurrency regressions. The hardening cases proved independent rejection of invalid masks/owners, mixed valid+invalid masks for claim/release/legacy/owned collection, no mutation or consumption on invalid/wrong-owner/partial-owner operations, mixed-owner multi-bit release rejection, explicit consumption on positive legacy/owner collection, strict multi-bit all-or-none ownership behavior, and simultaneous same-bit ownership on distinct vCPUs. Earlier validation heads `244fa002cc827e4da8405cbd5e3bae6c82287d03`, `4ce44360bebedd0079bd436a6defd00fb2ab278a`, and `b727cdb01b659ae30043867d538808bfa70b8217` were superseded during review and are not acceptance evidence for this head. This remains experimental hardening evidence only, not production ownership enforcement, capability security, stable ABI, scheduling, timer multiplexing, VSpace ownership, XNU evidence, production use, or physical-host support.
 
-On 2026-11-29 the experimental foreign-event ownership harness completed end-to-end **twice consecutively** in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and three dom0 vCPUs. The runtime/harness implementation content was validation head `244fa002cc827e4da8405cbd5e3bae6c82287d03`; this documentation note is added by a later docs-only commit. That validation head includes the non-vacuous release/reclaim sequence, batched host sparse-checkout validation, and corrected owned-collection documentation. Both repetitions printed `L4H_REAL_RUNTIME_PROBE_PASS` and neither QEMU log contained `FDRT: FAIL`, kernel warnings, use-after-free, or refcount diagnostics. Each run contained 50 successful claim/collision/release/reclaim steps and 31 wrong-owner/non-owner rejection checks before owner collection. Single-domain positive evidence in the second run used owner 3 for bit 34 in `FDRT: foreign bit preserved across generic poll cpu=0 foreign=400000000` followed by `FDRT: sd foreign probe observed cpu=0 pending=400000000 foreign=400000000`; the foreign bit survived the deliberate generic poll and was observed through `l4h_foreign_events_collect_owned()` on the current vCPU. Multi-domain bits 32/33 were likewise claimed, negatively checked against wrong-owner and unowned collection, and consumed by their logical owners rather than direct foreign-bit clearing.
-
-Both runs contained positive attribution evidence for every multi-domain probe, for example:
-
-```text
-FDRT: md foreign probe signal sent cpu=0 target=1 badge=100000000
-FDRT: md foreign probe observed cpu=1 pending=100000000 foreign=100000000
-FDRT: md foreign probe signal sent cpu=0 target=2 badge=200000000
-FDRT: md foreign probe observed cpu=2 pending=200000000 foreign=200000000
-```
-
-They also contained the intended negative Linux-IPI evidence before attribution, showing that a reasoned Linux IPI remained pending/deferred and was not counted as a probe:
-
-```text
-FDRT: md linux IPI deferred cpu=1 pending=2 reasons=2
-FDRT: md linux IPI deferred cpu=2 pending=2 reasons=2
-```
-
-The required pass markers included:
+Both runs contained positive attribution evidence for every multi-domain probe. The controlled foreign bits 32/33 were observed through the owned collection path even when ordinary Linux IPI bits were also pending; reasoned Linux IPIs were deferred and not counted as probe evidence. The required pass markers included:
 
 ```text
 FDRT: SDK 6.18.65-l4h
 l4h_fdprobe: PASS capability-probe
 FDRT: fpu PASS
 FDRT: fsgs PASS
+FDRT: foreign invalid input rejected
+FDRT: foreign legacy unclaimed compatibility PASS
+FDRT: foreign multi-bit all-or-none PASS
+FDRT: foreign same-bit vCPU isolation PASS
 FDRT: foreign claim/collision/release/reclaim PASS
 FDRT: foreign wrong-owner/non-owner rejected
 FDRT: foreign bit preserved across generic poll
@@ -134,26 +120,11 @@ FDRT: cross-vcpu preempt PASS
 FDRT: timer PASS
 FDRT: syscall/fault/resume PASS
 FDRT: user exception PASS
-FDRT: multi-domain lifecycle stress PASS cycles=8
-FDRT: md vspace exhaustion PASS lent=61 reserved_cpus=3
-FDRT: multi-domain vspace capacity PASS lent=61
-FDRT: multi-domain preempted cancel PASS cycles=4 vspaces=61
+FDRT: multi-domain lifecycle stress PASS
+FDRT: multi-domain vspace capacity PASS
+FDRT: multi-domain preempted cancel PASS
 FDRT: multi-domain rollback PASS
 FDRT: multi-domain concurrency PASS
 FDRT: multi-domain PASS
 FDRT: PASS
 ```
-
-The runs also showed the pinned FPU transfer size as 832 bytes. Cleanup/residue checks and exact pre/post borrowed-VSpace capacity recovery passed after the minted notification caps and their tracked slots were rolled back with the rest of each domain. This validates only the small synthetic module-visible machine-ABI, lifecycle/capacity/cancellation, bounded two-domain evidence, and minimal experimental foreign-event logical-ownership/retrieval semantics above. It does not establish a stable machine ABI or stable foreign-event ABI; it does not cover byte-exact slot/object/frame counters, AVX/AVX-512 or feature negotiation, independent VSpace ownership, production scheduling/priority or general IPI/event multiplexing semantics, production ownership registration/enforcement or quotas, guaranteed delivery when no supervisor is active, a private timer/clockevent ownership API, production concurrent FKI integration, XNU compatibility, production use, or physical-host support.
-
-Earlier, on 2026-11-28 the simplified cross-vCPU harness completed end-to-end in the Debian-trixie Docker environment on an x86_64 Linux host using QEMU 10.0.13 TCG, upstream pin `69c0a8d24d2c0e6d830ff515b79f71c28baac9a9`, Linux `6.18.65-l4h`, upstream `xapic-nopcid`, and two dom0 vCPUs. The runtime/harness content was the tree at validation commit `8f8849ed221cf762585662c70141f2c54cf7e1dc`; this documentation note is added by a later docs-only commit. The harness printed `L4H_REAL_RUNTIME_PROBE_PASS` and the QEMU log contained all required markers:
-
-```text
-FDRT: SDK 6.18.65-l4h
-l4h_fdprobe: PASS capability-probe
-FDRT: cross-vcpu preempt PASS
-FDRT: syscall/fault/resume PASS
-FDRT: PASS
-```
-
-This validates only the small synthetic module-visible runtime path above. It does not close independent-VSpace, scheduling/priority, production cross-vCPU IPI semantics, concurrent-FKI, XNU, production, or physical-host gaps.

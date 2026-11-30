@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 import hashlib
+import json
 from pathlib import Path
 import plistlib
 import runpy
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 
@@ -90,6 +92,49 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         invalid = patch_entry(b"target-signature", minimum="25.0")
         with self.assertRaisesRegex(AUDIT["AuditError"], "invalid AMD patch minimum"):
             self.census([invalid])
+
+    def test_boot_collection_inspection_embeds_the_signature_census(self):
+        banner = (
+            b"Darwin Kernel Version 25.7.3: Mon Nov 30 00:00:00 UTC 2026; "
+            b"root:xnu-12377.161.15.701.48~2/RELEASE_X86_64\0"
+        )
+        kernel = banner + b"target-signature"
+        segment = {
+            "name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),
+            "fileoff": "0x0000000000000000",
+            "filesize": f"0x{len(kernel):016x}",
+            "vmsize": f"0x{len(kernel):016x}",
+        }
+        fileset = {
+            "status": "accepted",
+            "parser_result": 0,
+            "kernel": {"segments": [segment]},
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive_path = root / "fixture.zip"
+            with zipfile.ZipFile(archive_path, "w") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], kernel)
+            patches = root / "patches.plist"
+            patches.write_bytes(plistlib.dumps({
+                "Kernel": {"Patch": [patch_entry(b"target-signature")]},
+            }))
+            with zipfile.ZipFile(archive_path) as archive, \
+                 mock.patch.dict(AUDIT_GLOBALS, {
+                     "AMD_VANILLA_PATCHES_SHA256": hashlib.sha256(patches.read_bytes()).hexdigest(),
+                 }), \
+                 mock.patch("subprocess.run", return_value=mock.Mock(stdout=json.dumps(fileset))):
+                report = {}
+                AUDIT["inspect_boot_collection"](
+                    archive, Path("synthetic-inspector"), report,
+                    expected_size=len(kernel), audit_kernel_identity=True,
+                    amd_vanilla_patches=patches,
+                )
+
+        self.assertEqual(report["embedded_kernel_identity"]["darwin_release"], "25.7.3")
+        census = report["amd_vanilla_patch_signature_census"]
+        self.assertEqual(census["status"], "all_signatures_present")
+        self.assertEqual(census["bootkc_sha256"], report["sha256"])
 
     def test_malformed_patch_container_fails_closed(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -171,6 +171,20 @@ class TahoeHibSectionPairTests(unittest.TestCase):
         self.assertNotIn("window_sha256", entry)
         self.assertEqual(report["entry_comparison"]["common_prefix_bytes"], 0)
 
+    def test_missing_entry_metadata_is_not_reported_as_equal(self):
+        comparison = AUDIT._entry_comparison({}, {})
+        self.assertIsNone(comparison["same_declared_rip"])
+        self.assertIsNone(comparison["same_section"])
+        self.assertIsNone(comparison["same_common_prefix"])
+        self.assertIsNone(comparison["exact_window_bytes_match"])
+
+        one_sided = AUDIT._entry_comparison(
+            {"declared_rip": "0xffffff8000100000", "section": "__HIB,__text"},
+            {},
+        )
+        self.assertIsNone(one_sided["same_declared_rip"])
+        self.assertIsNone(one_sided["same_section"])
+
     def test_does_not_fingerprint_segment_bytes_outside_a_section(self):
         image = make_bootkc(outer_bytes=b"O" * 64, outer_rip=0xFFFFFF8000100020)
         parsed = AUDIT.parse_macho(image, 0, AUDIT.MH_FILESET)
@@ -197,7 +211,7 @@ class TahoeHibSectionPairTests(unittest.TestCase):
 
     def test_pinned_profile_requires_complete_executable_entry_windows(self):
         bootkc = make_bootkc(outer_bytes=b"O" * 64, outer_initprot=5)
-        kdk = make_kdk(section_bytes=b"K" * 64, initprot=5)
+        kdk = make_kdk(section_bytes=b"K" * 64, initprot=3)
         with patch.object(AUDIT, "BOOTKC_BYTES", len(bootkc)), \
              patch.object(AUDIT, "BOOTKC_SHA256", hashlib.sha256(bootkc).hexdigest()), \
              patch.object(AUDIT, "KDK_KERNEL_BYTES", len(kdk)), \
@@ -211,12 +225,35 @@ class TahoeHibSectionPairTests(unittest.TestCase):
                 report["entry_points"]["kdk_kernel_development"]["window_status"],
                 "complete",
             )
+            self.assertEqual(
+                report["entry_points"]["kdk_kernel_development"]["segment_initprot"],
+                3,
+            )
+            self.assertFalse(
+                report["entry_points"]["kdk_kernel_development"]["segment_executable"]
+            )
 
             short_bootkc = make_bootkc(outer_bytes=b"O" * 16, outer_initprot=5)
             with patch.object(AUDIT, "BOOTKC_BYTES", len(short_bootkc)), \
                  patch.object(AUDIT, "BOOTKC_SHA256", hashlib.sha256(short_bootkc).hexdigest()):
                 with self.assertRaisesRegex(AUDIT.AuditError, "no complete executable __HIB window"):
                     AUDIT.inspect_pair(short_bootkc, kdk, require_pinned_inputs=True)
+
+            non_executable_bootkc = make_bootkc(
+                outer_bytes=b"O" * 64,
+                outer_initprot=3,
+            )
+            with patch.object(AUDIT, "BOOTKC_BYTES", len(non_executable_bootkc)), \
+                 patch.object(
+                     AUDIT,
+                     "BOOTKC_SHA256",
+                     hashlib.sha256(non_executable_bootkc).hexdigest(),
+                 ):
+                with self.assertRaisesRegex(
+                    AUDIT.AuditError,
+                    "outer BootKC LC_UNIXTHREAD RIP has no complete executable __HIB window",
+                ):
+                    AUDIT.inspect_pair(non_executable_bootkc, kdk, require_pinned_inputs=True)
 
     def test_accepts_some_instructions_and_non_executable_hib_segments(self):
         report = self.inspect(bootkc=make_bootkc(), kdk=make_kdk(initprot=3))

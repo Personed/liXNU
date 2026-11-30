@@ -118,6 +118,17 @@ int xnu_x86_boot_kc_validate_primary_target(
  * source bytes to the same immutable collection; verifies staged bytes and
  * full page-table ownership; and retains all inputs until use. This bounded
  * read-only preflight neither applies fixups nor establishes entry/recovery. */
+/* The counted variant writes validated_words only after complete success;
+ * when supplied, it must point to separate writable storage, not an input. */
+int xnu_x86_boot_kc_validate_primary_chains_count(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *segments, unsigned int segment_count,
+	const void *collection, unsigned long collection_bytes,
+	xnu_boot_u64 *validated_words);
 int xnu_x86_boot_kc_validate_primary_chains(
 	const struct xnu_x86_boot_args *args,
 	const struct xnu_x86_boot_layout *layout,

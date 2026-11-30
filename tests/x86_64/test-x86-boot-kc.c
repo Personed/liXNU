@@ -479,6 +479,7 @@ int main(int argc, char **argv)
 		unsigned char saved_fixups[80], saved_hib[17], saved_split[8];
 		unsigned char *payload = collection + FIXUPS_FILEOFF;
 		unsigned char *starts = payload + 28, *record = starts + 20;
+		xnu_boot_u64 validated_words = 0;
 
 		memcpy(saved_fixups, payload, sizeof(saved_fixups));
 		memcpy(saved_hib, collection + HIB_FILEOFF, sizeof(saved_hib));
@@ -503,13 +504,18 @@ int main(int argc, char **argv)
 		/* The format-11 next field advances in bytes, even when unaligned. */
 		put_u64(collection + HIB_FILEOFF, 9ULL << 51);
 		put_u64(collection + HIB_FILEOFF + 9, 0);
-		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+		assert(xnu_x86_boot_kc_validate_primary_chains_count(&args, &layout, &snapshot,
 							       &observed_layout, OUTER_TEXT_VA, outer,
-							       outer_count, collection, sizeof(collection)) == 0);
+							       outer_count, collection, sizeof(collection),
+							       &validated_words) == 0);
+		assert(validated_words == 2);
 		put_u64(collection + HIB_FILEOFF + 9, 1ULL << 63);
-		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+		validated_words = 99;
+		assert(xnu_x86_boot_kc_validate_primary_chains_count(&args, &layout, &snapshot,
 							       &observed_layout, OUTER_TEXT_VA, outer,
-							       outer_count, collection, sizeof(collection)) == -EOPNOTSUPP);
+							       outer_count, collection, sizeof(collection),
+							       &validated_words) == -EOPNOTSUPP);
+		assert(validated_words == 99);
 		put_u64(collection + HIB_FILEOFF + 9, 0);
 		put_u64(collection + HIB_FILEOFF, 1ULL << 63);
 		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,

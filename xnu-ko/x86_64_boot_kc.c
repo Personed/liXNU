@@ -405,14 +405,15 @@ static xnu_boot_u64 kc_read64(const unsigned char *p)
 	return (xnu_boot_u64)kc_read32(p) | ((xnu_boot_u64)kc_read32(p + 4) << 32);
 }
 
-int xnu_x86_boot_kc_validate_primary_chains(
+int xnu_x86_boot_kc_validate_primary_chains_count(
 	const struct xnu_x86_boot_args *args,
 	const struct xnu_x86_boot_layout *layout,
 	const struct xnu_x86_page_table_snapshot *snapshot,
 	const struct xnu_macho_x86_64_info *fileset,
 	xnu_boot_u64 outer_text_vmaddr,
 	const struct xnu_macho_x86_64_segment *segments, unsigned int segment_count,
-	const void *collection, unsigned long collection_bytes)
+	const void *collection, unsigned long collection_bytes,
+	xnu_boot_u64 *validated_words)
 {
 	const unsigned char *source = collection, *payload, *starts;
 	const struct xnu_macho_x86_64_fixup_extent *fixups;
@@ -537,5 +538,23 @@ int xnu_x86_boot_kc_validate_primary_chains(
 			}
 		}
 	}
-	return records && words ? 0 : -ENOEXEC;
+	if (!records || !words)
+		return -ENOEXEC;
+	if (validated_words)
+		*validated_words = words;
+	return 0;
+}
+
+int xnu_x86_boot_kc_validate_primary_chains(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *segments, unsigned int segment_count,
+	const void *collection, unsigned long collection_bytes)
+{
+	return xnu_x86_boot_kc_validate_primary_chains_count(args, layout, snapshot,
+		fileset, outer_text_vmaddr, segments, segment_count, collection,
+		collection_bytes, NULL);
 }

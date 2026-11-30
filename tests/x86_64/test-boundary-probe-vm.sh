@@ -203,6 +203,7 @@ run_probe_vm() {
   local cpu="$2"
   local log="$3"
   local qemu_status
+  local vcpu
 
   set +e
   timeout 300 qemu-system-x86_64 -machine q35 -accel "$accel" -cpu "$cpu" -smp 2 -m 1024 \
@@ -224,6 +225,12 @@ run_probe_vm() {
     echo "disposable VM did not report the task-continuation success marker ($accel)" >&2
     exit 1
   }
+  for vcpu in 0 1; do
+    grep -Fq "x86-boundary-probe: cpu $vcpu Linux deadline delivered after restore" "$log" || {
+      echo "disposable VM did not observe a restored Linux timer callback on CPU $vcpu ($accel)" >&2
+      exit 1
+    }
+  done
   grep -Fq 'reboot: Power down' "$log" || {
     echo "disposable VM did not power down cleanly ($accel)" >&2
     exit 1

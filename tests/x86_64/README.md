@@ -122,6 +122,13 @@ setting `X86_BOUNDARY_ALLOW_KVM_ONLY=1` skips the unsupported TCG profile and in
 the KVM/host run. That explicit fallback is complementary local validation only; it is not a
 substitute for the CI TCG profile.
 
+For the normal-return case on each vCPU, the probe arms a due Linux high-resolution
+timer with local IRQs masked. It checks that the timer remains queued through the stack
+switch and host-state validation. After restoring IRQs, the probe requires exactly one
+callback on the selected CPU with the restored-state marker set. It drains the timer
+before freeing the callback state. This exercises the existing Linux timer and IRQ path
+in the disposable VM.
+
 The boundary-probe and exception-recovery disposable VMs use the Linux `no5lvl` boot parameter because version 1 of the control contract is explicitly four-level; this fixture constraint is not evidence that the contract supports five-level paging hosts. The boundary probe also exercises the validation-only FKI control-block and transaction-state models around the
 same normal-return and software-abort calls. The test builds a synthetic `HOST_BOUND_SHIM`/`ENTER` object from live
 host control state plus probe-owned XSAVE and alternate-stack memory, validates it, and requires the synthetic state

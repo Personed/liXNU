@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "x86_64_boot_layout.h"
 #include "x86_64_boot_memory_map.h"
 
 #define PAGE_SIZE 4096ULL
@@ -125,11 +126,76 @@ static void test_region_capacity(void)
 	assert(validate_owned(ranges, 129) == -E2BIG);
 }
 
+static void test_build_owned(void)
+{
+	const uint64_t bootstrap_bytes = 0x210000;
+	const uint64_t conventional_pa = OWNED_START + 5 * PAGE_SIZE + bootstrap_bytes;
+	const struct xnu_x86_efi_memory_range expected[] = {
+		descriptor(0, OWNED_START, (conventional_pa - OWNED_START) / PAGE_SIZE),
+		descriptor(7, conventional_pa, 1),
+	};
+	const struct xnu_x86_boot_args_core core = {
+		.command_line = "",
+		.memory_map_pa = OWNED_START + PAGE_SIZE,
+		.memory_map_size = sizeof(expected),
+		.memory_map_descriptor_size = sizeof(expected[0]),
+		.memory_map_descriptor_version = XNU_X86_EFI_DESCRIPTOR_VERSION,
+		.device_tree_pa = OWNED_START + 2 * PAGE_SIZE,
+		.device_tree_size = PAGE_SIZE,
+		.kernel_pa = OWNED_START + 3 * PAGE_SIZE,
+		.kernel_size = PAGE_SIZE + 1,
+		.physical_memory_size = conventional_pa - OWNED_START + PAGE_SIZE,
+	};
+	struct xnu_x86_boot_layout layout = {
+		.carveout_pa = OWNED_START,
+		.carveout_size = core.physical_memory_size,
+		.boot_args_pa = OWNED_START,
+		.bootstrap_bytes = bootstrap_bytes,
+		.hib_bytes = PAGE_SIZE,
+		.idle_kernel_pt_pages = 500,
+	};
+	struct xnu_x86_boot_args args;
+	_Alignas(struct xnu_x86_efi_memory_range) unsigned char map[sizeof(expected) + 2];
+	unsigned char original[sizeof(map)];
+
+	memset(map, 0xa5, sizeof(map));
+	assert(xnu_x86_boot_args_build_core(&args, &core) == 0);
+	assert(xnu_x86_boot_memory_map_build_owned(&args, &layout, map + 1,
+						   sizeof(expected)) == 0);
+	assert(memcmp(map + 1, expected, sizeof(expected)) == 0);
+	assert(map[0] == 0xa5 && map[sizeof(map) - 1] == 0xa5);
+	assert(xnu_x86_boot_memory_map_validate_owned(&args, map + 1, sizeof(expected),
+						     OWNED_START, conventional_pa + PAGE_SIZE,
+						     conventional_pa) == 0);
+
+	memset(map + 1, 0x5a, sizeof(expected));
+	memcpy(original, map, sizeof(map));
+	assert(xnu_x86_boot_memory_map_build_owned(&args, &layout, map + 1,
+						   sizeof(expected) - 1) == -EINVAL);
+	layout.carveout_size -= PAGE_SIZE;
+	assert(xnu_x86_boot_memory_map_build_owned(&args, &layout, map + 1,
+						   sizeof(expected)) == -ERANGE);
+	layout.carveout_size += PAGE_SIZE;
+	args.MemoryMapSize = sizeof(expected[0]);
+	assert(xnu_x86_boot_memory_map_build_owned(&args, &layout, map + 1,
+						   sizeof(expected)) == -ENOEXEC);
+	args.MemoryMapSize = sizeof(expected);
+	args.MemoryMapDescriptorVersion++;
+	assert(xnu_x86_boot_memory_map_build_owned(&args, &layout, map + 1,
+						   sizeof(expected)) == -EOPNOTSUPP);
+	args.MemoryMapDescriptorVersion--;
+	args.deviceTreeP = args.MemoryMap;
+	assert(xnu_x86_boot_memory_map_build_owned(&args, &layout, map + 1,
+						   sizeof(expected)) == -ERANGE);
+	assert(memcmp(map, original, sizeof(map)) == 0);
+}
+
 int main(void)
 {
 	test_prefix_and_order();
 	test_descriptor_profile();
 	test_region_capacity();
+	test_build_owned();
 	puts("x86_64 owned EFI map fixtures passed");
 	return 0;
 }

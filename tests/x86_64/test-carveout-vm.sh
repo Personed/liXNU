@@ -43,6 +43,15 @@ if [[ -n $manifest_profile && $profile != full ]]; then
   echo 'BootKC manifest staging requires the full profile' >&2
   exit 2
 fi
+skip_real_generic_negative_cases=${BOOTKC_SKIP_REAL_GENERIC_NEGATIVE_CASES:-0}
+if [[ $skip_real_generic_negative_cases != 0 && $skip_real_generic_negative_cases != 1 ]]; then
+  echo 'BOOTKC_SKIP_REAL_GENERIC_NEGATIVE_CASES must be 0 or 1' >&2
+  exit 2
+fi
+if [[ $skip_real_generic_negative_cases == 1 && $manifest_profile != real ]]; then
+  echo 'generic negative-case skipping is restricted to the real BootKC manifest profile' >&2
+  exit 2
+fi
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 release=$(cat "$kdir/include/config/kernel.release")
 stage=$(mktemp -d)
@@ -92,6 +101,9 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
 fi
 if [[ -n $manifest_profile ]]; then
   mkdir -p "$stage/rootfs/lib/firmware/lixnu" "$stage/rootfs/manifest-cases"
+fi
+if [[ $skip_real_generic_negative_cases == 1 ]]; then
+  touch "$stage/rootfs/skip-real-generic-manifest-negative-cases"
 fi
 if [[ $manifest_profile == synthetic ]]; then
   cc -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -I "$repo/xnu-ko"     "$repo/tests/x86_64/test-x86-boot-kc.c" "$repo/xnu-ko/macho_parse_x86_64.c"     "$repo/xnu-ko/"{x86_64_boot_args,x86_64_boot_layout,x86_64_boot_kc,x86_64_boot_ptd,x86_64_page_table_audit,x86_64_pte_placement}.c     -o "$stage/test-x86-boot-kc"
@@ -217,32 +229,46 @@ if /bin/busybox insmod /carveout_probe.ko bytes="$bytes" max_base=0; then
 fi
 test ! -e /sys/module/carveout_probe
 if [ -f /collection.sha256 ]; then
-  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
-    echo 'unexpected successful manifest staging without manifest'
-    exit 1
-  fi
-  test ! -e /sys/module/carveout_probe
-  /bin/busybox mv /lib/firmware/lixnu/bootkc-collection.bin /lib/firmware/lixnu/bootkc-collection.saved
-  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
-    echo 'unexpected successful manifest staging with missing source'
-    exit 1
-  fi
-  test ! -e /sys/module/carveout_probe
-  printf 'truncated' > /lib/firmware/lixnu/bootkc-collection.bin
-  /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
-  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
-    echo 'unexpected successful manifest staging with truncated source'
-    exit 1
-  fi
-  test ! -e /sys/module/carveout_probe
-  /bin/busybox rm /lib/firmware/lixnu/bootkc-collection.bin
-  /bin/busybox mv /lib/firmware/lixnu/bootkc-collection.saved /lib/firmware/lixnu/bootkc-collection.bin
-  if [ ! -f /real-manifest ]; then
-    for case_name in bad-version trailing zero-length moved-destination overlap-destination overlap-source truncated; do
-      /bin/busybox cp "/manifest-cases/$case_name" /lib/firmware/lixnu/bootkc-manifest.bin
-      case_sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
-      if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=${case_sum%% *}" 2>&1); then
-        echo "unexpected successful manifest staging with $case_name"
+  if [ ! -f /skip-real-generic-manifest-negative-cases ]; then
+    if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
+      echo 'unexpected successful manifest staging without manifest'
+      exit 1
+    fi
+    test ! -e /sys/module/carveout_probe
+    /bin/busybox mv /lib/firmware/lixnu/bootkc-collection.bin /lib/firmware/lixnu/bootkc-collection.saved
+    if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
+      echo 'unexpected successful manifest staging with missing source'
+      exit 1
+    fi
+    test ! -e /sys/module/carveout_probe
+    printf 'truncated' > /lib/firmware/lixnu/bootkc-collection.bin
+    /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
+    if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" $stage_arg 2>&1); then
+      echo 'unexpected successful manifest staging with truncated source'
+      exit 1
+    fi
+    test ! -e /sys/module/carveout_probe
+    /bin/busybox rm /lib/firmware/lixnu/bootkc-collection.bin
+    /bin/busybox mv /lib/firmware/lixnu/bootkc-collection.saved /lib/firmware/lixnu/bootkc-collection.bin
+    if [ ! -f /real-manifest ]; then
+      for case_name in bad-version trailing zero-length moved-destination overlap-destination overlap-source truncated; do
+        /bin/busybox cp "/manifest-cases/$case_name" /lib/firmware/lixnu/bootkc-manifest.bin
+        case_sum=$(/bin/busybox sha256sum /lib/firmware/lixnu/bootkc-manifest.bin)
+        if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=${case_sum%% *}" 2>&1); then
+          echo "unexpected successful manifest staging with $case_name"
+          exit 1
+        fi
+        case "$error" in
+          *'Invalid argument'*) ;;
+          *) echo "$error"; exit 1 ;;
+        esac
+        test ! -e /sys/module/carveout_probe
+      done
+    fi
+    /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
+    for digest in '' abc; do
+      if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=$digest" 2>&1); then
+        echo 'unexpected successful manifest staging with a short digest'
         exit 1
       fi
       case "$error" in
@@ -251,11 +277,9 @@ if [ -f /collection.sha256 ]; then
       esac
       test ! -e /sys/module/carveout_probe
     done
-  fi
-  /bin/busybox cp /manifest-cases/valid /lib/firmware/lixnu/bootkc-manifest.bin
-  for digest in '' abc; do
-    if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=$digest" 2>&1); then
-      echo 'unexpected successful manifest staging with a short digest'
+    zero_digest=0000000000000000000000000000000000000000000000000000000000000000
+    if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=$zero_digest" 2>&1); then
+      echo 'unexpected successful manifest staging with a wrong digest'
       exit 1
     fi
     case "$error" in
@@ -263,17 +287,10 @@ if [ -f /collection.sha256 ]; then
       *) echo "$error"; exit 1 ;;
     esac
     test ! -e /sys/module/carveout_probe
-  done
-  zero_digest=0000000000000000000000000000000000000000000000000000000000000000
-  if error=$(/bin/busybox insmod /carveout_probe.ko bytes="$bytes" stage_manifest=1 "manifest_sha256=$zero_digest" 2>&1); then
-    echo 'unexpected successful manifest staging with a wrong digest'
-    exit 1
+  else
+    echo 'LIXNU_BOOTKC_GENERIC_NEGATIVE_STAGING_SKIPPED profile=real-manifest'
   fi
-  case "$error" in
-    *'Invalid argument'*) ;;
-    *) echo "$error"; exit 1 ;;
-  esac
-  test ! -e /sys/module/carveout_probe
+  # Keep v2-specific coverage mutations on the pinned real inventory.
   if [ -f /real-manifest ]; then
     for case_name in gap-coverage crosses-copy; do
       /bin/busybox cp "/manifest-cases/$case_name" /lib/firmware/lixnu/bootkc-manifest.bin
@@ -396,6 +413,9 @@ if [[ $manifest_profile == real ]]; then
   fi
   grep -Fx 'LIXNU_BOOTKC_V2_REJECT case=gap-coverage' "$stage/serial.txt" >/dev/null
   grep -Fx 'LIXNU_BOOTKC_V2_REJECT case=crosses-copy' "$stage/serial.txt" >/dev/null
+fi
+if [[ $skip_real_generic_negative_cases == 1 ]]; then
+  grep -Fx 'LIXNU_BOOTKC_GENERIC_NEGATIVE_STAGING_SKIPPED profile=real-manifest' "$stage/serial.txt" >/dev/null
 fi
 if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   grep -F 'LIXNU_FKI_CONTIG_VM_PASS' "$stage/serial.txt" >/dev/null

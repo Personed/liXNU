@@ -8,6 +8,11 @@
 #include <linux/preempt.h>
 #include <linux/string.h>
 #include <asm/cpufeature.h>
+#ifdef __has_include
+#if __has_include(<asm/cpuid/api.h>)
+#include <asm/cpuid/api.h>
+#endif
+#endif
 #include <asm/io.h>
 #include <asm/msr.h>
 #include <asm/processor.h>
@@ -57,6 +62,7 @@ static int check_profile(void)
 {
 	unsigned long cr4 = __read_cr4();
 	unsigned long unsupported = X86_CR4_PCIDE | X86_CR4_LA57;
+	u32 efer_low, efer_high;
 	u64 efer;
 
 #ifdef X86_CR4_LAM_SUP
@@ -80,7 +86,8 @@ static int check_profile(void)
 		pr_err("x86-cr3-switch: requires exactly one possible CPU\n");
 		return -EOPNOTSUPP;
 	}
-	rdmsrl(MSR_EFER, efer);
+	rdmsr(MSR_EFER, efer_low, efer_high);
+	efer = (u64)efer_high << 32 | efer_low;
 	if (!(efer & EFER_NX))
 		return -EOPNOTSUPP;
 	return 0;

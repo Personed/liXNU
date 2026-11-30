@@ -19,6 +19,11 @@
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 #include <asm/cpufeature.h>
+#ifdef __has_include
+#if __has_include(<asm/cpuid/api.h>)
+#include <asm/cpuid/api.h>
+#endif
+#endif
 #include <asm/desc.h>
 #include <asm/msr-index.h>
 #include <asm/msr.h>

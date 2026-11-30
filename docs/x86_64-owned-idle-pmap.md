@@ -53,6 +53,14 @@ remains a separate requirement. The development text-corruption helper also
 checks both bytes before writing. Other multi-byte callers still need a complete-range
 audit.
 
+After installing `IdlePML4`, hosted `vstart()` skips `cpc_early_init()`.
+The pinned routine uses the Intel CPUID path before it can register the
+native core performance-counter interrupt handler. Skipping it leaves that
+CPC provider disabled on hosted builds. The standard path retains its
+`CONFIG_CPU_COUNTERS` and `-nomt_core` checks. CPU initialization after this
+point still needs descriptor, syscall and timer mediation.
+[`cpc_x86_64.c`](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/x86_64/cpc_x86_64.c#L351-L374)
+
 The remaining integration gate is to build this variant and inspect the
 actual `IdlePML4` tree before loading it. Verify the virtual addresses
 used by entry, boot metadata, stacks, and the return path. Platform work

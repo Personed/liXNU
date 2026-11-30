@@ -174,7 +174,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
                          outer_command_count, len(outer_commands), 0, 0)
         image[header.size:header.size + len(outer_commands)] = outer_commands
         if outer_symtab:
-            struct.pack_into("<IBBHQ", image, 0x860, 1, 0x0F, 1, 0, 0x100100)
+            struct.pack_into("<IBBHQ", image, 0x860, 1, 0x0F, 1, 0, 0x100180)
             image[0x880:0x880 + len(outer_strings)] = outer_strings
 
         strings = b"\0" + base_name + b"\0"
@@ -225,14 +225,14 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
     def test_opencore_uses_outer_symtab_initialized_before_nested_symtab(self):
         image, fileset = self.synthetic_fileset(outer_symtab=True)
         image = bytearray(image)
-        image[0x310:0x314] = b"SIG!"
+        image[0x390:0x394] = b"SIG!"
         report = AUDIT["audit_opencore_scan_windows"](bytes(image), fileset, [{
             "index": 3, "base_symbol": "_cpuid_set_info", "limit": 0,
             "configured_count": 1, "find": b"SIG!", "mask": b"",
         }])
         patch = report["patches"][0]
         self.assertEqual(report["symbol_table_source"], "outer_kernel_collection")
-        self.assertEqual(patch["base_resolution"]["file_offset"], "0x0000000000000300")
+        self.assertEqual(patch["base_resolution"]["file_offset"], "0x0000000000000380")
         self.assertEqual(patch["matched_in_opencore_scan_window"], 1)
 
     def test_opencore_falls_back_to_nested_symtab_when_outer_strings_are_empty(self):

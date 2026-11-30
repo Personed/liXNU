@@ -709,7 +709,7 @@ index d66e3f8..b421212 100644
  	}
  
 +#if defined(XNU_LINUX_HOSTED_PMAP)
-+	/* The hosted contract currently starts only the bootstrap CPU. */
++	/* Size PERCPU for the BSP until hosted AP topology is defined. */
 +	max_cpus_from_firmware = 1;
 +	max_ncpus = 1;
 +#else

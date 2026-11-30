@@ -23,9 +23,12 @@ When `XNU_LINUX_HOSTED_PMAP` is enabled:
   parser from following unbounded RSDP/RSDT/XSDT lengths through the hosted
   physmap. Hosted CPU topology therefore does not come from EFI/ACPI yet.
 - Because the hosted profile has no EFI-backed CPU topology or AP startup
-  contract, `i386_init()` limits the initial profile to the bootstrap CPU by
-  setting both `max_cpus_from_firmware` and `max_ncpus` to one. This is a
-  single-CPU restriction, not evidence of SMP support.
+  contract, `i386_init()` sets `max_cpus_from_firmware` and `max_ncpus` to one.
+  This sizes the initial PERCPU state for the bootstrap CPU and limits the
+  configured boot maximum. It does not filter platform CPU enumeration or
+  prove that a non-bootstrap CPU cannot be registered. The future hosted entry
+  must expose only the bootstrap CPU or explicitly refuse AP registration, and
+  verify that behavior before making any SMP or single-CPU runtime claim.
 - The x86_64 TrustCache physmap helper checks physical ownership. A non-empty
   TrustCache segment must fit entirely inside the Linux-owned reservation
   before conversion to a virtual pointer; a short header is rejected before

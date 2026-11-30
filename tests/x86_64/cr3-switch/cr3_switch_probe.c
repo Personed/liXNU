@@ -6,6 +6,7 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/preempt.h>
+#include <linux/sched.h>
 #include <linux/string.h>
 #include <asm/cpufeature.h>
 #include <asm/io.h>
@@ -157,6 +158,123 @@ static bool fault_page_is_absent(struct page **pages, unsigned long fault_addr)
 	return READ_ONCE(pt[pte_index(fault_addr)]) == 0;
 }
 
+typedef int (*cr3_switch_call_t)(void *context, unsigned long first_cr3,
+				 unsigned long second_cr3,
+				 unsigned long alias, bool abort,
+				 struct cr3_switch_observation *out);
+
+static int preflight_linux_alias(const u64 *linux_root,
+				 unsigned long host_text, unsigned long alias,
+				 u64 *root_entry_out,
+				 const u64 **linux_pdpt_out)
+{
+	unsigned int root_slot = pgd_index(alias);
+	const u64 *linux_pdpt = NULL;
+	u64 root_entry = READ_ONCE(linux_root[root_slot]);
+	int ret;
+
+	if (alias == CR3_PROBE_KERNEL_ALIAS) {
+		const u64 *occupied_pdpt;
+
+		if (pgd_index(host_text) != root_slot)
+			return -EOPNOTSUPP;
+		ret = find_vacant_linux_pdpt(root_entry, alias, &linux_pdpt);
+		if (ret)
+			return ret;
+		if (!(READ_ONCE(linux_pdpt[pud_index(host_text)]) & _PAGE_PRESENT))
+			return -EFAULT;
+		if (find_vacant_linux_pdpt(root_entry, host_text,
+					   &occupied_pdpt) != -EBUSY)
+			return -EIO;
+	} else if (root_entry) {
+		return -EBUSY;
+	}
+
+	if (root_entry_out)
+		*root_entry_out = root_entry;
+	if (linux_pdpt_out)
+		*linux_pdpt_out = linux_pdpt;
+	return 0;
+}
+
+/* Run the same fail-closed gate used by the live path before calling CR3 code. */
+static int guarded_cr3_switch(const u64 *linux_root,
+			      unsigned long host_text, unsigned long alias,
+			      unsigned long first_cr3, unsigned long second_cr3,
+			      bool abort, struct cr3_switch_observation *out,
+			      cr3_switch_call_t switch_call, void *context)
+{
+	int ret;
+
+	ret = preflight_linux_alias(linux_root, host_text, alias, NULL, NULL);
+	if (ret)
+		return ret;
+	pr_info("x86-cr3-switch: switch attempt alias=%#lx\n", alias);
+	return switch_call(context, first_cr3, second_cr3, alias, abort, out);
+}
+
+static int live_cr3_switch(void *context, unsigned long first_cr3,
+			   unsigned long second_cr3, unsigned long alias,
+			   bool abort,
+			   struct cr3_switch_observation *out)
+{
+	(void)context;
+	return x86_cr3_switch_pair(first_cr3, second_cr3, alias, abort, out);
+}
+
+static int count_cr3_switch(void *context, unsigned long first_cr3,
+			    unsigned long second_cr3, unsigned long alias,
+			    bool abort,
+			    struct cr3_switch_observation *out)
+{
+	unsigned int *calls = context;
+
+	(void)first_cr3;
+	(void)second_cr3;
+	(void)alias;
+	(void)abort;
+	(void)out;
+	(*calls)++;
+	return -EIO;
+}
+
+static int verify_occupied_alias_refusal(struct page **scratch,
+					 const u64 *linux_root,
+					 unsigned long host_text,
+					 u64 linux_root_entry)
+{
+	unsigned long alias = CR3_PROBE_KERNEL_ALIAS;
+	struct cr3_switch_observation obs = {};
+	u64 *fake_root = page_address(scratch[PROBE_ROOT]);
+	u64 *fake_pdpt = page_address(scratch[PROBE_PDPT]);
+	unsigned int switch_calls = 0;
+	int ret;
+
+	memcpy(fake_root, linux_root, PAGE_SIZE);
+	memset(fake_pdpt, 0, PAGE_SIZE);
+	fake_pdpt[pud_index(alias)] = page_to_phys(scratch[PROBE_PD]) |
+					     _PAGE_PRESENT;
+	fake_root[pgd_index(alias)] = page_to_phys(scratch[PROBE_PDPT]) |
+					     (linux_root_entry & ~PTE_PFN_MASK) |
+					     _PAGE_PRESENT;
+	ret = guarded_cr3_switch(fake_root, host_text, alias, 0, 0, false,
+				 &obs, count_cr3_switch, &switch_calls);
+	if (ret != -EBUSY || switch_calls)
+		return -EIO;
+	pr_info("x86-cr3-switch: occupied XNU alias refused before CR3 dispatch (calls=%u)\n",
+		switch_calls);
+	return 0;
+}
+
+static int actual_cr3_switch(const u64 *linux_root,
+			    unsigned long host_text, unsigned long alias,
+			    unsigned long first_cr3, unsigned long second_cr3,
+			    bool abort, struct cr3_switch_observation *out)
+{
+	return guarded_cr3_switch(linux_root, host_text, alias, first_cr3,
+				  second_cr3, abort, out, live_cr3_switch, NULL);
+}
+
 /*
  * The single possible CPU keeps the copied Linux root stable while the
  * caller disables IRQs and preemption. All original mappings are copied,
@@ -170,7 +288,7 @@ static int run_switch(struct page **first, struct page **second,
 	struct cr3_switch_observation obs = {};
 	struct fki_x86_cr3 saved;
 	unsigned long irq_flags, saved_raw, first_raw, second_raw, pfn;
-	unsigned long host_text = (unsigned long)x86_cr3_switch_pair;
+	unsigned long host_text = (unsigned long)schedule;
 	unsigned int root_slot = pgd_index(alias);
 	unsigned int pdpt_slot = pud_index(alias);
 	const u64 *linux_root, *linux_pdpt = NULL;
@@ -194,33 +312,21 @@ static int run_switch(struct page **first, struct page **second,
 		ret = -EFAULT;
 		goto out;
 	}
-	root_entry = READ_ONCE(linux_root[root_slot]);
-	if (alias == CR3_PROBE_KERNEL_ALIAS) {
-		const u64 *occupied_pdpt;
-
-		if (pgd_index(host_text) != root_slot) {
-			ret = -EOPNOTSUPP;
-			goto out;
-		}
-		ret = find_vacant_linux_pdpt(root_entry, alias, &linux_pdpt);
-		if (ret) {
-			pr_err("x86-cr3-switch: Linux PDPT cannot host alias=%#lx: %d\n",
-			       alias, ret);
-			goto out;
-		}
-		if (!(READ_ONCE(linux_pdpt[pud_index(host_text)]) & _PAGE_PRESENT)) {
-			ret = -EFAULT;
-			goto out;
-		}
-		/* A present Linux text mapping must fail the same preflight. */
-		if (find_vacant_linux_pdpt(root_entry, host_text, &occupied_pdpt) != -EBUSY) {
-			ret = -EIO;
-			goto out;
-		}
-		pr_info("x86-cr3-switch: occupied Linux PDPT slot refused\n");
-	} else if (root_entry) {
-		ret = -EBUSY;
+	ret = preflight_linux_alias(linux_root, host_text, alias,
+				    &root_entry, &linux_pdpt);
+	if (ret) {
+		pr_err("x86-cr3-switch: Linux page tables cannot host alias=%#lx: %d\n",
+		       alias, ret);
 		goto out;
+	}
+	if (alias == CR3_PROBE_KERNEL_ALIAS) {
+		if (!abort) {
+			ret = verify_occupied_alias_refusal(first, linux_root,
+							    host_text, root_entry);
+			if (ret)
+				goto out;
+		}
+		pr_info("x86-cr3-switch: live Linux schedule() mapping is present\n");
 	}
 	first_raw = page_to_phys(first[PROBE_ROOT]) | saved.cache_flags;
 	second_raw = page_to_phys(second[PROBE_ROOT]) | saved.cache_flags;
@@ -241,8 +347,8 @@ static int run_switch(struct page **first, struct page **second,
 		ret = -EIO;
 		goto out;
 	}
-	pr_info("x86-cr3-switch: switch attempt alias=%#lx\n", alias);
-	ret = x86_cr3_switch_pair(first_raw, second_raw, alias, abort, &obs);
+	ret = actual_cr3_switch(linux_root, host_text, alias, first_raw,
+				second_raw, abort, &obs);
 	/* A live private root must remain owned and must not resume scheduling. */
 	if (unlikely(__read_cr3() != saved_raw))
 		panic("x86-cr3-switch: failed to restore Linux CR3");
@@ -260,6 +366,8 @@ static int run_switch(struct page **first, struct page **second,
 		unsigned long fault_addr = alias + PAGE_SIZE;
 
 		ret = x86_cr3_fault_private(first_raw, fault_addr, &fault);
+		if (unlikely(__read_cr3() != saved_raw))
+			panic("x86-cr3-switch: failed to restore Linux CR3 after #PF");
 		if (ret != -EFAULT || fault.fault_before != saved_raw ||
 		    fault.fault_root != first_raw || fault.fault_cr2 != fault_addr ||
 		    fault.fault_after != saved_raw || fault.fault_addr != fault_addr) {

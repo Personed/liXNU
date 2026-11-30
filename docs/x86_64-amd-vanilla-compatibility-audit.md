@@ -25,17 +25,48 @@ enabled AMD_Vanilla signatures selected for the embedded Darwin 25.6.0 release
 appeared at least once in the kernel __TEXT. The artifact records their indices
 and whole-segment occurrence counts.
 
-Those occurrence counts are not scoped to each patch's Base symbol. For example,
-signature 3 appears 51 times with configured Count 1, and signature 20 appears
-33 times with configured Count 2. The audit intentionally does not resolve
-Base symbols or reproduce the patcher scan range. In OpenCore's generic
-patcher, `Base` selects the starting address and the search continues to the
-end of the image passed to the patcher unless `Limit` shortens it; it is not
-bounded by the containing function. See `PatcherApplyGenericPatch` in
-[OpenCorePkg at commit `4bafe4d`](https://github.com/acidanthera/OpenCorePkg/blob/4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e/Library/OcAppleKernelLib/KextPatcher.c).
-The next AMD step is to resolve each `Base` against the pinned BootKC symbol
-table and audit the exact post-base scan window before translating any patch
-behavior into native XNU changes.
+Those occurrence counts are not scoped to each patch's `Base` symbol. The
+report now also models the OpenCore generic patcher's read-only scan window
+for each selected entry and records the two scopes side by side. For example,
+signature 3 changes from 51 whole-`__TEXT` occurrences to 38 in its effective
+OpenCore window, and signature 10 changes from 2 to 23. Signature 20 appears
+33 times in the whole segment with configured `Count` 2. The model follows the
+`LC_SYMTAB` OpenCore actually keeps: `KextFindKmodAddress` may initialize an
+outer collection symbol table before the nested kernel table is connected. It
+then maps the first exact `Base` symbol to a BootKC file offset and counts
+`Find` matches from there. An empty `Base` starts at the beginning of the
+supplied image. A positive `Limit` caps the remaining byte range at its
+configured value. `Replace` is never applied, and the model does not validate
+patch count/skip behavior or establish that OpenCore would load this exact OTA
+buffer on a PC.
+
+These bounds follow `PatcherInitContextFromBuffer`,
+`PatcherGetSymbolAddressValue`, and `PatcherApplyGenericPatch` in
+[KextPatcher.c](https://github.com/acidanthera/OpenCorePkg/blob/4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e/Library/OcAppleKernelLib/KextPatcher.c),
+plus `InternalConnectExternalSymtab` in
+[PrelinkedContext.c](https://github.com/acidanthera/OpenCorePkg/blob/4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e/Library/OcAppleKernelLib/PrelinkedContext.c).
+Symbol-to-file-offset mapping follows `MachoSymbolGetFileOffset` in
+[SymbolsX.h](https://github.com/acidanthera/OpenCorePkg/blob/4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e/Library/OcMachoLib/SymbolsX.h).
+The model first requires a usable outer `__TEXT` segment, matching
+`PatcherInitContextFromBuffer`, and then requires the first outer `__TEXT_EXEC`
+segment to point at the unique `com.apple.kernel` fileset entry. It uses the first outer `LC_SYMTAB` if
+OpenCore can initialize it; otherwise it uses the first nested table, and it
+stops symbol lookup at the first invalid nlist string index. The pinned
+25G342 BootKC has an outer `LC_SYMTAB` with a zero-byte string table. OpenCore's
+`InternalInitialiseSymtabs` rejects that table before setting
+`Context->SymbolTable`, so `InternalConnectExternalSymtab` can attach the
+nested kernel table. The model includes a present-but-empty outer-table fixture
+and requires the nested symbol to resolve.
+
+For XML plist strings, OpenCore trims leading and trailing `IsAsciiSpace`
+characters (space, tab, vertical tab, form feed, carriage return, and line
+feed) before comparing `Base` with symbol names. The report preserves the value
+decoded from the source plist in `base_symbol` and records the effective
+OpenCore lookup value in `opencore_base_symbol`; the symbol-table lookup itself
+remains exact after that XML normalization. This narrower compatibility
+evidence does not show that the patches are safe or needed in hosted XNU. The
+next AMD work remains native CPUID/MSR support, CPU information behavior,
+virtual-machine coverage, and separate physical acceptance.
 
 The census is an input to an AMD port; it is not evidence that AMD PCs are
 supported. That claim still requires native AMD CPU initialization and MSR/CPUID

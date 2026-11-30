@@ -226,6 +226,10 @@ run_probe_vm() {
     exit 1
   }
   for vcpu in 0 1; do
+    grep -Eq "x86-boundary-probe: cpu $vcpu mode [0-9]+ restored host state .*syscall_msrs=ok sysenter=(checked|unavailable)" "$log" || {
+      echo "disposable VM did not verify Linux syscall MSRs on CPU $vcpu ($accel)" >&2
+      exit 1
+    }
     grep -Fq "x86-boundary-probe: cpu $vcpu Linux deadline delivered after restore" "$log" || {
       echo "disposable VM did not observe a restored Linux timer callback on CPU $vcpu ($accel)" >&2
       exit 1

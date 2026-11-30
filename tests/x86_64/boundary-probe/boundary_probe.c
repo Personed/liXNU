@@ -27,6 +27,7 @@
 #include <asm/fpu/api.h>
 #include <asm/msr-index.h>
 #include <asm/msr.h>
+#include <asm/processor.h>
 #include <asm/processor-flags.h>
 #include <asm/special_insns.h>
 
@@ -167,7 +168,6 @@ static noinline int bp_snapshot(struct bp_host_snapshot *snapshot)
 {
 	struct desc_ptr gdt, idt;
 	unsigned long flags;
-	u32 low, high;
 	int err;
 
 	snapshot->cpu = raw_smp_processor_id();
@@ -201,18 +201,23 @@ static noinline int bp_snapshot(struct bp_host_snapshot *snapshot)
 	err = bp_read_xcr0(&snapshot->xcr0);
 	if (err)
 		return err;
-	if (rdmsr_safe(MSR_FS_BASE, &low, &high))
+	if (rdmsrl_safe(MSR_FS_BASE, &snapshot->fs_base) ||
+	    rdmsrl_safe(MSR_GS_BASE, &snapshot->gs_base) ||
+	    rdmsrl_safe(MSR_KERNEL_GS_BASE, &snapshot->kernel_gs_base) ||
+	    rdmsrl_safe(MSR_EFER, &snapshot->efer) ||
+	    rdmsrl_safe(MSR_STAR, &snapshot->star) ||
+	    rdmsrl_safe(MSR_LSTAR, &snapshot->lstar) ||
+	    rdmsrl_safe(MSR_SYSCALL_MASK, &snapshot->sfmask))
 		return -EIO;
-	snapshot->fs_base = ((u64)high << 32) | low;
-	if (rdmsr_safe(MSR_GS_BASE, &low, &high))
+	snapshot->sysenter_cs = 0;
+	snapshot->sysenter_eip = 0;
+	snapshot->sysenter_esp = 0;
+	snapshot->has_sysenter = cpu_has(&cpu_data(snapshot->cpu), X86_FEATURE_SEP);
+	if (snapshot->has_sysenter &&
+	    (rdmsrl_safe(MSR_IA32_SYSENTER_CS, &snapshot->sysenter_cs) ||
+	     rdmsrl_safe(MSR_IA32_SYSENTER_EIP, &snapshot->sysenter_eip) ||
+	     rdmsrl_safe(MSR_IA32_SYSENTER_ESP, &snapshot->sysenter_esp)))
 		return -EIO;
-	snapshot->gs_base = ((u64)high << 32) | low;
-	if (rdmsr_safe(MSR_KERNEL_GS_BASE, &low, &high))
-		return -EIO;
-	snapshot->kernel_gs_base = ((u64)high << 32) | low;
-	if (rdmsr_safe(MSR_EFER, &low, &high))
-		return -EIO;
-	snapshot->efer = ((u64)high << 32) | low;
 	return 0;
 }
 
@@ -234,6 +239,12 @@ static bool bp_snapshots_match_internal(const struct bp_host_snapshot *before,
 	       before->xcr0 == after->xcr0 &&
 	       before->cr0 == after->cr0 && before->cr4 == after->cr4 &&
 	       before->efer == after->efer &&
+	       before->star == after->star && before->lstar == after->lstar &&
+	       before->sfmask == after->sfmask &&
+	       before->has_sysenter == after->has_sysenter &&
+	       before->sysenter_cs == after->sysenter_cs &&
+	       before->sysenter_eip == after->sysenter_eip &&
+	       before->sysenter_esp == after->sysenter_esp &&
 	       before->gdt_base == after->gdt_base &&
 	       before->gdt_limit == after->gdt_limit &&
 	       before->idt_base == after->idt_base &&
@@ -655,10 +666,12 @@ out_free:
 		return ret;
 	pr_info("x86-boundary-probe: cpu %u mode %u restored host state "
 		"shim_entry_rsp_mod16=%lu preempt_count=%u "
-		"irqs_disabled=%u xcr0=%#llx transaction_state=%u stack_canaries=ok\n",
+		"irqs_disabled=%u xcr0=%#llx transaction_state=%u stack_canaries=ok "
+		"syscall_msrs=ok sysenter=%s\n",
 		work->request.cpu, work->request.mode, result.alt_entry_rsp & 0xf,
 		before.preempt_count, before.irq_disabled,
-		(unsigned long long)before.xcr0, tx);
+		(unsigned long long)before.xcr0, tx,
+		before.has_sysenter ? "checked" : "unavailable");
 	return result.status;
 }
 

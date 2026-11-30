@@ -110,8 +110,9 @@ The boundary probe builds a separate test module and boots it only in a disposab
 assembly call on each requested online CPU via `work_on_cpu`, switches to a temporary stack with low/high canaries,
 deliberately clobbers callee-saved GPRs and RFLAGS, and checks normal and software-abort returns. Kernel snapshots
 compare task/CPU identity, task stack bounds/RSP, CR3 root plus PCID, FS/GS/KERNEL_GS bases, preemption/IRQ state and
-XCR0. The preemption-count check is nonzero only when the kernel is built with `CONFIG_PREEMPT_COUNT`; all builds still
-compare its before/after value. The shim entry uses the SysV 16-byte stack rule; the Linux kernel call frame is checked
+XCR0. They also compare EFER, STAR, LSTAR and FMASK. The probe compares SYSENTER CS, EIP and ESP on CPUs advertising
+SEP and records the availability for each CPU. The preemption-count check is nonzero only when the kernel is built
+with `CONFIG_PREEMPT_COUNT`. All builds compare its before/after value. The shim entry uses the SysV 16-byte stack rule; the Linux kernel call frame is checked
 for bounds and restoration without imposing that user ABI on internal kernel calls. Userspace captures and compares
 the full standard XSAVE image for all XCR0-enabled user components around the raw ioctl syscall. The probe deliberately
 seeds and overwrites x87 ST(0), the x87 control word, MXCSR, and YMM0–YMM7. Other enabled user components have passive

@@ -68,6 +68,12 @@ static const struct xnu_x86_page_table_snapshot snapshot = {
 	.physical_bits = 46,
 };
 
+static void put_u16(unsigned char *out, xnu_boot_u16 value)
+{
+	out[0] = value;
+	out[1] = value >> 8;
+}
+
 static void put_u32(unsigned char *out, xnu_boot_u32 value)
 {
 	unsigned int i;
@@ -468,6 +474,215 @@ int main(int argc, char **argv)
 		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
 						     image, args.ksize, scratch, 8) == 0);
 		free(image);
+	}
+	if (argc == 1) {
+		unsigned char saved_fixups[80], saved_hib[17], saved_split[8];
+		unsigned char *payload = collection + FIXUPS_FILEOFF;
+		unsigned char *starts = payload + 28, *record = starts + 20;
+		xnu_boot_u64 validated_words = 0;
+
+		memcpy(saved_fixups, payload, sizeof(saved_fixups));
+		memcpy(saved_hib, collection + HIB_FILEOFF, sizeof(saved_hib));
+		memcpy(saved_split, collection + HIB_FILEOFF + PAGE_BYTES - 4, sizeof(saved_split));
+		memset(payload, 0, sizeof(saved_fixups));
+		put_u32(payload + 4, 28);
+		put_u32(payload + 8, FIXUPS_BYTES);
+		put_u32(payload + 12, FIXUPS_BYTES);
+		put_u32(payload + 20, 1);
+		put_u32(starts, outer_count);
+		put_u32(starts + 8, 20); /* __HIB is the second outer segment. */
+		put_u32(record, 24);
+		put_u16(record + 4, 4096);
+		put_u16(record + 6, 11);
+		put_u64(record + 8, HIB_VA - OUTER_TEXT_VA);
+		put_u16(record + 20, 1);
+		put_u16(record + 22, 0);
+		put_u64(collection + HIB_FILEOFF, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == 0);
+		/* The format-11 next field advances in bytes, even when unaligned. */
+		put_u64(collection + HIB_FILEOFF, 9ULL << 51);
+		put_u64(collection + HIB_FILEOFF + 9, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains_count(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection),
+							       &validated_words) == 0);
+		assert(validated_words == 2);
+		put_u64(collection + HIB_FILEOFF + 9, 1ULL << 63);
+		validated_words = 99;
+		assert(xnu_x86_boot_kc_validate_primary_chains_count(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection),
+							       &validated_words) == -EOPNOTSUPP);
+		assert(validated_words == 99);
+		put_u64(collection + HIB_FILEOFF + 9, 0);
+		put_u64(collection + HIB_FILEOFF, 1ULL << 63);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -EOPNOTSUPP);
+		put_u64(collection + HIB_FILEOFF, 7ULL << 51);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u64(collection + HIB_FILEOFF, HIB_BYTES + 0x1000);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u64(collection + HIB_FILEOFF, 0);
+		put_u16(record + 6, 8);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -EOPNOTSUPP);
+		put_u16(record + 6, 11);
+		put_u32(starts, outer_count + 1);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u32(starts, outer_count);
+		put_u32(record, 22);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u32(record, 24);
+		put_u16(record + 22, 0x8000);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -EOPNOTSUPP);
+		put_u16(record + 22, 0xffff);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u16(record + 22, 0);
+		put_u64(record + 8, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u64(record + 8, HIB_VA - OUTER_TEXT_VA);
+		/* Exercise the boundary inside the real, non-overlapping __LINKEDIT. */
+		{
+			unsigned int page, in_page, pages;
+			unsigned char before[8];
+			unsigned char after[8];
+			unsigned char *saved_payload = malloc(FIXUPS_BYTES);
+			unsigned char *before_payload = payload;
+			unsigned char *after_payload = payload + FIXUPS_BYTES;
+
+			assert(saved_payload);
+			memcpy(saved_payload, payload, FIXUPS_BYTES);
+			memcpy(before, before_payload - sizeof(before), sizeof(before));
+			memcpy(after, after_payload, sizeof(after));
+			memset(payload, 0, FIXUPS_BYTES);
+			put_u32(payload + 4, 28);
+			put_u32(payload + 8, FIXUPS_BYTES);
+			put_u32(payload + 12, FIXUPS_BYTES);
+			put_u32(payload + 20, 1);
+			put_u32(starts, outer_count);
+			put_u32(starts + 16, 20); /* __LINKEDIT is the fourth segment. */
+			page = (FIXUPS_FILEOFF + FIXUPS_BYTES - LINKEDIT_FILEOFF) / PAGE_BYTES;
+			in_page = (FIXUPS_FILEOFF + FIXUPS_BYTES - LINKEDIT_FILEOFF) % PAGE_BYTES;
+			pages = page + 1;
+			put_u32(record, 22 + 2 * pages);
+			put_u16(record + 4, PAGE_BYTES);
+			put_u16(record + 6, 11);
+			put_u64(record + 8, LINKEDIT_VA - OUTER_TEXT_VA);
+			put_u16(record + 20, pages);
+			for (i = 0; i < pages; i++)
+				put_u16(record + 22 + 2 * i, 0xffff);
+			/* A word ending at the payload start only touches its boundary. */
+			put_u64(before_payload - 8, 0);
+			page = (FIXUPS_FILEOFF - 8 - LINKEDIT_FILEOFF) / PAGE_BYTES;
+			in_page = (FIXUPS_FILEOFF - 8 - LINKEDIT_FILEOFF) % PAGE_BYTES;
+			put_u16(record + 22 + 2 * page, in_page);
+			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+								       &observed_layout, OUTER_TEXT_VA, outer,
+								       outer_count, collection, sizeof(collection)) == 0);
+			/* Moving the same word one byte forward overlaps the payload start. */
+			put_u64(before_payload - 7, 0);
+			put_u16(record + 22 + 2 * page, in_page + 1);
+			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+								       &observed_layout, OUTER_TEXT_VA, outer,
+								       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+			memcpy(before_payload - sizeof(before), before, sizeof(before));
+			/* A word beginning at the payload end only touches its boundary. */
+			put_u64(after_payload, 0x30);
+			page = (FIXUPS_FILEOFF + FIXUPS_BYTES - LINKEDIT_FILEOFF) / PAGE_BYTES;
+			in_page = (FIXUPS_FILEOFF + FIXUPS_BYTES - LINKEDIT_FILEOFF) % PAGE_BYTES;
+			pages = page + 1;
+			for (i = 0; i < pages; i++)
+				put_u16(record + 22 + 2 * i, 0xffff);
+			put_u16(record + 22 + 2 * page, in_page);
+			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+								       &observed_layout, OUTER_TEXT_VA, outer,
+								       outer_count, collection, sizeof(collection)) == 0);
+			/* Moving the same word seven bytes back overlaps the payload. */
+			put_u64(after_payload - 7, 0x30);
+			put_u16(record + 22 + 2 * page, in_page - 7);
+			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+								       &observed_layout, OUTER_TEXT_VA, outer,
+								       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+			memcpy(payload, saved_payload, FIXUPS_BYTES);
+			memcpy(after_payload, after, sizeof(after));
+			free(saved_payload);
+		}
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, FIXUPS_FILEOFF + FIXUPS_BYTES - 1) == -ENOEXEC);
+		leaf = ptd[OWNED_PA / LARGE_BYTES];
+		ptd[OWNED_PA / LARGE_BYTES] &= ~2ULL;
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -EPERM);
+		ptd[OWNED_PA / LARGE_BYTES] = leaf;
+		/* Two individually bounded starts records must not overlap. */
+		put_u32(starts + 4, 20);
+		put_u32(starts + 8, 44);
+		put_u32(record, 26);
+		put_u64(record + 8, 0); /* __TEXT is the first segment. */
+		put_u16(record + 22, 0xffff);
+		put_u32(starts + 44, 24);
+		put_u16(starts + 48, 4096);
+		put_u16(starts + 50, 11);
+		put_u64(starts + 52, HIB_VA - OUTER_TEXT_VA);
+		put_u16(starts + 64, 1);
+		put_u16(starts + 66, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u32(starts + 4, 0);
+		put_u32(starts + 8, 20);
+		put_u32(record, 24);
+		put_u64(record + 8, HIB_VA - OUTER_TEXT_VA);
+		put_u16(record + 20, 1);
+		put_u16(record + 22, 0);
+		/* A terminal word may cross a page, while remaining file-backed. */
+		memcpy(changed_outer, outer, sizeof(outer));
+		changed_outer[1].vmsize += PAGE_BYTES;
+		changed_outer[1].filesize += PAGE_BYTES;
+		put_u32(record, 26);
+		put_u16(record + 20, 2);
+		put_u16(record + 22, PAGE_BYTES - 4);
+		put_u16(record + 24, 0xffff);
+		put_u64(collection + HIB_FILEOFF + PAGE_BYTES - 4, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, changed_outer,
+							       outer_count, collection, sizeof(collection)) == 0);
+		leaf = ptd[OWNED_PA / LARGE_BYTES];
+		for (i = 0; i < PAGE_ENTRIES; i++)
+			pt[i] = (OWNED_PA + i * PAGE_BYTES) | 3;
+		ptd[OWNED_PA / LARGE_BYTES] = (TABLE_PA + 6 * PAGE_BYTES) | 3;
+		pt[(0x100000 / PAGE_BYTES) + 1] &= ~2ULL;
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, changed_outer,
+							       outer_count, collection, sizeof(collection)) == -EPERM);
+		ptd[OWNED_PA / LARGE_BYTES] = leaf;
+		put_u16(record + 24, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, changed_outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		memcpy(payload, saved_fixups, sizeof(saved_fixups));
+		memcpy(collection + HIB_FILEOFF, saved_hib, sizeof(saved_hib));
+		memcpy(collection + HIB_FILEOFF + PAGE_BYTES - 4, saved_split, sizeof(saved_split));
 	}
 	if (argc == 5 || argc == 8) {
 		int err = xnu_x86_boot_kc_validate(&args, &layout, &snapshot,

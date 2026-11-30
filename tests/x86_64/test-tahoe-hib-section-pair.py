@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Synthetic tests for the read-only Tahoe __HIB section comparator."""
 
+import hashlib
 import importlib.util
 from pathlib import Path
 import struct
@@ -141,6 +142,21 @@ class TahoeHibSectionPairTests(unittest.TestCase):
             comparison["first_section_prefix_sha256"],
             comparison["second_section_prefix_sha256"],
         )
+
+    def test_reports_equal_prefix_for_sections_with_different_sizes(self):
+        common = b"K" * 16
+        report = self.inspect(
+            bootkc=make_bootkc(outer_bytes=common + b"O" * 16),
+            kdk=make_kdk(section_bytes=common),
+        )
+        comparison = report["comparisons"]["ota_outer_hib_vs_kdk_hib"]
+        expected_prefix_sha256 = hashlib.sha256(common).hexdigest()
+        self.assertFalse(comparison["same_size"])
+        self.assertFalse(comparison["exact_section_bytes_match"])
+        self.assertEqual(comparison["common_prefix_bytes"], len(common))
+        self.assertTrue(comparison["same_common_prefix"])
+        self.assertEqual(comparison["first_section_prefix_sha256"], expected_prefix_sha256)
+        self.assertEqual(comparison["second_section_prefix_sha256"], expected_prefix_sha256)
 
     def test_ignores_unrelated_segment_extent_when_target_section_is_bounded(self):
         report = self.inspect(bootkc=make_bootkc(unrelated_segment=True))

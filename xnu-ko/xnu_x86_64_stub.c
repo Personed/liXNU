@@ -13,8 +13,8 @@
 #include <linux/smp.h>
 #include <linux/types.h>
 #include <asm/cpufeature.h>
-#include <asm/processor.h>
 #include <linux/string.h>
+#include "x86_64_linux_cpuid.h"
 #include "x86_64_cpu_compat.h"
 
 struct xnu_cpu_feature {

@@ -102,6 +102,7 @@ entropy value, and stubs for CR3 and IDT operations. A separate fixture
 compiles the pinned `SecureDT` reader and runs the full hosted seed
 initialization with the cryptographic calls stubbed. It checks all four
 seed blocks, the zeroed supplemental inputs, the cleanup bounds and refusal
-on reuse. The standard fixture checks the 64-byte request and feature
-lookup. Loader input, ownership transfer, register state, XNU entry,
-return, shutdown and Linux recovery require runtime evidence.
+on reuse. The standard fixture also runs the full initialization with
+emulated RDRAND, checking the 64-byte request, feature lookup and cleanup
+of all three scratch buffers. Loader input, ownership transfer, register
+state, XNU entry, return, shutdown and Linux recovery require runtime evidence.

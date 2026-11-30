@@ -740,10 +740,13 @@ loader = prng.index("static void\nbootseed_init_bootloader(")
 init = prng.index("static void\nbootseed_init(void)", loader)
 init_end = prng.index("\n}", init) + len("\n}")
 functions = prng[loader:init].replace("#include <i386/cpuid.h>", "")
-hosted_init = prng[globals_begin:loader] + prng[init:init_end]
+rdrand = 'asm volatile ("rdrand %0; setc %1" : "=r"(x), "=qm"(ok) : : "cc");'
+assert functions.count(rdrand) == 1, "pinned RDRAND instruction changed"
+# Keep the native loop and feature checks while making its entropy repeatable.
+functions = functions.replace(rdrand, "x = test_rdrand(); ok = 1;")
 (stage / "boot-seed.pinned.inc").write_text(
-    pe[start:end] + "\n" + profile + functions +
-    "#ifdef XNU_LINUX_HOSTED_PMAP\n" + hosted_init + "\n#endif\n"
+    pe[start:end] + "\n" + profile + prng[globals_begin:loader] +
+    functions + prng[init:init_end] + "\n"
 )
 PY
 for profile in hosted native; do

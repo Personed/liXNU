@@ -307,6 +307,7 @@ jobs:
           XNU_X86_HOSTED_PMAP: "1"
         run: scripts/x86_64/build-xnu-kernel.sh
       - name: Inspect built hosted kernel structure without loading it
+        id: hosted-artifact-inspection
         env:
           XNU_X86_BUILD_DIR: ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu
         run: |
@@ -324,6 +325,16 @@ jobs:
             ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu/out/build-result.json
             ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu/out/xnu-artifact-inspection.json
             ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu/out/x86_64-build.env
+          if-no-files-found: error
+          retention-days: 5
+      - name: Preserve hosted kernel rejected by the inspector
+        if: ${{ failure() && steps.hosted-artifact-inspection.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: xnu-hosted-pmap-unverified-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu/out/kernel.development
+            ${{ runner.temp }}/xnulinux-hosted-x86_64-xnu/out/build-result.json
           if-no-files-found: error
           retention-days: 5
       - uses: actions/upload-artifact@v4

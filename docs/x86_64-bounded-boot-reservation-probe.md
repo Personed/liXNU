@@ -4,7 +4,8 @@ The Debian 13 kernel headers inspected in `x86_64-bootstrap-reservation.md`
 do not export the page-search wrapper needed for a large runtime allocation.
 This experiment tests a different mechanism: an explicitly patched Linux
 kernel reserves a bounded region before Linux hands free memory to the buddy
-allocator. It does not change the distributed FKI modules or enable XNU.
+allocator. The experimental x86 FKI backend can use it for the bounded
+128 MiB BootKC profile; this does not enable XNU.
 
 `patches/linux/x86_64/0001-bounded-boot-reservation.patch` targets **upstream
 Linux 6.12**, not a Debian package. The disposable test build verifies the
@@ -32,14 +33,23 @@ fail, it does not expose the address or attempt to unreserve an extent whose
 ownership is uncertain. A successful region stays reserved until reboot.
 
 A GPL-exported built-in provider grants at most one lease at a time. Its mutex
-serializes acquisition and release. A lease carries the physical extent and a
-monotonic generation: an active lease blocks other acquisition, while an old
+serializes acquisition, guarded operations, and release. A lease carries the
+physical extent and a monotonic generation: an active lease blocks other acquisition, while an old
 or altered lease cannot release the current one. The generation is an
 ownership token, not a security boundary against other kernel code. Returning
 a lease does not return the reserved pages to Linux. A consumer must remove
 its mappings, scrub any sensitive contents, and prove quiescence before
 returning the lease; this provider cannot independently establish those
 conditions. A leaked lease remains unavailable until reboot.
+
+`lixnu_boot_reserve_run()` checks the exact lease and invokes a non-reentrant
+callback while holding the provider mutex, leaving the lease active.
+`lixnu_boot_reserve_finish()` requires a non-null cleanup callback and releases
+the lease only when that callback returns zero. `run()` and `finish()` reject a
+null callback with `-EINVAL`. A stale lease never invokes either callback, and
+a failing callback leaves the lease held. `lixnu_boot_reserve_release()` is the
+cleanup-free operation for clients that have already completed their cleanup.
+Callbacks must not call back into this provider.
 
 For the tested 80 MiB BootKC layout, a sample 128 MiB reservation is:
 
@@ -49,7 +59,7 @@ lixnu_reserve=0x08000000:0x200000:0x3e800000
 
 The ceiling is a conservative limit for the pinned default `NKPT=500` profile,
 not a substitute for validating the actual artifact and returned address with
-the boot-layout validator. A future FKI integration must do that validation
+the boot-layout validator. The experimental FKI fallback validates that layout
 before writing or exposing the memory.
 
 ## Disposable VM validation
@@ -91,5 +101,5 @@ The build script **modifies the supplied Linux source tree**; use a disposable
 copy. It needs Linux kernel build dependencies, and the VM test needs QEMU,
 static BusyBox, `cpio`, and `gzip`. This is evidence for the tested upstream
 kernel and virtual CPU profiles only. It does not test a distribution kernel, an actual
-XNU boot, FKI integration, memory encryption, physical Intel or AMD hosts, or
+XNU boot, memory encryption, physical Intel or AMD hosts, or
 safe release after XNU execution.

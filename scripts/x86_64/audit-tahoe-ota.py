@@ -28,6 +28,22 @@ OTA_BYTES = 1461006831
 OTA_SHA256 = "b7b97ed3337af7408879da969964328f6d78282ab837333d1cc2f0507f4019a4"
 BOOT_MEMBER = "AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc"
 BOOT_MEMBER_BYTES = 67_600_384
+# Counts captured from the successful fileset audit of the pinned 25G342 OTA.
+PINNED_BOOTKC_NLIST_COUNTS = {
+    "fileset_entry_count": 204,
+    "audited_member_count": 204,
+    "backed_member_count": 204,
+    "member_with_symtab_count": 204,
+    "member_with_linkedit_count": 204,
+    "member_with_nonempty_nlist_count": 204,
+    "duplicate_symtab_command_count": "0",
+    "duplicate_linkedit_segment_count": "0",
+    "nlist_span_count": "204",
+    "nlist_entry_count": "255845",
+    "nlist_byte_count": "4093520",
+    "nlist_span_overlap_pair_count": "0",
+    "nlist_span_overlap_analysis_complete": True,
+}
 SYSTEM_BOOTKC = "System/Library/KernelCollections/BootKernelExtensions.kc"
 SYSTEM_BOOTKC_DELTA = f"AssetData/payloadv2/patches/{SYSTEM_BOOTKC}"
 DELTA_HEADER = struct.Struct("<8sQQQQ20sQ20s")
@@ -46,6 +62,8 @@ PAYLOAD_ROOT = PurePosixPath("AssetData/payloadv2")
 NAMED_PAYLOADS = {PAYLOAD_ROOT / name for name in ("data_payload", "firmlinks_payload")}
 PAYLOAD_PART = re.compile(r"payload\.\d+(?:\.(?:yaa|aar|aea))?", re.ASCII)
 MAX_REPORT_ENTRIES = 32
+ENTRY_WINDOW_BYTES = 32
+TARGET_ENTRY_WINDOW_FILE_OFFSET = "0x000000000126c000"
 STAGE_TOOL = Path(__file__).resolve().parents[2] / "tools/dev/x86_64/plan-bootkc-stage.py"
 # The proposed 80 MiB reservation used by the target 25G342 placement audit.
 STAGE_PA = "0x02000000"
@@ -144,8 +162,229 @@ def inspect_kernel_identity(image, kernel):
             "banner_counts_by_segment": counts}
 
 
+def inspect_thread_entry(entry, segments, segment_result=0):
+    """Report whether a declared thread RIP maps to one executable file range."""
+    if not isinstance(entry, dict):
+        return {
+            "thread_state_status": "absent",
+            "mapping_status": "thread_state_unavailable",
+        }
+    thread_status = entry.get("status")
+    if thread_status != "valid":
+        if thread_status not in ("absent", "unsupported", "malformed", "duplicate", "unknown"):
+            raise AuditError("thread entry has an invalid state status")
+        return {
+            "thread_state_status": thread_status,
+            "mapping_status": "thread_state_unavailable",
+        }
+    if (entry.get("source") != "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP"
+            or entry.get("flavor") != 4 or entry.get("count") != 42):
+        raise AuditError("valid thread entry metadata has an unsupported x86_THREAD_STATE64 layout")
+    try:
+        rip_text = entry["declared_rip"]
+        if not isinstance(rip_text, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", rip_text):
+            raise ValueError("entry is not a 64-bit hexadecimal address")
+        rip = int(rip_text, 16)
+    except (KeyError, TypeError, ValueError) as error:
+        raise AuditError(f"invalid thread entry metadata: {error}") from error
+
+    result = {
+        "thread_state_status": thread_status,
+        "source": entry["source"],
+        "declared_rip": rip_text,
+        "mapping_status": "unmapped",
+    }
+    if segment_result != 0:
+        result.update({
+            "mapping_status": "segments_unavailable",
+            "segment_inspection_result": segment_result,
+        })
+        return result
+
+    try:
+        if not isinstance(segments, list):
+            raise ValueError("segment list is missing")
+        containing = []
+        for segment in segments:
+            if not isinstance(segment, dict):
+                raise ValueError("segment metadata is malformed")
+            vmaddr_text = segment["vmaddr"]
+            vmsize_text = segment["vmsize"]
+            fileoff_text = segment["fileoff"]
+            filesize_text = segment["filesize"]
+            if any(not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", value)
+                   for value in (vmaddr_text, vmsize_text, fileoff_text, filesize_text)):
+                raise ValueError("segment range is not 64-bit hexadecimal")
+            vmaddr, vmsize, fileoff, filesize = (
+                int(vmaddr_text, 16), int(vmsize_text, 16),
+                int(fileoff_text, 16), int(filesize_text, 16),
+            )
+            if not isinstance(segment.get("initprot"), int):
+                raise ValueError("segment protections are missing")
+            if vmaddr <= rip < vmaddr + vmsize:
+                containing.append((segment, vmaddr, vmsize, fileoff, filesize))
+    except (KeyError, TypeError, ValueError) as error:
+        raise AuditError(f"invalid thread entry metadata: {error}") from error
+
+    result["candidate_segment_count"] = len(containing)
+    if not containing:
+        return result
+    if len(containing) != 1:
+        result["mapping_status"] = "ambiguous"
+        return result
+
+    segment, vmaddr, _, fileoff, filesize = containing[0]
+    delta = rip - vmaddr
+    try:
+        name_bytes = bytes.fromhex(segment["name_bytes_hex"])
+        name = name_bytes.split(b"\0", 1)[0].decode("ascii")
+    except (KeyError, TypeError, ValueError, UnicodeDecodeError) as error:
+        raise AuditError("entry segment has an invalid name") from error
+    result.update({
+        "segment": name,
+        "segment_offset": f"0x{delta:016x}",
+        "segment_initprot": segment["initprot"],
+    })
+    if delta >= filesize:
+        result["mapping_status"] = "not_file_backed"
+        return result
+    if not segment["initprot"] & 4:
+        result["mapping_status"] = "not_executable"
+        result["file_offset"] = f"0x{fileoff + delta:016x}"
+        return result
+    result.update({
+        "mapping_status": "mapped",
+        "file_offset": f"0x{fileoff + delta:016x}",
+    })
+    return result
+
+
+def inspect_kernel_entry(fileset):
+    """Report the nested kernel's declared thread entry independently."""
+    kernel = fileset.get("kernel")
+    if not isinstance(kernel, dict):
+        raise AuditError("nested kernel metadata is missing")
+    return inspect_thread_entry(kernel.get("thread_entry"), kernel.get("segments"))
+
+
+def inspect_fileset_entry(fileset):
+    """Report the outer collection's declared thread entry independently."""
+    outer = fileset.get("outer")
+    if not isinstance(outer, dict):
+        raise AuditError("outer fileset metadata is missing")
+    segment_result = outer.get("segment_result")
+    if type(segment_result) is not int:
+        raise AuditError("outer segment inspection result is missing")
+    return inspect_thread_entry(fileset.get("thread_entry"), outer.get("segments"),
+                                segment_result)
+
+
+def inspect_entry_window(image, mapping, segments, window_bytes=ENTRY_WINDOW_BYTES):
+    """Fingerprint a bounded file-backed window at a mapped thread RIP."""
+    if type(window_bytes) is not int or not 0 < window_bytes <= ENTRY_WINDOW_BYTES:
+        raise AuditError("entry fingerprint window size must be between 1 and 32 bytes")
+    mapping_status = mapping.get("mapping_status") if isinstance(mapping, dict) else None
+    result = {
+        "mapping_status": mapping_status,
+        "requested_bytes": window_bytes,
+    }
+    if mapping_status != "mapped":
+        result["window_status"] = "mapping_unavailable"
+        return result
+    try:
+        offset_text = mapping["file_offset"]
+        if not isinstance(offset_text, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", offset_text):
+            raise ValueError("file offset is not 64-bit hexadecimal")
+        offset = int(offset_text, 16)
+        segment_name = mapping["segment"]
+        if not isinstance(segment_name, str):
+            raise ValueError("segment name is not text")
+        segment_name_bytes = segment_name.encode("ascii")
+    except (KeyError, TypeError, ValueError) as error:
+        raise AuditError(f"invalid mapped thread entry: {error}") from error
+    if not isinstance(segments, list):
+        result["window_status"] = "segment_metadata_unavailable"
+        return result
+
+    containing = []
+    try:
+        for segment in segments:
+            if not isinstance(segment, dict):
+                raise ValueError("segment metadata is malformed")
+            name_bytes = bytes.fromhex(segment["name_bytes_hex"]).split(b"\0", 1)[0]
+            fileoff_text = segment["fileoff"]
+            filesize_text = segment["filesize"]
+            if any(not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", value)
+                   for value in (fileoff_text, filesize_text)):
+                raise ValueError("segment file range is not 64-bit hexadecimal")
+            fileoff, filesize = int(fileoff_text, 16), int(filesize_text, 16)
+            if name_bytes == segment_name_bytes and fileoff <= offset < fileoff + filesize:
+                containing.append(fileoff + filesize)
+    except (KeyError, TypeError, ValueError, UnicodeDecodeError) as error:
+        raise AuditError(f"invalid entry segment metadata: {error}") from error
+    if len(containing) != 1:
+        result["window_status"] = "segment_range_unavailable"
+        return result
+    if not 0 <= offset < len(image):
+        result["window_status"] = "outside_collection"
+        return result
+
+    available = min(window_bytes, containing[0] - offset, len(image) - offset)
+    if available <= 0:
+        result["window_status"] = "outside_collection"
+        return result
+    result.update({
+        "window_status": "complete" if available == window_bytes else "short",
+        "segment": segment_name,
+        "file_offset": f"0x{offset:016x}",
+        "bytes": available,
+        "sha256": hashlib.sha256(image[offset:offset + available]).hexdigest(),
+    })
+    return result
+
+
+def require_target_entry_window(boot_report):
+    """Require the documented fingerprint when checking the pinned 25G342 OTA."""
+    window = boot_report.get("fileset_thread_entry_window") if isinstance(boot_report, dict) else None
+    if not isinstance(window, dict):
+        raise AuditError("pinned BootKC entry window is missing")
+    if (window.get("mapping_status") != "mapped"
+            or window.get("window_status") != "complete"
+            or window.get("segment") != "__HIB"
+            or window.get("file_offset") != TARGET_ENTRY_WINDOW_FILE_OFFSET
+            or window.get("requested_bytes") != ENTRY_WINDOW_BYTES
+            or window.get("bytes") != ENTRY_WINDOW_BYTES
+            or not isinstance(window.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", window["sha256"])):
+        raise AuditError("pinned BootKC entry window does not match the complete 25G342 __HIB range")
+
+
+def validate_pinned_bootkc_nlist_counts(fileset):
+    """Require symbol-audit totals observed for the pinned 25G342 BootKC."""
+    mismatches = []
+    expected_entries = PINNED_BOOTKC_NLIST_COUNTS["fileset_entry_count"]
+    if fileset.get("fileset_entry_count") != expected_entries:
+        mismatches.append(
+            f"fileset_entry_count={fileset.get('fileset_entry_count')!r} "
+            f"(expected {expected_entries})"
+        )
+    audit = fileset.get("member_backing_audit")
+    if not isinstance(audit, dict):
+        raise AuditError("pinned BootKC has no member nlist audit totals")
+    for field, expected in PINNED_BOOTKC_NLIST_COUNTS.items():
+        actual = audit.get(field)
+        if type(actual) is not type(expected) or actual != expected:
+            mismatches.append(f"{field}={actual!r} (expected {expected!r})")
+    if mismatches:
+        raise AuditError(
+            "pinned 25G342 BootKC nlist audit totals differ: " + ", ".join(mismatches)
+        )
+
+
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,
-                            audit_fixups=False, stage_copy=False, audit_kernel_identity=False):
+                            audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
+                            audit_kernel_entry=False, audit_fileset_members=False,
+                            require_pinned_nlist_counts=False):
     """Copy and inspect the exact OTA boot member, never a patch for the installed System."""
     matches = [entry for entry in archive.infolist() if entry.filename == BOOT_MEMBER]
     if len(matches) != 1:
@@ -174,16 +413,61 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
             report["xnu_release_candidates"] = sorted({
                 match.decode("ascii") for match in XNU_RELEASE_PATTERN.findall(data)
             })
-        result = subprocess.run([str(inspector), str(collection)], capture_output=True,
+        inspector_command = [str(inspector)]
+        if audit_fileset_members:
+            inspector_command.append("--audit-fileset-members")
+        inspector_command.append(str(collection))
+        result = subprocess.run(inspector_command, capture_output=True,
                                 text=True, timeout=120, check=True)
         report["fileset"] = json.loads(result.stdout)
         fileset = report["fileset"]
         if (fileset.get("status") != "accepted" or fileset.get("parser_result") != 0
             or not fileset.get("kernel", {}).get("segments")):
             raise AuditError("fileset inspector did not accept an Intel kernel with segments")
+        if audit_fileset_members:
+            member_audit = fileset.get("member_backing_audit")
+            if (not isinstance(member_audit, dict)
+                or member_audit.get("status") != "accepted"
+                or type(member_audit.get("fileset_entry_count")) is not int
+                or type(member_audit.get("audited_member_count")) is not int
+                or type(member_audit.get("backed_member_count")) is not int
+                or member_audit["fileset_entry_count"] != fileset.get("fileset_entry_count")
+                or member_audit["audited_member_count"] != member_audit["fileset_entry_count"]
+                or member_audit["backed_member_count"] != member_audit["fileset_entry_count"]):
+                diagnostic = []
+                if isinstance(member_audit, dict):
+                    stage = member_audit.get("failure_stage")
+                    if isinstance(stage, str) and stage != "none":
+                        diagnostic.append(f"stage={stage}")
+                    ordinal = member_audit.get("failed_member_ordinal")
+                    if type(ordinal) is int and ordinal > 0:
+                        diagnostic.append(f"member={ordinal}")
+                    if member_audit.get("failed_member_location_valid") is True:
+                        for field in ("failed_member_fileoff", "failed_member_vmaddr"):
+                            value = member_audit.get(field)
+                            if isinstance(value, str):
+                                diagnostic.append(f"{field.removeprefix('failed_member_')}={value}")
+                    failure_result = member_audit.get("failure_result")
+                    if type(failure_result) is int and failure_result:
+                        diagnostic.append(f"result={failure_result}")
+                suffix = f" ({', '.join(diagnostic)})" if diagnostic else ""
+                raise AuditError(
+                    "fileset member backing audit did not cover every entry" + suffix
+                )
+            if require_pinned_nlist_counts:
+                validate_pinned_bootkc_nlist_counts(fileset)
+                report["pinned_25g342_nlist_counts_verified"] = True
         if audit_kernel_identity:
             with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 report["embedded_kernel_identity"] = inspect_kernel_identity(data, fileset["kernel"])
+        if audit_kernel_entry:
+            outer_entry = inspect_fileset_entry(fileset)
+            report["fileset_thread_entry_mapping"] = outer_entry
+            report["kernel_thread_entry_mapping"] = inspect_kernel_entry(fileset)
+            with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                report["fileset_thread_entry_window"] = inspect_entry_window(
+                    data, outer_entry, fileset["outer"].get("segments"),
+                )
         if audit_fixups:
             from inspect_bootkc_fixups import FixupError, inspect_outer_fixups
 
@@ -277,7 +561,9 @@ def compare_declared_delta_result(boot, delta):
 
 
 def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None,
-            base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False):
+            base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
+            audit_kernel_entry=False, require_entry_window=False, audit_fileset_members=False,
+            require_pinned_nlist_counts=False):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         # Verify the pinned object before asking zipfile to read its directory.
@@ -308,7 +594,10 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
                 try:
                     inspect_boot_collection(archive, inspector, result["ota_boot_collection"],
                                             audit_fixups=audit_fixups, stage_copy=stage_copy,
-                                            audit_kernel_identity=audit_kernel_identity)
+                                            audit_kernel_identity=audit_kernel_identity,
+                                            audit_kernel_entry=audit_kernel_entry,
+                                            audit_fileset_members=audit_fileset_members,
+                                            require_pinned_nlist_counts=require_pinned_nlist_counts)
                 except (AuditError, OSError, subprocess.SubprocessError, ValueError, zipfile.BadZipFile) as error:
                     message = str(error) if isinstance(error, AuditError) else "unable to inspect the OTA boot member"
                     result["ota_boot_collection"]["error"] = message
@@ -331,6 +620,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
         report.update(result)
         if inspector is not None and "error" in result["ota_boot_collection"]:
             raise AuditError(result["ota_boot_collection"]["error"])
+        if require_entry_window:
+            require_target_entry_window(report.get("ota_boot_collection"))
 
 
 def download(path):
@@ -355,6 +646,14 @@ def main():
                         help="also validate the outer fileset's chained rebases")
     parser.add_argument("--audit-kernel-identity", action="store_true",
                         help="also check the pinned release banner in the embedded kernel")
+    parser.add_argument("--audit-kernel-entry", action="store_true",
+                        help="also report the outer and embedded LC_UNIXTHREAD RIP mappings")
+    parser.add_argument("--require-entry-window", action="store_true",
+                        help="require the complete 32-byte mapped entry window in the pinned 25G342 OTA")
+    parser.add_argument("--audit-fileset-members", action="store_true",
+                        help="require every fileset member header and command table to be backed by an outer segment")
+    parser.add_argument("--require-pinned-fileset-nlist-counts", action="store_true",
+                        help="require the recorded member and nlist totals for the pinned 25G342 BootKC")
     parser.add_argument("--rehearse-staging", action="store_true",
                         help="copy the BootKC into a private userspace buffer for readback checks")
     parser.add_argument("--base-system-root", type=Path,
@@ -365,6 +664,14 @@ def main():
         parser.error("--audit-fixups requires --fileset-inspector")
     if args.audit_kernel_identity and inspector is None:
         parser.error("--audit-kernel-identity requires --fileset-inspector")
+    if args.audit_kernel_entry and inspector is None:
+        parser.error("--audit-kernel-entry requires --fileset-inspector")
+    if args.require_entry_window and not args.audit_kernel_entry:
+        parser.error("--require-entry-window requires --audit-kernel-entry")
+    if args.audit_fileset_members and inspector is None:
+        parser.error("--audit-fileset-members requires --fileset-inspector")
+    if args.require_pinned_fileset_nlist_counts and not args.audit_fileset_members:
+        parser.error("--require-pinned-fileset-nlist-counts requires --audit-fileset-members")
     if args.rehearse_staging and inspector is None:
         parser.error("--rehearse-staging requires --fileset-inspector")
 
@@ -380,14 +687,22 @@ def main():
         if args.archive is not None:
             inspect(args.archive, report, inspector=inspector, base_root=args.base_system_root,
                     audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
-                    audit_kernel_identity=args.audit_kernel_identity)
+                    audit_kernel_identity=args.audit_kernel_identity,
+                    audit_kernel_entry=args.audit_kernel_entry,
+                    require_entry_window=args.require_entry_window,
+                    audit_fileset_members=args.audit_fileset_members,
+                    require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts)
         else:
             with tempfile.TemporaryDirectory(prefix="lixnu-tahoe-ota-") as directory:
                 archive = Path(directory) / "intel-ota.zip"
                 download(archive)
                 inspect(archive, report, inspector=inspector, base_root=args.base_system_root,
                         audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
-                        audit_kernel_identity=args.audit_kernel_identity)
+                        audit_kernel_identity=args.audit_kernel_identity,
+                        audit_kernel_entry=args.audit_kernel_entry,
+                    require_entry_window=args.require_entry_window,
+                    audit_fileset_members=args.audit_fileset_members,
+                    require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

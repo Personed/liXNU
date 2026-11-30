@@ -49,6 +49,8 @@ int main(void)
 		.device_tree_size = sizeof(adt),
 		.kernel_pa = IMAGE_PA,
 		.kernel_size = IMAGE_BYTES,
+		.boot_mem_start = OWNED_PA,
+		.boot_mem_size = OWNED_BYTES,
 		.physical_memory_size = OWNED_BYTES,
 	};
 	const struct xnu_x86_boot_layout layout = {

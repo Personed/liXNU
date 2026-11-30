@@ -10,6 +10,8 @@ on:
       - "tests/x86_64/test-audit-tahoe-ota.py"
       - "tests/x86_64/test-inspect-bootkc-fixups.py"
       - "tests/x86_64/test-fileset-metadata.py"
+      - "tests/x86_64/fileset_member_audit_test.c"
+      - "tests/x86_64/test-fileset-member-audit.sh"
       - "tests/x86_64/test-plan-bootkc-stage.py"
       - "tests/x86_64/test-carveout-vm.sh"
       - "tests/x86_64/build-bootkc-manifest.py"
@@ -20,6 +22,11 @@ on:
       - "xnu-ko/x86_64_boot_args.*"
       - "xnu-ko/x86_64_boot_layout.*"
       - "tools/dev/x86_64/plan-bootkc-stage.py"
+      - "tools/dev/x86_64/verify-bootkc-staged.c"
+      - "tests/x86_64/test-bootkc-synthetic-copy.py"
+      - "tests/x86_64/test-x86-boot-kc.c"
+      - "xnu-ko/x86_64_boot_kc.*"
+      - "xnu-ko/x86_64_page_table_audit.*"
       - "tools/dev/x86_64/xnu-fileset-metadata.c"
       - "xnu-ko/macho_parse_x86_64.c"
       - "xnu-ko/macho_parse_x86_64.h"
@@ -34,9 +41,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/x86_64/test-audit-tahoe-ota.py
+      - run: tests/x86_64/test-fileset-member-audit.sh
       - run: python3 tests/x86_64/test-inspect-bootkc-fixups.py
       - run: python3 tests/x86_64/test-plan-bootkc-stage.py
       - run: python3 tests/x86_64/test-build-bootkc-manifest.py
+      - run: python3 tests/x86_64/test-bootkc-synthetic-copy.py
 
   inventory-pinned-intel-ota:
     runs-on: macos-26-intel
@@ -56,6 +65,10 @@ jobs:
             --fileset-inspector "$RUNNER_TEMP/xnu-fileset-metadata" \
             --audit-fixups \
             --audit-kernel-identity \
+            --audit-kernel-entry \
+            --require-entry-window \
+            --audit-fileset-members \
+            --require-pinned-fileset-nlist-counts \
             --rehearse-staging \
             --base-system-root / \
             | tee "$RUNNER_TEMP/tahoe-intel-ota.json"
@@ -86,6 +99,8 @@ jobs:
           set -euo pipefail
           umask 077
           work=$(mktemp -d "$RUNNER_TEMP/lixnu-bootkc.XXXXXX")
+          audit_report="$RUNNER_TEMP/tahoe-intel-ota-linux-inventory.json"
+          rm -f -- "$audit_report"
           trap 'rm -rf -- "$work"' EXIT
           cc -std=c11 -Wall -Wextra -Werror \
             tools/dev/x86_64/xnu-fileset-metadata.c xnu-ko/macho_parse_x86_64.c \
@@ -97,17 +112,23 @@ jobs:
           audit = runpy.run_path('scripts/x86_64/audit-tahoe-ota.py')
           audit['download'](Path(sys.argv[1]))
           PY
-          python3 scripts/x86_64/audit-tahoe-ota.py --archive "$work/intel-ota.zip" \
+          if ! python3 scripts/x86_64/audit-tahoe-ota.py --archive "$work/intel-ota.zip" \
             --fileset-inspector "$work/xnu-fileset-metadata" --audit-fixups \
-            > "$work/inventory.json"
+            --audit-kernel-identity --audit-kernel-entry --require-entry-window \
+            --audit-fileset-members \
+            --require-pinned-fileset-nlist-counts \
+            > "$audit_report"; then
+            cat "$audit_report" >&2
+            exit 1
+          fi
           unzip -p "$work/intel-ota.zip" \
             AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc \
             > "$work/BootKernelExtensions.kc"
-          python3 tools/dev/x86_64/plan-bootkc-stage.py "$work/inventory.json" \
+          python3 tools/dev/x86_64/plan-bootkc-stage.py "$audit_report" \
             --bootkc "$work/BootKernelExtensions.kc" --staged-image "$work/staged.bin" \
             --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000 \
             > "$work/staging-plan.json"
-          python3 - "$work/inventory.json" "$work/staging-plan.json" "$work/staged.bin" <<'PY'
+          python3 - "$audit_report" "$work/staging-plan.json" "$work/staged.bin" <<'PY'
           import hashlib
           import json
           from pathlib import Path
@@ -123,11 +144,60 @@ jobs:
           print('Staged image SHA-256:', digest)
           print('Planned placements:', plan['placement_count'])
           PY
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -I xnu-ko \
+            tools/dev/x86_64/verify-bootkc-staged.c xnu-ko/macho_parse_x86_64.c \
+            xnu-ko/x86_64_boot_args.c xnu-ko/x86_64_boot_layout.c \
+            xnu-ko/x86_64_boot_kc.c xnu-ko/x86_64_page_table_audit.c \
+            -o "$work/verify-bootkc-staged"
+          mapfile -t boot_fields < <(python3 - "$work/staging-plan.json" <<'PY'
+          import json
+          import sys
+          boot = json.load(open(sys.argv[1]))['boot_args_fields']
+          for field in ('KC_hdrs_vaddr', 'kslide', 'kaddr', 'ksize'):
+              assert type(boot[field]) is int and boot[field] >= 0
+              print(boot[field])
+          PY
+          )
+          test "${#boot_fields[@]}" -eq 4
+          "$work/verify-bootkc-staged" "$work/BootKernelExtensions.kc" \
+            "$work/staged.bin" "${boot_fields[@]}"
+          cp -- "$work/staged.bin" "$work/staged-corrupt.bin"
+          python3 - "$work/staging-plan.json" "$work/staged-corrupt.bin" <<'PY'
+          import json
+          import sys
+          plan = json.load(open(sys.argv[1]))
+          hib = next(p for p in plan['placements']
+                     if bytes.fromhex(p['name_bytes_hex']).split(b'\0', 1)[0] == b'__HIB'
+                     and p['copy_bytes'])
+          offset = hib['destination_pa'] - plan['boot_args_fields']['kaddr'] + hib['copy_bytes'] - 1
+          with open(sys.argv[2], 'r+b') as image:
+              image.seek(offset)
+              byte = image.read(1)
+              assert len(byte) == 1
+              image.seek(offset)
+              image.write(bytes([byte[0] ^ 1]))
+          PY
+          if "$work/verify-bootkc-staged" "$work/BootKernelExtensions.kc" \
+            "$work/staged-corrupt.bin" "${boot_fields[@]}" 2>"$work/identity-corruption.txt"; then
+            echo 'corrupted BootKC image unexpectedly passed C identity check' >&2
+            exit 1
+          fi
+          grep -q 'BootKC staged identity failed: -74' "$work/identity-corruption.txt"
+          echo 'C identity verifier rejected a corrupted BootKC segment'
           staged_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["copy_rehearsal"]["staged_sha256"])' "$work/staging-plan.json")
           FKI_CONTIG_PROBE=1 BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \
             tests/x86_64/test-carveout-vm.sh "$KDIR" full
           FKI_CONTIG_PROBE=1 BOOTKC_MANIFEST=1 tests/x86_64/test-carveout-vm.sh "$KDIR" full
-          FKI_CONTIG_PROBE=1 BOOTKC_REAL_INVENTORY="$work/inventory.json" \
+          FKI_CONTIG_PROBE=1 BOOTKC_SKIP_REAL_GENERIC_NEGATIVE_CASES=1 \
+            BOOTKC_REAL_INVENTORY="$audit_report" \
             BOOTKC_REAL_COLLECTION="$work/BootKernelExtensions.kc" \
             BOOTKC_REAL_STAGED_SHA256="$staged_sha" \
             tests/x86_64/test-carveout-vm.sh "$KDIR" full
+      - name: Preserve the Linux OTA audit report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tahoe-intel-ota-linux-audit-${{ github.sha }}
+          path: ${{ runner.temp }}/tahoe-intel-ota-linux-inventory.json
+          if-no-files-found: ignore
+          retention-days: 5

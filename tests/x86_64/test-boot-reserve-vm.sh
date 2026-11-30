@@ -69,6 +69,12 @@ run_case() {
     echo "duplicate reservation negative lacks exact provider evidence: $name" >&2
     return 1
   fi
+  if [[ $expected == LIXNU_BOOT_RESERVE_PASS ]] &&
+     ! grep -F 'LIXNU_BOOT_RESERVE_GUARDED_PASS stale=refused failed=retained finish=released race=verified' "$stage/$name.txt" >/dev/null; then
+    cat "$stage/$name.txt" >&2
+    echo "guarded lease operations were not verified: $name" >&2
+    return 1
+  fi
   printf '%s: ' "$name"
   grep -F "$expected" "$stage/$name.txt"
 }

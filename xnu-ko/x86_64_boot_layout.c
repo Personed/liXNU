@@ -16,6 +16,7 @@
 #define BOOT_GIB (1ULL << 30)
 #define BOOT_MAX_MEMORY (2048ULL * BOOT_GIB) /* K64_MAXMEM in vm_param.h */
 #define BOOT_LARGE_PAGE_SIZE (1ULL << 21)
+#define BOOT_PA_LIMIT (1ULL << 32)
 #define BOOT_PHYSMAP_MAX_OFFSET 255ULL
 
 struct boot_span {
@@ -42,6 +43,13 @@ int xnu_x86_boot_layout_validate(const struct xnu_x86_boot_args *args,
 	    !layout->hib_bytes || !args->PhysicalMemorySize ||
 	    layout->idle_kernel_pt_pages > BOOT_PD_PAGES * BOOT_PTE_PER_PAGE)
 		return -EINVAL;
+	if (args->bootMemStart != layout->carveout_pa ||
+	    args->bootMemSize != layout->carveout_size)
+		return -EINVAL;
+	if (!layout->carveout_pa ||
+	    ((layout->carveout_pa | layout->carveout_size) &
+	     (BOOT_LARGE_PAGE_SIZE - 1)))
+		return -EINVAL;
 	if ((layout->carveout_pa | layout->carveout_size | layout->boot_args_pa |
 	     args->kaddr | layout->bootstrap_bytes) & BOOT_PAGE_MASK)
 		return -EINVAL;
@@ -49,7 +57,9 @@ int xnu_x86_boot_layout_validate(const struct xnu_x86_boot_args *args,
 	if (((args->MemoryMap | args->MemoryMapDescriptorSize) & 7U) ||
 	    (args->deviceTreeP & 3U))
 		return -EINVAL;
-	if (layout->carveout_size > ~(xnu_boot_u64)0 - layout->carveout_pa)
+	if (layout->carveout_pa >= BOOT_PA_LIMIT ||
+	    layout->carveout_size > BOOT_PA_LIMIT - layout->carveout_pa ||
+	    layout->carveout_size > ~(xnu_boot_u64)0 - layout->carveout_pa)
 		return -ERANGE;
 	if (args->PhysicalMemorySize > BOOT_MAX_MEMORY)
 		return -ERANGE;

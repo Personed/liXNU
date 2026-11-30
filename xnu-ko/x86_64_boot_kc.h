@@ -23,3 +23,24 @@ int xnu_x86_boot_kc_validate(
 	const struct xnu_x86_page_table_snapshot *snapshot,
 	const struct xnu_macho_x86_64_info *fileset,
 	xnu_boot_u64 outer_text_vmaddr);
+
+/*
+ * Validate the outer LC_UNIXTHREAD entry against all outer segment records
+ * and the supplied page-table snapshot. The caller must provide the complete
+ * outer segment list, bind it and fileset metadata to the same immutable
+ * collection, and establish that
+ * the staged bytes match it. The entry's first byte must lie in one executable
+ * file-backed segment and map through a supervisor-executable alias.
+ * Further instruction bytes and all other entry requirements need their own
+ * validation before a transition.
+ */
+#define XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS 1024U
+int xnu_x86_boot_kc_validate_entry(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *outer_segments,
+	unsigned int outer_segment_count,
+	xnu_boot_u64 collection_bytes);

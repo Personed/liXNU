@@ -763,6 +763,10 @@ run_valid_case(void)
 
 	reset_case(ARENA_SIZE, hib_pa, TEST_HIB_SIZE);
 	check(xnu_x86_boot_args_build_core(&args, &input) == 0, "could not build rev0 boot args");
+	check(args.MemoryMap == input.memory_map_pa && args.MemoryMapSize == input.memory_map_size,
+	    "rev0 boot args do not describe the planned EFI map span");
+	check(args.deviceTreeP == input.device_tree_pa && args.deviceTreeLength == input.device_tree_size,
+	    "rev0 boot args do not describe the planned ADT span");
 	check(xnu_x86_boot_memory_map_build_owned(&args, &layout, map, sizeof(map)) == 0,
 	    "could not build the EFI map for the same reservation");
 	check(xnu_x86_boot_device_tree_validate(&args, &adt, sizeof(adt)) == 0, "invalid fixture ADT");

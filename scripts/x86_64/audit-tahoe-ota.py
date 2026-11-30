@@ -345,7 +345,7 @@ def require_target_entry_window(boot_report):
 
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,
                             audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
-                            audit_kernel_entry=False):
+                            audit_kernel_entry=False, audit_fileset_members=False):
     """Copy and inspect the exact OTA boot member, never a patch for the installed System."""
     matches = [entry for entry in archive.infolist() if entry.filename == BOOT_MEMBER]
     if len(matches) != 1:
@@ -374,13 +374,47 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
             report["xnu_release_candidates"] = sorted({
                 match.decode("ascii") for match in XNU_RELEASE_PATTERN.findall(data)
             })
-        result = subprocess.run([str(inspector), str(collection)], capture_output=True,
+        inspector_command = [str(inspector)]
+        if audit_fileset_members:
+            inspector_command.append("--audit-fileset-members")
+        inspector_command.append(str(collection))
+        result = subprocess.run(inspector_command, capture_output=True,
                                 text=True, timeout=120, check=True)
         report["fileset"] = json.loads(result.stdout)
         fileset = report["fileset"]
         if (fileset.get("status") != "accepted" or fileset.get("parser_result") != 0
             or not fileset.get("kernel", {}).get("segments")):
             raise AuditError("fileset inspector did not accept an Intel kernel with segments")
+        if audit_fileset_members:
+            member_audit = fileset.get("member_backing_audit")
+            if (not isinstance(member_audit, dict)
+                or member_audit.get("status") != "accepted"
+                or type(member_audit.get("fileset_entry_count")) is not int
+                or type(member_audit.get("audited_member_count")) is not int
+                or type(member_audit.get("backed_member_count")) is not int
+                or member_audit["fileset_entry_count"] != fileset.get("fileset_entry_count")
+                or member_audit["audited_member_count"] != member_audit["fileset_entry_count"]
+                or member_audit["backed_member_count"] != member_audit["fileset_entry_count"]):
+                diagnostic = []
+                if isinstance(member_audit, dict):
+                    stage = member_audit.get("failure_stage")
+                    if isinstance(stage, str) and stage != "none":
+                        diagnostic.append(f"stage={stage}")
+                    ordinal = member_audit.get("failed_member_ordinal")
+                    if type(ordinal) is int and ordinal > 0:
+                        diagnostic.append(f"member={ordinal}")
+                    if member_audit.get("failed_member_location_valid") is True:
+                        for field in ("failed_member_fileoff", "failed_member_vmaddr"):
+                            value = member_audit.get(field)
+                            if isinstance(value, str):
+                                diagnostic.append(f"{field.removeprefix('failed_member_')}={value}")
+                    failure_result = member_audit.get("failure_result")
+                    if type(failure_result) is int and failure_result:
+                        diagnostic.append(f"result={failure_result}")
+                suffix = f" ({', '.join(diagnostic)})" if diagnostic else ""
+                raise AuditError(
+                    "fileset member backing audit did not cover every entry" + suffix
+                )
         if audit_kernel_identity:
             with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 report["embedded_kernel_identity"] = inspect_kernel_identity(data, fileset["kernel"])
@@ -486,7 +520,7 @@ def compare_declared_delta_result(boot, delta):
 
 def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None,
             base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
-            audit_kernel_entry=False, require_entry_window=False):
+            audit_kernel_entry=False, require_entry_window=False, audit_fileset_members=False):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         # Verify the pinned object before asking zipfile to read its directory.
@@ -518,7 +552,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
                     inspect_boot_collection(archive, inspector, result["ota_boot_collection"],
                                             audit_fixups=audit_fixups, stage_copy=stage_copy,
                                             audit_kernel_identity=audit_kernel_identity,
-                                            audit_kernel_entry=audit_kernel_entry)
+                                            audit_kernel_entry=audit_kernel_entry,
+                                            audit_fileset_members=audit_fileset_members)
                 except (AuditError, OSError, subprocess.SubprocessError, ValueError, zipfile.BadZipFile) as error:
                     message = str(error) if isinstance(error, AuditError) else "unable to inspect the OTA boot member"
                     result["ota_boot_collection"]["error"] = message
@@ -571,6 +606,8 @@ def main():
                         help="also report the outer and embedded LC_UNIXTHREAD RIP mappings")
     parser.add_argument("--require-entry-window", action="store_true",
                         help="require the complete 32-byte mapped entry window in the pinned 25G342 OTA")
+    parser.add_argument("--audit-fileset-members", action="store_true",
+                        help="require every fileset member header and command table to be backed by an outer segment")
     parser.add_argument("--rehearse-staging", action="store_true",
                         help="copy the BootKC into a private userspace buffer for readback checks")
     parser.add_argument("--base-system-root", type=Path,
@@ -585,6 +622,8 @@ def main():
         parser.error("--audit-kernel-entry requires --fileset-inspector")
     if args.require_entry_window and not args.audit_kernel_entry:
         parser.error("--require-entry-window requires --audit-kernel-entry")
+    if args.audit_fileset_members and inspector is None:
+        parser.error("--audit-fileset-members requires --fileset-inspector")
     if args.rehearse_staging and inspector is None:
         parser.error("--rehearse-staging requires --fileset-inspector")
 
@@ -602,7 +641,8 @@ def main():
                     audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
                     audit_kernel_identity=args.audit_kernel_identity,
                     audit_kernel_entry=args.audit_kernel_entry,
-                    require_entry_window=args.require_entry_window)
+                    require_entry_window=args.require_entry_window,
+                    audit_fileset_members=args.audit_fileset_members)
         else:
             with tempfile.TemporaryDirectory(prefix="lixnu-tahoe-ota-") as directory:
                 archive = Path(directory) / "intel-ota.zip"
@@ -611,7 +651,8 @@ def main():
                         audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
                         audit_kernel_identity=args.audit_kernel_identity,
                         audit_kernel_entry=args.audit_kernel_entry,
-                        require_entry_window=args.require_entry_window)
+                    require_entry_window=args.require_entry_window,
+                    audit_fileset_members=args.audit_fileset_members)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

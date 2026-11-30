@@ -4,6 +4,7 @@
 import contextlib
 import hashlib
 import io
+import json
 from pathlib import Path
 import plistlib
 import runpy
@@ -15,6 +16,7 @@ import tempfile
 import unittest
 from unittest import mock
 import zipfile
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -430,6 +432,74 @@ class OtaInventoryTests(unittest.TestCase):
             self.assertEqual(rehearsal["copy_rehearsal"]["verified_positions"], {
                 "outer_header": 0x2200000, "kernel_header": 0x2200800, "outer_fixups": 0x2300100,
             })
+
+    def test_member_backing_audit_flag_requires_complete_coverage(self):
+        member = b"synthetic BootKC"
+        fileset = {
+            "status": "accepted",
+            "parser_result": 0,
+            "fileset_entry_count": 2,
+            "kernel": {"segments": [{"name_bytes_hex": ""}]},
+            "member_backing_audit": {
+                "status": "accepted",
+                "result": 0,
+                "fileset_entry_count": 2,
+                "audited_member_count": 2,
+                "backed_member_count": 2,
+                "external_file_backed_segment_count": 1,
+            },
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], member)
+            with zipfile.ZipFile(path) as archive:
+                report = {}
+                completed = subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout=json.dumps(fileset), stderr="",
+                )
+                with patch("subprocess.run", return_value=completed) as run:
+                    AUDIT["inspect_boot_collection"](
+                        archive, Path("xnu-fileset-metadata"), report, len(member),
+                        audit_fileset_members=True,
+                    )
+                self.assertEqual(run.call_args.args[0][1], "--audit-fileset-members")
+                self.assertEqual(report["fileset"]["member_backing_audit"]["backed_member_count"], 2)
+
+                incomplete = {
+                    **fileset,
+                    "member_backing_audit": {
+                        **fileset["member_backing_audit"],
+                        "status": "rejected",
+                        "backed_member_count": 1,
+                        "failure_result": -8,
+                        "failure_stage": "member_backing",
+                        "failed_member_ordinal": 2,
+                        "failed_member_location_valid": True,
+                        "failed_member_fileoff": "0x0000000000001800",
+                        "failed_member_vmaddr": "0x0000000000101801",
+                    },
+                }
+                with patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout=json.dumps(incomplete), stderr="",
+                )):
+                    failure_report = {}
+                    with self.assertRaisesRegex(
+                        AUDIT["AuditError"], "did not cover every entry",
+                    ) as raised:
+                        AUDIT["inspect_boot_collection"](
+                            archive, Path("xnu-fileset-metadata"), failure_report, len(member),
+                            audit_fileset_members=True,
+                        )
+                self.assertIn(
+                    "stage=member_backing, member=2, fileoff=0x0000000000001800, "
+                    "vmaddr=0x0000000000101801, result=-8",
+                    str(raised.exception),
+                )
+                self.assertEqual(
+                    failure_report["fileset"]["member_backing_audit"]["failure_stage"],
+                    "member_backing",
+                )
 
     def test_embedded_kernel_identity_rejects_unattributed_or_invalid_banners(self):
         image = b"\0" * 16 + KERNEL_BANNER

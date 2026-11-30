@@ -86,6 +86,16 @@ the complete 32-byte window at the documented `__HIB` offset. Other audit
 invocations retain the explicit unavailable statuses and do not require a
 digest.
 
+The OTA-only `--audit-fileset-members` mode performs a separate strict check
+for every `LC_FILESET_ENTRY`. It requires the complete member header and load
+command table to lie in one nonempty outer file-backed segment, with the same
+VM and file offset delta, and checks that `LC_SEGMENT_64` contains all declared
+section records and `LC_SYMTAB` has its complete command structure. The generic
+Mach-O parser's acceptance rules and result layout remain unchanged. CI gates
+the pinned 25G342 OTA on complete coverage of all 204 entries. This metadata
+check does not validate member payloads or symbol contents, apply fixups,
+establish loader support, or prove a handoff or boot.
+
 Reproduce both steps from the checkout with a local copy of the OTA:
 
 ```sh
@@ -98,7 +108,7 @@ Reproduce both steps from the checkout with a local copy of the OTA:
     -o "$scratch/xnu-fileset-metadata"
   python3 scripts/x86_64/audit-tahoe-ota.py --archive /path/to/intel-ota.zip \
     --fileset-inspector "$scratch/xnu-fileset-metadata" \
-    --audit-kernel-identity --audit-kernel-entry
+    --audit-kernel-identity --audit-kernel-entry --require-entry-window --audit-fileset-members
 )
 ```
 

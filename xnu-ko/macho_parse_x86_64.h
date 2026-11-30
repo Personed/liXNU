@@ -160,3 +160,43 @@ int xnu_macho_x86_64_inspect_outer_segments(const void *file,
 					    unsigned long file_size,
 					    struct xnu_macho_x86_64_segment *segments,
 					    unsigned int capacity, unsigned int *count);
+
+/*
+ * Optional, read-only audit for every member of a pinned fileset. This is
+ * deliberately separate from the generic parser and does not change its
+ * acceptance rules or result layout. A successful audit means each member's
+ * complete header and load-command table is file-backed by exactly one outer
+ * segment at the same VM/file delta. It also checks the command sizes that
+ * XNU consumes for LC_SEGMENT_64 section arrays and LC_SYMTAB. It does not
+ * validate member payloads, symbol contents, fixups, segment protections,
+ * loader eligibility, or execution. On error, partial counts and the first
+ * rejected member's ordinal, location, failure stage, and parser result are
+ * retained when available.
+ */
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE 0U
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_INVALID_ARGUMENT 1U
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_HEADER 2U
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NOT_FILESET 3U
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_SEGMENTS 4U
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COMMAND 5U
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_HEADER 6U
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS 7U
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING 8U
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COUNT 9U
+struct xnu_macho_x86_64_fileset_member_audit {
+	xnu_macho_u32 fileset_entry_count;
+	xnu_macho_u32 audited_member_count;
+	xnu_macho_u32 backed_member_count;
+	xnu_macho_u32 external_file_backed_segment_count;
+	int failure_result;
+	xnu_macho_u32 failure_stage;
+	/* One-based LC_FILESET_ENTRY ordinal; zero when no member was rejected. */
+	xnu_macho_u32 failed_member_ordinal;
+	xnu_macho_u32 failed_member_location_valid;
+	xnu_macho_u64 failed_member_fileoff;
+	xnu_macho_u64 failed_member_vmaddr;
+};
+
+int xnu_macho_x86_64_audit_fileset_members(
+	const void *file, unsigned long file_size,
+	struct xnu_macho_x86_64_fileset_member_audit *out);

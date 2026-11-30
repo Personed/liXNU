@@ -164,6 +164,17 @@ static int bp_read_xcr0(u64 *xcr0)
 	return 0;
 }
 
+static int bp_read_msr(u32 msr, u64 *value)
+{
+	u32 low, high;
+	int err;
+
+	err = rdmsr_safe(msr, &low, &high);
+	if (!err)
+		*value = ((u64)high << 32) | low;
+	return err;
+}
+
 static noinline int bp_snapshot(struct bp_host_snapshot *snapshot)
 {
 	struct desc_ptr gdt, idt;
@@ -201,22 +212,22 @@ static noinline int bp_snapshot(struct bp_host_snapshot *snapshot)
 	err = bp_read_xcr0(&snapshot->xcr0);
 	if (err)
 		return err;
-	if (rdmsrl_safe(MSR_FS_BASE, &snapshot->fs_base) ||
-	    rdmsrl_safe(MSR_GS_BASE, &snapshot->gs_base) ||
-	    rdmsrl_safe(MSR_KERNEL_GS_BASE, &snapshot->kernel_gs_base) ||
-	    rdmsrl_safe(MSR_EFER, &snapshot->efer) ||
-	    rdmsrl_safe(MSR_STAR, &snapshot->star) ||
-	    rdmsrl_safe(MSR_LSTAR, &snapshot->lstar) ||
-	    rdmsrl_safe(MSR_SYSCALL_MASK, &snapshot->sfmask))
+	if (bp_read_msr(MSR_FS_BASE, &snapshot->fs_base) ||
+	    bp_read_msr(MSR_GS_BASE, &snapshot->gs_base) ||
+	    bp_read_msr(MSR_KERNEL_GS_BASE, &snapshot->kernel_gs_base) ||
+	    bp_read_msr(MSR_EFER, &snapshot->efer) ||
+	    bp_read_msr(MSR_STAR, &snapshot->star) ||
+	    bp_read_msr(MSR_LSTAR, &snapshot->lstar) ||
+	    bp_read_msr(MSR_SYSCALL_MASK, &snapshot->sfmask))
 		return -EIO;
 	snapshot->sysenter_cs = 0;
 	snapshot->sysenter_eip = 0;
 	snapshot->sysenter_esp = 0;
 	snapshot->has_sysenter = cpu_has(&cpu_data(snapshot->cpu), X86_FEATURE_SEP);
 	if (snapshot->has_sysenter &&
-	    (rdmsrl_safe(MSR_IA32_SYSENTER_CS, &snapshot->sysenter_cs) ||
-	     rdmsrl_safe(MSR_IA32_SYSENTER_EIP, &snapshot->sysenter_eip) ||
-	     rdmsrl_safe(MSR_IA32_SYSENTER_ESP, &snapshot->sysenter_esp)))
+	    (bp_read_msr(MSR_IA32_SYSENTER_CS, &snapshot->sysenter_cs) ||
+	     bp_read_msr(MSR_IA32_SYSENTER_EIP, &snapshot->sysenter_eip) ||
+	     bp_read_msr(MSR_IA32_SYSENTER_ESP, &snapshot->sysenter_esp)))
 		return -EIO;
 	return 0;
 }

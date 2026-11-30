@@ -370,12 +370,14 @@ static int is_pagezero(const unsigned char *name)
 
 static int parse_image(const void *input, unsigned long file_size,
 		       struct xnu_macho_x86_64_info *out,
-		       xnu_macho_u64 *hib_entry_fileoff);
+		       xnu_macho_u64 *hib_entry_fileoff,
+		       xnu_macho_u64 *hib_entry_section_bytes_remaining);
 
 /* The caller has already validated every section's VM and file ranges. */
 static xnu_macho_u32 match_hib_text(const unsigned char *section,
 				  const struct segment_info *segment,
-				  xnu_macho_u64 entry, xnu_macho_u64 *fileoff)
+				  xnu_macho_u64 entry, xnu_macho_u64 *fileoff,
+				  xnu_macho_u64 *section_bytes_remaining)
 {
 	xnu_macho_u32 i, matches = 0;
 
@@ -396,6 +398,7 @@ static xnu_macho_u32 match_hib_text(const unsigned char *section,
 		    !(flags & S_ATTR_PURE_INSTRUCTIONS))
 			return 0;
 		*fileoff = read_u32le(section + 48) + (entry - addr);
+		*section_bytes_remaining = size - (entry - addr);
 	}
 	return matches;
 }
@@ -1024,12 +1027,13 @@ static int collect_fileset_metadata(const unsigned char *file, unsigned long fil
 int xnu_macho_x86_64_parse(const void *input, unsigned long file_size,
 			   struct xnu_macho_x86_64_info *out)
 {
-	return parse_image(input, file_size, out, 0);
+	return parse_image(input, file_size, out, 0, 0);
 }
 
 static int parse_image(const void *input, unsigned long file_size,
 		       struct xnu_macho_x86_64_info *out,
-		       xnu_macho_u64 *hib_entry_fileoff)
+		       xnu_macho_u64 *hib_entry_fileoff,
+		       xnu_macho_u64 *hib_entry_section_bytes_remaining)
 {
 	const unsigned char *file = input;
 	unsigned long command_off;
@@ -1237,7 +1241,8 @@ static int parse_image(const void *input, unsigned long file_size,
 					vm_matches++;
 					hib_matches += match_hib_text(file + command_off +
 								      SEGMENT_COMMAND_64_SIZE,
-								      &segment, entry, &hib_fileoff);
+								      &segment, entry, &hib_fileoff,
+								      hib_entry_section_bytes_remaining);
 				}
 			}
 		}
@@ -1307,14 +1312,17 @@ int xnu_macho_x86_64_inspect_outer_segments(const void *input,
 
 int xnu_macho_x86_64_inspect_hib_entry(const void *input, unsigned long file_size,
 				     struct xnu_macho_x86_64_info *out,
-				     xnu_macho_u64 *entry_fileoff)
+				     xnu_macho_u64 *entry_fileoff,
+				     xnu_macho_u64 *section_bytes_remaining)
 {
-	if (!entry_fileoff) {
+	if (!entry_fileoff || !section_bytes_remaining) {
 		if (out)
 			clear_info(out);
 		return -XNU_MACHO_X86_64_PARSE_EINVAL;
 	}
 	*entry_fileoff = 0;
-	return parse_image(input, file_size, out, entry_fileoff);
+	*section_bytes_remaining = 0;
+	return parse_image(input, file_size, out, entry_fileoff,
+			   section_bytes_remaining);
 }
 #endif

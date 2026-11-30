@@ -141,7 +141,17 @@ jobs:
           mkdir -p "$checkout/scripts"
           cp -a fki-ko xnu-ko xnu-patches "$checkout/"
           cp scripts/xnulinux "$checkout/scripts/"
-          MAKEFLAGS=CONFIG_DEBUG_INFO_BTF_MODULES= KCFLAGS= KAFLAGS= \
+          # Match build-debian-x86-module-pair.sh: FKI has BTF disabled; XNU uses the kernel default.
+          mkdir -p "$work/make-shim"
+          cat > "$work/make-shim/make" <<'SHIM'
+          #!/bin/sh
+          for arg in "$@"; do
+            case "$arg" in M=*/fki-ko) exec /usr/bin/make "$@" CONFIG_DEBUG_INFO_BTF_MODULES= ;; esac
+          done
+          exec /usr/bin/make "$@"
+          SHIM
+          chmod +x "$work/make-shim/make"
+          PATH="$work/make-shim:$PATH" KCFLAGS= KAFLAGS= \
             XNULINUX_HOME="$checkout" ARCH=arm64 KDIR="$KDIR" \
             "$checkout/scripts/xnulinux" build-modules
           for module in fki xnu; do

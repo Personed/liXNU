@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Synthetic fixtures for the optional strict fileset-member audit. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../../xnu-ko/macho_parse_x86_64.h"
@@ -30,6 +31,9 @@
 #define CPU_TYPE_X86_64 0x01000007U
 #define CPU_SUBTYPE_X86_64_ALL 3U
 #define ANY_U64 (~0ULL)
+#define NLIST_SPAN_TRACK_LIMIT 4096U
+#define NLIST_SPAN_LIMIT_FIXTURE_MEMBERS (NLIST_SPAN_TRACK_LIMIT + 1U)
+#define NLIST_SPAN_FIXTURE_STRIDE 0x1000U
 
 static void put_u32(unsigned char *p, unsigned int value)
 {
@@ -193,6 +197,91 @@ static int expect_result(const char *name, unsigned char *file, int expected,
 	return 0;
 }
 
+static int expect_nlist_span_tracking_limit(void)
+{
+	const unsigned int member_count = NLIST_SPAN_LIMIT_FIXTURE_MEMBERS;
+	const unsigned int entry_table_end =
+		FIRST_ENTRY_OFF + ENTRY_SIZE * member_count;
+	const unsigned int members_start =
+		(entry_table_end + NLIST_SPAN_FIXTURE_STRIDE - 1U) &
+		~(NLIST_SPAN_FIXTURE_STRIDE - 1U);
+	const unsigned int members_bytes = NLIST_SPAN_FIXTURE_STRIDE * member_count;
+	const unsigned int linkedit_fileoff = members_start + members_bytes;
+	const unsigned int symoff = linkedit_fileoff + 0x100U;
+	const unsigned int file_bytes = linkedit_fileoff + NLIST_SPAN_FIXTURE_STRIDE;
+	const unsigned long long expected_overlap_pairs =
+		((unsigned long long)NLIST_SPAN_TRACK_LIMIT *
+		 (NLIST_SPAN_TRACK_LIMIT - 1U)) / 2U;
+	struct xnu_macho_x86_64_fileset_member_audit audit;
+	unsigned char *file = calloc(1, file_bytes);
+	unsigned int i;
+	int result;
+
+	if (!file) {
+		fprintf(stderr, "FAIL: unable to allocate nlist span limit fixture\n");
+		return 1;
+	}
+	put_u32(file, MH_MAGIC_64);
+	put_u32(file + 4, CPU_TYPE_X86_64);
+	put_u32(file + 8, CPU_SUBTYPE_X86_64_ALL);
+	put_u32(file + 12, MH_FILESET);
+	put_u32(file + 16, 1U + member_count);
+	put_u32(file + 20, OUTER_SEGMENT_SIZE + ENTRY_SIZE * member_count);
+	write_segment(file + OUTER_SEGMENT_OFF, "__TEXT", 0x100000ULL,
+		      file_bytes, 0, file_bytes, 7U);
+
+	for (i = 0; i < member_count; i++) {
+		unsigned int member_fileoff = members_start + i * NLIST_SPAN_FIXTURE_STRIDE;
+		unsigned char *commands;
+		char identifier[24];
+
+		if (i == 0)
+			memcpy(identifier, "com.apple.kernel", sizeof("com.apple.kernel"));
+		else
+			snprintf(identifier, sizeof(identifier), "com.apple.test%04u", i);
+		write_entry(file, FIRST_ENTRY_OFF + i * ENTRY_SIZE, identifier,
+			   0x100000ULL + member_fileoff, member_fileoff);
+		write_member(file, member_fileoff, MH_KEXT_BUNDLE, symoff, 2U);
+		commands = file + member_fileoff + HEADER_SIZE;
+		put_u64(commands + MEMBER_LINKEDIT_COMMAND_OFF + 24U,
+			0x100000ULL + linkedit_fileoff);
+		put_u64(commands + MEMBER_LINKEDIT_COMMAND_OFF + 32U,
+			NLIST_SPAN_FIXTURE_STRIDE);
+		put_u64(commands + MEMBER_LINKEDIT_COMMAND_OFF + 40U,
+			linkedit_fileoff);
+		put_u64(commands + MEMBER_LINKEDIT_COMMAND_OFF + 48U,
+			NLIST_SPAN_FIXTURE_STRIDE);
+	}
+
+	memset(&audit, 0, sizeof(audit));
+	result = xnu_macho_x86_64_audit_fileset_members(file, file_bytes, &audit);
+	free(file);
+	if (result || audit.failure_result ||
+	    audit.failure_stage != XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE ||
+	    audit.fileset_entry_count != member_count ||
+	    audit.audited_member_count != member_count ||
+	    audit.backed_member_count != member_count ||
+	    audit.member_with_symtab_count != member_count ||
+	    audit.member_with_linkedit_count != member_count ||
+	    audit.member_with_nonempty_nlist_count != member_count ||
+	    audit.nlist_span_count != member_count ||
+	    audit.nlist_entry_count != 2ULL * member_count ||
+	    audit.nlist_byte_count != 32ULL * member_count ||
+	    audit.nlist_span_overlap_pair_count != expected_overlap_pairs ||
+	    audit.nlist_span_overlap_analysis_complete) {
+		fprintf(stderr,
+			"FAIL: 4097-span tracking boundary (result=%d entries=%llu spans=%llu nlists=%llu bytes=%llu overlaps=%llu complete=%u)\n",
+			result, (unsigned long long)audit.fileset_entry_count,
+			(unsigned long long)audit.nlist_span_count,
+			(unsigned long long)audit.nlist_entry_count,
+			(unsigned long long)audit.nlist_byte_count,
+			(unsigned long long)audit.nlist_span_overlap_pair_count,
+			audit.nlist_span_overlap_analysis_complete);
+		return 1;
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	unsigned char file[FILE_BYTES];
@@ -325,6 +414,7 @@ int main(int argc, char **argv)
 		"actual overlapping nlist spans are counted but accepted", file, 0, 0,
 		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE, 0, 2, 2,
 		2, 4, 64, 1, 0, 0);
+	failures += expect_nlist_span_tracking_limit();
 
 	if (failures)
 		return 1;

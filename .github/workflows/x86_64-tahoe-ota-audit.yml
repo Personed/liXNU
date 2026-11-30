@@ -68,6 +68,7 @@ jobs:
             --audit-kernel-entry \
             --require-entry-window \
             --audit-fileset-members \
+            --require-pinned-fileset-nlist-counts \
             --rehearse-staging \
             --base-system-root / \
             | tee "$RUNNER_TEMP/tahoe-intel-ota.json"
@@ -115,6 +116,7 @@ jobs:
             --fileset-inspector "$work/xnu-fileset-metadata" --audit-fixups \
             --audit-kernel-identity --audit-kernel-entry --require-entry-window \
             --audit-fileset-members \
+            --require-pinned-fileset-nlist-counts \
             > "$audit_report"; then
             cat "$audit_report" >&2
             exit 1

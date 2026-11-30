@@ -56,7 +56,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
             "fileoff": f"0x{3:016x}",
             "filesize": f"0x{len(kernel_text):016x}",
         }]}}
-        identity = {"darwin_release": "25.7.3", "xnu_release": AUDIT["TARGET_XNU_RELEASE"]}
+        identity = {"darwin_release": "25.6.0", "xnu_release": AUDIT["TARGET_XNU_RELEASE"]}
         digest = hashlib.sha256(collection).hexdigest()
         with mock.patch.dict(AUDIT_GLOBALS, {
             "AMD_VANILLA_PATCHES_SHA256": hashlib.sha256(plist_path.read_bytes()).hexdigest(),
@@ -95,7 +95,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
 
     def test_boot_collection_inspection_embeds_the_signature_census(self):
         banner = (
-            b"Darwin Kernel Version 25.7.3: Mon Nov 30 00:00:00 UTC 2026; "
+            b"Darwin Kernel Version 25.6.0: Mon Nov 30 00:00:00 UTC 2026; "
             b"root:xnu-12377.161.15.701.48~2/RELEASE_X86_64\0"
         )
         kernel = banner + b"target-signature"
@@ -131,7 +131,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
                     amd_vanilla_patches=patches,
                 )
 
-        self.assertEqual(report["embedded_kernel_identity"]["darwin_release"], "25.7.3")
+        self.assertEqual(report["embedded_kernel_identity"]["darwin_release"], "25.6.0")
         census = report["amd_vanilla_patch_signature_census"]
         self.assertEqual(census["status"], "all_signatures_present")
         self.assertEqual(census["bootkc_sha256"], report["sha256"])
@@ -148,7 +148,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
                 with self.assertRaisesRegex(AUDIT["AuditError"], "patch list is missing"):
                     AUDIT["audit_amd_vanilla_patch_signatures"](
                         collection, {"kernel": {"segments": []}},
-                        {"darwin_release": "25.7.3", "xnu_release": AUDIT["TARGET_XNU_RELEASE"]},
+                        {"darwin_release": "25.6.0", "xnu_release": AUDIT["TARGET_XNU_RELEASE"]},
                         patches, hashlib.sha256(b"BootKC").hexdigest(),
                     )
 
@@ -163,7 +163,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
                 with self.assertRaisesRegex(AUDIT["AuditError"], "BootKC changed"):
                     AUDIT["audit_amd_vanilla_patch_signatures"](
                         path, {"kernel": {"segments": []}},
-                        {"darwin_release": "25.7.3", "xnu_release": AUDIT["TARGET_XNU_RELEASE"]},
+                        {"darwin_release": "25.6.0", "xnu_release": AUDIT["TARGET_XNU_RELEASE"]},
                         patches, "0" * 64,
                     )
 

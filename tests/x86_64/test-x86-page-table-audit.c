@@ -115,6 +115,11 @@ static void test_declared_ranges(void)
 		{ HIGH_ALIAS + 2 * LARGE_BYTES, aliased_pa, LARGE_BYTES, LARGE_BYTES,
 		  XNU_X86_PAGE_WRITE },
 	};
+	const struct xnu_x86_page_table_range low_high_ranges[] = {
+		{ LARGE_BYTES, aliased_pa, 2 * PAGE_BYTES, PAGE_BYTES, XNU_X86_PAGE_WRITE },
+		{ 2 * LARGE_BYTES, aliased_pa, LARGE_BYTES, LARGE_BYTES, XNU_X86_PAGE_WRITE },
+		ranges[0], ranges[1],
+	};
 	struct xnu_x86_page_table_range invalid[2];
 	const size_t count = sizeof(ranges) / sizeof(ranges[0]);
 
@@ -127,8 +132,11 @@ static void test_declared_ranges(void)
 	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == 0);
 	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, 1) == -ENOEXEC);
 
-	/* An extra exact alias is an unexpected mapping too. */
-	ENTRY(0, 0) = ENTRY(0, 511);
+	/* Check unsigned VA order and independent permissions through shared tables. */
+	ENTRY(0, 0) = ENTRY(0, 511) | NX;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, low_high_ranges,
+					      sizeof(low_high_ranges) / sizeof(low_high_ranges[0])) == 0);
+	/* Without a declaration, the extra exact alias is unexpected. */
 	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == -ENOEXEC);
 	ENTRY(0, 0) = 0;
 	ENTRY(3, 1) = 0;

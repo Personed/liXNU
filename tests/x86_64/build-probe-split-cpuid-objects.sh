@@ -12,6 +12,9 @@ repo=$(cd "$(dirname "$0")/../.." && pwd -P)
 release=$(cat "$kdir/include/config/kernel.release")
 header="$kdir/arch/x86/include/asm/cpuid/api.h"
 if [[ ! -s $header ]]; then
+	header="${kdir%-amd64}-common/arch/x86/include/asm/cpuid/api.h"
+fi
+if [[ ! -s $header ]]; then
 	echo "Linux $release headers do not provide the split CPUID API at $header" >&2
 	exit 1
 fi

@@ -135,7 +135,8 @@ int xnu_macho_x86_64_parse(const void *file, unsigned long file_size,
 #ifndef __KERNEL__
 /*
  * Inspect the standalone XNU __HIB,__text entry variant in userspace.
- * Report its file offset after finding exactly one file-backed __text
+ * Report its file offset and remaining file-backed section bytes after finding
+ * exactly one file-backed __text
  * section marked S_ATTR_PURE_INSTRUCTIONS under a read-write __HIB segment.
  * The entry file offset must be at or beyond the end of the load commands. The
  * first byte after the commands is accepted.
@@ -144,7 +145,8 @@ int xnu_macho_x86_64_parse(const void *file, unsigned long file_size,
  */
 int xnu_macho_x86_64_inspect_hib_entry(const void *file, unsigned long file_size,
 				     struct xnu_macho_x86_64_info *out,
-				     xnu_macho_u64 *entry_fileoff);
+				     xnu_macho_u64 *entry_fileoff,
+				     xnu_macho_u64 *section_bytes_remaining);
 
 /*
  * Report outer fileset segment extents in Mach-O command order. This

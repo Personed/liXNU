@@ -70,8 +70,12 @@ The standard inspector accepts a file-backed RIP in an executable `__HIB`.
 If standard parsing rejects the image as invalid, the verifier tries the
 userspace `--hib-entry-metadata` mode. That mode requires a file-backed
 instruction section `__HIB,__text` in an `rw-` segment. It reports the entry
-file offset and keeps the declared permissions, so the JSON marks the entry
-file-backed and records that the segment lacks execute permission. The
+file offset and number of file-backed section bytes remaining from the entry,
+and keeps the declared permissions, so the JSON marks the entry file-backed
+and records that the segment lacks execute permission. The Tahoe KDK audit
+uses this bound to require a complete 32-byte fingerprint window within the
+section. That fingerprint is static artifact metadata; it does not establish a
+load, boot, handoff, or correspondence with the OTA BootKC. The
 manifest must report the pinned XNU patch hashes, the expected non-Intel
 vendor policy, and a native x86_64 build host and process.
 

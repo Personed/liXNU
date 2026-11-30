@@ -2,15 +2,25 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import hashlib
 import json
+import os
 import pathlib
 import plistlib
+import runpy
+import shlex
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 
-SCRIPT = pathlib.Path(__file__).resolve().parents[2] / "scripts/x86_64/audit-tahoe-kdk.py"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/x86_64/audit-tahoe-kdk.py"
+FIXTURES = runpy.run_path(str(ROOT / "tests/x86_64/test-macho-inspect.py"))
+make_hib_image = FIXTURES["make_hib_image"]
+HIB_WINDOW_OFFSET = 0x310
+HIB_WINDOW = bytes(range(32))
+HIB_SECTION_SIZE = 0x40
+HIB_SECTION_OFFSET = FIXTURES["SECTION_OFF"]
 IDENTITY = (
     b"Darwin Kernel Version 25.6.0: build time; "
     b"root:xnu_development-12377.161.15.701.48~2/DEVELOPMENT_X86_64\x00"
@@ -18,8 +28,28 @@ IDENTITY = (
 
 
 class AuditTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.build_dir = tempfile.TemporaryDirectory(prefix="tahoe-kdk-audit-")
+        cls.inspector = pathlib.Path(cls.build_dir.name) / "xnu-macho-inspect"
+        compiler = shlex.split(os.environ.get("CC", "cc"))
+        subprocess.run(
+            compiler + [
+                "-std=c11", "-Wall", "-Wextra", "-Werror",
+                str(ROOT / "tools/dev/x86_64/xnu-macho-inspect.c"),
+                str(ROOT / "xnu-ko/macho_parse_x86_64.c"),
+                "-o", str(cls.inspector),
+            ],
+            check=True,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.build_dir.cleanup()
+
     def run_audit(self, cpu=0x01000007, file_type=2, build="25G342",
-                  identity=IDENTITY, package_build="25G342"):
+                  identity=IDENTITY, package_build="25G342",
+                  hib_section_size=HIB_SECTION_SIZE):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
             package = root / "KDK.pkg"
@@ -38,11 +68,18 @@ class AuditTest(unittest.TestCase):
             }))
             kernel = library / "Kernels/kernel.development"
             kernel.parent.mkdir()
-            data = struct.pack("<8I", 0xFEEDFACF, cpu, 3, file_type, 0, 0, 0, 0) + identity
+            data = make_hib_image()
+            struct.pack_into("<I", data, 4, cpu)
+            struct.pack_into("<I", data, 12, file_type)
+            struct.pack_into("<Q", data, HIB_SECTION_OFFSET + 40, hib_section_size)
+            data[HIB_WINDOW_OFFSET:HIB_WINDOW_OFFSET + len(HIB_WINDOW)] = HIB_WINDOW
+            data.extend(identity)
             kernel.write_bytes(data)
             report = root / "report.json"
             result = subprocess.run(
-                [sys.executable, SCRIPT, package, report], capture_output=True, text=True
+                [sys.executable, SCRIPT, package, report,
+                 "--hib-inspector", self.inspector],
+                capture_output=True, text=True,
             )
             if result.returncode:
                 self.assertFalse(report.exists())
@@ -53,6 +90,26 @@ class AuditTest(unittest.TestCase):
 
     def test_target_identity(self):
         self.assertEqual(self.run_audit()["xnu_version"], "12377.161.15.701.48~2")
+
+    def test_hib_entry_window_fingerprint(self):
+        report = self.run_audit()
+        self.assertEqual(report["load_status"], "not_loaded")
+        self.assertFalse(report["execution_attempted"])
+        self.assertFalse(report["boot_verified"])
+        self.assertFalse(report["handoff_verified"])
+        self.assertEqual(report["evidence_scope"], "artifact_metadata_only")
+        self.assertEqual(report["hib_entry"], {
+            "declared_entry_unslid": "0x0000000000001110",
+            "section": "__HIB,__text",
+            "file_offset": "0x0000000000000310",
+            "section_bytes_remaining": "0x0000000000000030",
+            "window_bytes": len(HIB_WINDOW),
+            "window_sha256": hashlib.sha256(HIB_WINDOW).hexdigest(),
+        })
+        self.assertNotIn(HIB_WINDOW.hex(), json.dumps(report))
+
+    def test_short_hib_section_window_is_rejected(self):
+        self.assertIn("extends beyond __HIB,__text", self.run_audit(hib_section_size=0x20))
 
     def test_wrong_target(self):
         self.assertIn("KDK PackageInfo", self.run_audit(package_build="25G83"))

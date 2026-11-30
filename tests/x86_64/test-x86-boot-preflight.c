@@ -14,9 +14,9 @@
 #define OWNED_PA 0x02000000ULL
 #define OWNED_BYTES (4 * LARGE_BYTES)
 #define IMAGE_PA (OWNED_PA + 2 * LARGE_BYTES)
-#define IMAGE_BYTES 0x100000ULL
+#define IMAGE_BYTES 0x100001ULL
 #define BOOTSTRAP_BYTES 0x210000ULL
-#define FIRST_USABLE (IMAGE_PA + IMAGE_BYTES + BOOTSTRAP_BYTES)
+#define FIRST_USABLE (IMAGE_PA + 0x101000ULL + BOOTSTRAP_BYTES)
 #define HIGH_ALIAS 0xffffff8000000000ULL
 #define MAP_PA (OWNED_PA + PAGE_BYTES)
 #define ADT_PA (OWNED_PA + 2 * PAGE_BYTES)
@@ -38,24 +38,13 @@ int main(void)
 {
 	const struct root_adt adt = { .properties = 1, .key = "name",
 				     .value_size = 2, .value = "/" };
-	struct xnu_x86_efi_memory_range map[] = {
-		{
-			.Type = 0, /* kEfiReservedMemoryType */
-			.PhysicalStart = OWNED_PA,
-			.NumberOfPages = (FIRST_USABLE - OWNED_PA) / PAGE_BYTES,
-		},
-		{
-			.Type = 7, /* kEfiConventionalMemory */
-			.PhysicalStart = FIRST_USABLE,
-			.NumberOfPages = (OWNED_PA + OWNED_BYTES - FIRST_USABLE) / PAGE_BYTES,
-		},
-	};
+	struct xnu_x86_efi_memory_range map[XNU_X86_OWNED_EFI_MAP_ENTRIES];
 	const struct xnu_x86_boot_args_core input = {
 		.command_line = "",
 		.memory_map_pa = MAP_PA,
 		.memory_map_size = sizeof(map),
 		.memory_map_descriptor_size = sizeof(map[0]),
-		.memory_map_descriptor_version = 1,
+		.memory_map_descriptor_version = XNU_X86_EFI_DESCRIPTOR_VERSION,
 		.device_tree_pa = ADT_PA,
 		.device_tree_size = sizeof(adt),
 		.kernel_pa = IMAGE_PA,
@@ -91,7 +80,11 @@ int main(void)
 	unsigned int i;
 
 	assert(xnu_x86_boot_args_build_core(&args, &input) == 0);
-	assert(xnu_x86_boot_layout_validate(&args, &layout) == 0);
+	assert(xnu_x86_boot_memory_map_build_owned(&args, &layout, map, sizeof(map)) == 0);
+	assert(map[0].Type == 0 && map[0].PhysicalStart == OWNED_PA);
+	assert(map[0].NumberOfPages == (FIRST_USABLE - OWNED_PA) / PAGE_BYTES);
+	assert(map[1].Type == 7 && map[1].PhysicalStart == FIRST_USABLE);
+	assert(map[1].NumberOfPages == (OWNED_PA + OWNED_BYTES - FIRST_USABLE) / PAGE_BYTES);
 	assert(xnu_x86_boot_device_tree_validate(&args, &adt, sizeof(adt)) == 0);
 	assert(xnu_x86_boot_memory_map_validate_owned(&args, map, sizeof(map),
 							OWNED_PA, OWNED_PA + OWNED_BYTES,

@@ -66,6 +66,14 @@ Each successful guest unloads the probe and powers off.
 
 A second disposable-VM harness, `tests/x86_64/test-boot-reserve-staging-vm.sh`, validates the lease-backed staging contract without changing the generic FKI allocator. Its separate test module acquires the lease, proves concurrent acquisition is rejected and stale release is refused, validates the 128 MiB extent and 2 MiB BootKC alignment, always performs and verifies complete initial zeroing, stages the digest-bound synthetic whole image and firmware+manifest inputs, validates malformed/overlap/digest negatives before writes, scrubs the full extent, releases the exact generation, and only then unloads. Small 4 KiB/2 MiB allocation controls continue through `alloc_pages_exact` and do not consume the lease. Host-side validation ties every successful or rejected transaction to the same physical address and generation. The harness boots absent, undersized, and unavailable reservation profiles as fail-closed negatives and uses a deterministic synthetic misaligned lease to prove consumer-side 2 MiB alignment refusal. This is still synthetic staging evidence only: it does not integrate `fki_contig_alloc`, execute XNU, apply fixups, install real page tables, or validate physical hardware.
 
+The hosted seed case prepares the writable ADT two pages into the initialized
+lease. It waits for the Linux RNG, generates 256 bytes, builds the ADT and
+clears the temporary seed. An injected failure after the ADT write must scrub
+and verify the reservation before release. The next generation prepares its
+own ADT, then scrubs, releases and unloads in order. The console records the
+length and the lease identity. The XNU reader and mixer are exercised by the
+separate hosted pmap fixture.
+
 The staging probe rereads the full extent before releasing a refusal that
 reported no writes. A synthetic dirty byte at the end of the lease verifies
 that an unreported write changes the failure to `-EIO` and requires verified

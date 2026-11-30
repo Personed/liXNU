@@ -108,6 +108,18 @@ fi
 /bin/busybox insmod /boot_stage.ko small_control=1
 /bin/busybox rmmod lixnu_boot_stage_test
 echo 'LIXNU_BOOT_STAGE unload_ordered mode=small_control'
+if error=$(/bin/busybox insmod /boot_stage.ko stage_seed=1 seed_fail_after_write=1 2>&1); then
+  echo 'unexpected success after hosted seed write failure'
+  exit 1
+fi
+case "$error" in
+  *'Input/output error'*) ;;
+  *) echo "$error"; exit 1 ;;
+esac
+test ! -e /sys/module/lixnu_boot_stage_test
+/bin/busybox insmod /boot_stage.ko stage_seed=1
+/bin/busybox rmmod lixnu_boot_stage_test
+echo 'LIXNU_BOOT_STAGE unload_ordered mode=seed'
 expected_whole=$(/bin/busybox cat /expected-staged.sha256)
 actual_whole=$(/bin/busybox sha256sum /lib/firmware/lixnu/staged-bootkc.bin)
 test "${actual_whole%% *}" = "$expected_whole"

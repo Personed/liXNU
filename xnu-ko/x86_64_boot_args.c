@@ -4,6 +4,7 @@
 
 #ifdef __KERNEL__
 #include <linux/errno.h>
+#include <linux/random.h>
 #include <linux/string.h>
 #else
 #include <errno.h>
@@ -219,6 +220,25 @@ int xnu_x86_boot_device_tree_build_seed(void *tree, unsigned long tree_size,
 	memcpy(tree, &prefix, sizeof(prefix));
 	return 0;
 }
+
+#ifdef __KERNEL__
+int xnu_x86_boot_device_tree_prepare_seed(void *tree, unsigned long tree_size)
+{
+	u8 seed[XNU_X86_HOSTED_SEED_BYTES];
+	int err;
+
+	if (!tree || tree_size != XNU_X86_HOSTED_SEED_ADT_BYTES)
+		return -EINVAL;
+	err = wait_for_random_bytes();
+	if (err)
+		return err;
+
+	get_random_bytes(seed, sizeof(seed));
+	err = xnu_x86_boot_device_tree_build_seed(tree, tree_size, seed, sizeof(seed));
+	memzero_explicit(seed, sizeof(seed));
+	return err;
+}
+#endif
 
 int xnu_x86_boot_args_build_core(struct xnu_x86_boot_args *out,
 				 const struct xnu_x86_boot_args_core *in)

@@ -12,6 +12,7 @@ PTE_REUSE_RE = re.compile(r"LIXNU_BOOT_STAGE pte_reuse_case name=after-quarantin
 ZERO_INIT_CASE_RE = re.compile(r"LIXNU_BOOT_STAGE zero_init_case name=readback-failure")
 ZERO_INIT_REUSE_RE = re.compile(r"LIXNU_BOOT_STAGE zero_init_reuse_case name=after-quarantine")
 PTE_RE = re.compile(r"LIXNU_BOOT_PTE (placement_validated|placement_negative|stale_generation|cleanup_fault|audit_pass|mappings_pass|byte_identity|mapping_negative|audit_negative|mutation_checked)\b(.*)")
+SEED_RE = re.compile(r"LIXNU_BOOT_STAGE seed_prepared\b(.*)")
 EXPECTED_PLACEMENT_NEGATIVES = [
     "boot-args", "memory-map", "handoff", "copy", "bootkc-image", "bootstrap", "outside-region",
 ]
@@ -55,6 +56,7 @@ def main():
     negative_markers = []
     unload_markers = []
     pte_events = []
+    seed_events = []
     pte_reuse_marker = None
     zero_init_cases = []
     zero_init_reuse = []
@@ -83,6 +85,9 @@ def main():
         pte = PTE_RE.search(line)
         if pte:
             pte_events.append((index, pte.group(1), fields(pte.group(2))))
+        seed = SEED_RE.search(line)
+        if seed:
+            seed_events.append((index, fields(seed.group(1))))
         if "LIXNU_BOOT_STAGE unload_ordered" in line:
             unload_markers.append(index)
 
@@ -161,7 +166,9 @@ def main():
         current["quarantined"] = True
         transactions.append(current)
 
-    positive_whole = positive_manifest = positive_pte = 0
+    positive_whole = positive_manifest = positive_pte = positive_seed = 0
+    seed_cleanup_failures = 0
+    seed_transactions = []
     pte_cleanup_failures = 0
     pte_transaction = None
     pte_cleanup_transactions = []
@@ -208,14 +215,25 @@ def main():
             elif staged.get("mode") == "pte":
                 positive_pte += 1
                 pte_transaction = txn
+            elif staged.get("mode") == "seed":
+                positive_seed += 1
+                seed_transactions.append(txn)
+                last_successful_acquire["seed"] = txn["index"]
             else:
                 fail("unknown positive staging mode")
         elif kinds == ["layout_validated", "zero_init", "stage_failed", "scrubbed", "lease_released"]:
             failed = txn["events"][2][2]
-            if failed.get("mode") != "pte" or failed.get("written") != "1" or failed.get("error") != "-5":
-                fail("post-write PTE cleanup failure has wrong mode/error/write state")
-            pte_cleanup_failures += 1
-            pte_cleanup_transactions.append(txn)
+            if failed.get("written") != "1" or failed.get("error") != "-5":
+                fail("post-write cleanup failure has wrong error or write state")
+            if failed.get("mode") == "pte":
+                pte_cleanup_failures += 1
+                pte_cleanup_transactions.append(txn)
+            elif failed.get("mode") == "seed":
+                seed_cleanup_failures += 1
+                seed_transactions.append(txn)
+                last_negative_release["seed"] = txn["events"][-1][0]
+            else:
+                fail("unexpected post-write cleanup mode")
         elif kinds[:4] == ["layout_validated", "zero_init", "stage_failed", "refusal_checked"]:
             failed = txn["events"][2][2]
             checked = txn["events"][3][2]
@@ -244,6 +262,14 @@ def main():
     negative = sum(negative_counts.values())
     if positive_whole != 1 or positive_manifest != 2 or positive_pte != 1 or pte_cleanup_failures not in (1, 2) or pte_quarantines != 1 or negative < len(EXPECTED_NEGATIVES):
         fail(f"unexpected counts whole={positive_whole} manifest={positive_manifest} pte={positive_pte} pte_cleanup={pte_cleanup_failures} quarantined={pte_quarantines} negative={negative}")
+    if positive_seed != 1 or seed_cleanup_failures not in (1, 2) or len(seed_events) != len(seed_transactions):
+        fail("missing hosted seed preparation or post-write cleanup transaction")
+    for (index, prepared), txn in zip(seed_events, seed_transactions):
+        lease = txn["lease"]
+        if (not txn["events"][1][0] < index < txn["events"][2][0]
+                or prepared.get("bytes") != "256"
+                or any(prepared.get(key) != lease[key] for key in ("pa", "generation"))):
+            fail("hosted seed preparation is not tied to the active, initialized lease")
     for name, count in negative_counts.items():
         if count not in (1, 2):
             fail(f"negative case {name} has unsupported attempt count {count}")
@@ -254,8 +280,8 @@ def main():
         fail("lease generations are not unique and monotonic")
     if len(pas) != 1:
         fail("transactions do not use the same reserved extent")
-    if len(unload_markers) != 5:
-        fail("missing unload ordering markers for five successful module loads")
+    if len(unload_markers) != 6:
+        fail("missing unload ordering markers for six successful module loads")
     if pte_reuse_marker is None or not any(index > pte_reuse_marker for index in busy_lease_failure_indices):
         fail("missing explicit post-quarantine lease reuse refusal")
     pte_ranges = []
@@ -320,7 +346,7 @@ def main():
         for kind in ("mappings_pass", "byte_identity", "mapping_negative", "audit_negative", "mutation_checked"):
             if by_kind(cleanup_events, kind):
                 fail(f"cleanup PTE transaction unexpectedly contains {kind}")
-    print(f"BOOT_RESERVE_STAGING_EVIDENCE pa={pas.pop()} transactions={len(transactions)} whole=1 pte=1 manifest=2 negative_cases={len(EXPECTED_NEGATIVES)} attempts={negative} quarantined={pte_quarantines}")
+    print(f"BOOT_RESERVE_STAGING_EVIDENCE pa={pas.pop()} transactions={len(transactions)} whole=1 pte=1 manifest=2 seed=1 seed_cleanup={seed_cleanup_failures} negative_cases={len(EXPECTED_NEGATIVES)} attempts={negative} quarantined={pte_quarantines}")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include <linux/linkage.h>
 #include <linux/objtool.h>
+#include <asm/ibt.h>
 #include "boundary_probe_asm.h"
 
 /*
@@ -90,6 +91,7 @@ STACK_FRAME_NON_STANDARD x86_boundary_probe_switch_stack
 SYM_FUNC_END(x86_boundary_probe_switch_stack)
 
 SYM_FUNC_START(x86_boundary_probe_inner)
+	ENDBR
 	movq %rsp, %rax
 	cmpl $BP_COOP_MODE_RESUME, %esi
 	jne .Lstore_alt_entry_rsp

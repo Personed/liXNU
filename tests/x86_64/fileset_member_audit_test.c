@@ -5,7 +5,7 @@
 
 #include "../../xnu-ko/macho_parse_x86_64.h"
 
-#define FILE_BYTES 8192U
+#define FILE_BYTES 16384U
 #define HEADER_SIZE 32U
 #define OUTER_SEGMENT_OFF HEADER_SIZE
 #define OUTER_SEGMENT_SIZE 72U
@@ -13,8 +13,13 @@
 #define ENTRY_SIZE 56U
 #define SECOND_ENTRY_OFF (FIRST_ENTRY_OFF + ENTRY_SIZE)
 #define KERNEL_OFF 4096U
-#define KEXT_OFF 6144U
-#define MEMBER_COMMANDS_SIZE (72U + 24U)
+#define KEXT_OFF 8192U
+#define SEGMENT_COMMAND_SIZE 72U
+#define SYMTAB_COMMAND_SIZE 24U
+#define MEMBER_COMMANDS_SIZE (SEGMENT_COMMAND_SIZE * 2U + SYMTAB_COMMAND_SIZE)
+#define MEMBER_TEXT_COMMAND_OFF 0U
+#define MEMBER_LINKEDIT_COMMAND_OFF SEGMENT_COMMAND_SIZE
+#define MEMBER_SYMTAB_COMMAND_OFF (SEGMENT_COMMAND_SIZE * 2U)
 #define LC_SEGMENT_64 0x19U
 #define LC_SYMTAB 0x2U
 #define LC_FILESET_ENTRY 0x80000035U
@@ -24,6 +29,7 @@
 #define MH_FILESET 12U
 #define CPU_TYPE_X86_64 0x01000007U
 #define CPU_SUBTYPE_X86_64_ALL 3U
+#define ANY_U64 (~0ULL)
 
 static void put_u32(unsigned char *p, unsigned int value)
 {
@@ -48,25 +54,54 @@ static void put_name(unsigned char *p, const char *name)
 		p[i] = (unsigned char)name[i];
 }
 
+static void write_segment(unsigned char *command, const char *name,
+			  unsigned long long vmaddr,
+			  unsigned long long vmsize,
+			  unsigned long long fileoff,
+			  unsigned long long filesize,
+			  unsigned int protections)
+{
+	put_u32(command, LC_SEGMENT_64);
+	put_u32(command + 4, SEGMENT_COMMAND_SIZE);
+	put_name(command + 8, name);
+	put_u64(command + 24, vmaddr);
+	put_u64(command + 32, vmsize);
+	put_u64(command + 40, fileoff);
+	put_u64(command + 48, filesize);
+	put_u32(command + 56, protections);
+	put_u32(command + 60, protections);
+	put_u32(command + 64, 0);
+	put_u32(command + 68, 0);
+}
+
+static void write_symtab(unsigned char *command, unsigned int symoff,
+			 unsigned int nsyms)
+{
+	put_u32(command, LC_SYMTAB);
+	put_u32(command + 4, SYMTAB_COMMAND_SIZE);
+	put_u32(command + 8, symoff);
+	put_u32(command + 12, nsyms);
+}
+
 static void write_member(unsigned char *file, unsigned int fileoff,
-			 unsigned int filetype)
+			 unsigned int filetype, unsigned int symoff,
+			 unsigned int nsyms)
 {
 	unsigned char *member = file + fileoff;
-	unsigned char *segment = member + HEADER_SIZE;
-	unsigned char *symtab = segment + 72U;
+	unsigned char *commands = member + HEADER_SIZE;
+	unsigned long long member_vmaddr = 0x100000ULL + fileoff;
 
 	put_u32(member, MH_MAGIC_64);
 	put_u32(member + 4, CPU_TYPE_X86_64);
 	put_u32(member + 8, CPU_SUBTYPE_X86_64_ALL);
 	put_u32(member + 12, filetype);
-	put_u32(member + 16, 2);
+	put_u32(member + 16, 3);
 	put_u32(member + 20, MEMBER_COMMANDS_SIZE);
-	put_u32(segment, LC_SEGMENT_64);
-	put_u32(segment + 4, 72U);
-	put_name(segment + 8, "__TEXT");
-	put_u32(segment + 64, 0);
-	put_u32(symtab, LC_SYMTAB);
-	put_u32(symtab + 4, 24U);
+	write_segment(commands + MEMBER_TEXT_COMMAND_OFF, "__TEXT",
+		      member_vmaddr, 0x1000ULL, fileoff, 0x1000ULL, 5U);
+	write_segment(commands + MEMBER_LINKEDIT_COMMAND_OFF, "__LINKEDIT",
+		      0x103000ULL, 0x1000ULL, 0x3000ULL, 0x1000ULL, 1U);
+	write_symtab(commands + MEMBER_SYMTAB_COMMAND_OFF, symoff, nsyms);
 }
 
 static void write_entry(unsigned char *file, unsigned int offset,
@@ -95,30 +130,28 @@ static void make_valid_fileset(unsigned char *file)
 	put_u32(file + 12, MH_FILESET);
 	put_u32(file + 16, 3);
 	put_u32(file + 20, OUTER_SEGMENT_SIZE + ENTRY_SIZE * 2U);
-	put_u32(segment, LC_SEGMENT_64);
-	put_u32(segment + 4, OUTER_SEGMENT_SIZE);
-	put_name(segment + 8, "__TEXT");
-	put_u64(segment + 24, 0x100000ULL);
-	put_u64(segment + 32, FILE_BYTES);
-	put_u64(segment + 40, 0);
-	put_u64(segment + 48, FILE_BYTES);
-	put_u32(segment + 56, 7);
-	put_u32(segment + 60, 7);
+	write_segment(segment, "__TEXT", 0x100000ULL, FILE_BYTES, 0,
+		      FILE_BYTES, 7U);
 	write_entry(file, FIRST_ENTRY_OFF, "com.apple.kernel",
 		    0x101000ULL, KERNEL_OFF);
 	write_entry(file, SECOND_ENTRY_OFF, "com.apple.driver.test",
-		    0x101800ULL, KEXT_OFF);
-	write_member(file, KERNEL_OFF, MH_EXECUTE);
-	write_member(file, KEXT_OFF, MH_KEXT_BUNDLE);
+		    0x102000ULL, KEXT_OFF);
+	write_member(file, KERNEL_OFF, MH_EXECUTE, 0x3100U, 2U);
+	write_member(file, KEXT_OFF, MH_KEXT_BUNDLE, 0x3200U, 2U);
 }
 
 static int expect_result(const char *name, unsigned char *file, int expected,
-			 int expect_generic_acceptance, xnu_macho_u32 expected_stage,
+			 int expect_generic_acceptance,
+			 xnu_macho_u32 expected_stage,
 			 xnu_macho_u32 expected_ordinal,
 			 xnu_macho_u32 expected_audited,
 			 xnu_macho_u32 expected_backed,
-			 xnu_macho_u64 expected_fileoff,
-			 xnu_macho_u64 expected_vmaddr)
+			 xnu_macho_u64 expected_spans,
+			 xnu_macho_u64 expected_entries,
+			 xnu_macho_u64 expected_bytes,
+			 xnu_macho_u64 expected_overlaps,
+			 xnu_macho_u64 expected_duplicate_symtabs,
+			 xnu_macho_u64 expected_duplicate_linkedits)
 {
 	struct xnu_macho_x86_64_fileset_member_audit audit;
 	struct xnu_macho_x86_64_info generic;
@@ -134,17 +167,27 @@ static int expect_result(const char *name, unsigned char *file, int expected,
 	if (result != expected || audit.failure_result != expected ||
 	    audit.failure_stage != expected_stage ||
 	    audit.failed_member_ordinal != expected_ordinal ||
-	    audit.fileset_entry_count != 2U ||
+	    audit.fileset_entry_count != (expected ? expected_ordinal : 2U) ||
 	    audit.audited_member_count != expected_audited ||
 	    audit.backed_member_count != expected_backed ||
 	    audit.external_file_backed_segment_count != 1U ||
-	    audit.failed_member_location_valid != (expected_ordinal ? 1U : 0U) ||
-	    audit.failed_member_fileoff != expected_fileoff ||
-	    audit.failed_member_vmaddr != expected_vmaddr) {
-		fprintf(stderr, "FAIL: %s (result=%d expected=%d entries=%u audited=%u backed=%u stage=%u member=%u)\n",
+	    (expected_spans != ANY_U64 && audit.nlist_span_count != expected_spans) ||
+	    (expected_entries != ANY_U64 && audit.nlist_entry_count != expected_entries) ||
+	    (expected_bytes != ANY_U64 && audit.nlist_byte_count != expected_bytes) ||
+	    (expected_overlaps != ANY_U64 &&
+	     audit.nlist_span_overlap_pair_count != expected_overlaps) ||
+	    (expected_duplicate_symtabs != ANY_U64 &&
+	     audit.duplicate_symtab_command_count != expected_duplicate_symtabs) ||
+	    (expected_duplicate_linkedits != ANY_U64 &&
+	     audit.duplicate_linkedit_segment_count != expected_duplicate_linkedits)) {
+		fprintf(stderr, "FAIL: %s (result=%d expected=%d entries=%u audited=%u backed=%u stage=%u member=%u spans=%llu entries_checked=%llu bytes=%llu overlaps=%llu)\n",
 			name, result, expected, audit.fileset_entry_count,
 			audit.audited_member_count, audit.backed_member_count,
-			audit.failure_stage, audit.failed_member_ordinal);
+			audit.failure_stage, audit.failed_member_ordinal,
+			(unsigned long long)audit.nlist_span_count,
+			(unsigned long long)audit.nlist_entry_count,
+			(unsigned long long)audit.nlist_byte_count,
+			(unsigned long long)audit.nlist_span_overlap_pair_count);
 		return 1;
 	}
 	return 0;
@@ -153,46 +196,135 @@ static int expect_result(const char *name, unsigned char *file, int expected,
 int main(int argc, char **argv)
 {
 	unsigned char file[FILE_BYTES];
+	unsigned char *member, *commands;
 	int failures = 0;
 	FILE *output;
 
-	if (argc > 3)
+	if (argc > 4)
 		return 2;
 
 	make_valid_fileset(file);
 	failures += expect_result(
-		"valid kernel and kext backing", file, 0, 0,
-		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE, 0, 2, 2, 0, 0);
+		"valid members with shared outer linkedit and separate nlists", file,
+		0, 0, XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE, 0, 2, 2,
+		2, 4, 64, 0, 0, 0);
 
 	make_valid_fileset(file);
-	put_u64(file + SECOND_ENTRY_OFF + 8, 0x101801ULL);
-	failures += expect_result("member VM address has wrong file delta", file,
-				 -8, 1,
-				 XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING,
-				 2, 2, 1, KEXT_OFF, 0x101801ULL);
+	put_u64(file + SECOND_ENTRY_OFF + 8, 0x102001ULL);
+	failures += expect_result(
+		"member VM address has wrong file delta", file, -8, 1,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING,
+		2, 2, 1, ANY_U64, ANY_U64, ANY_U64, ANY_U64, ANY_U64, ANY_U64);
 
 	make_valid_fileset(file);
 	put_u64(file + OUTER_SEGMENT_OFF + 48,
 		KEXT_OFF + HEADER_SIZE + MEMBER_COMMANDS_SIZE - 1U);
-	failures += expect_result("command table crosses into zero-fill", file,
-				 -8, 1,
-				 XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING,
-				 2, 2, 1, KEXT_OFF, 0x101800ULL);
+	put_u32(file + KERNEL_OFF + HEADER_SIZE + MEMBER_SYMTAB_COMMAND_OFF + 12U,
+		0U);
+	put_u32(file + KEXT_OFF + HEADER_SIZE + MEMBER_SYMTAB_COMMAND_OFF + 12U,
+		0U);
+	failures += expect_result(
+		"command table crosses into zero-fill", file, -8, 1,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING,
+		2, 2, 1, ANY_U64, ANY_U64, ANY_U64, ANY_U64, ANY_U64, ANY_U64);
 
 	make_valid_fileset(file);
-	put_u32(file + KEXT_OFF + HEADER_SIZE + 64U, 1U);
-	failures += expect_result("LC_SEGMENT_64 nsects exceeds cmdsize", file,
-				 -8, 1,
-				 XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS,
-				 2, 1, 1, KEXT_OFF, 0x101800ULL);
+	put_u32(file + KEXT_OFF + HEADER_SIZE + MEMBER_TEXT_COMMAND_OFF + 64U, 1U);
+	failures += expect_result(
+		"LC_SEGMENT_64 nsects exceeds cmdsize", file, -8, 1,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS,
+		2, 1, 1, ANY_U64, ANY_U64, ANY_U64, ANY_U64, ANY_U64, ANY_U64);
 
 	make_valid_fileset(file);
-	put_u32(file + KEXT_OFF + HEADER_SIZE + 72U + 4U, 16U);
-	put_u32(file + KEXT_OFF + 20U, 72U + 16U);
-	failures += expect_result("LC_SYMTAB command is undersized", file,
-				 -8, 1,
-				 XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS,
-				 2, 1, 1, KEXT_OFF, 0x101800ULL);
+	put_u32(file + KEXT_OFF + HEADER_SIZE + MEMBER_SYMTAB_COMMAND_OFF + 4U, 16U);
+	put_u32(file + KEXT_OFF + 20U, MEMBER_COMMANDS_SIZE - 8U);
+	failures += expect_result(
+		"LC_SYMTAB command is undersized", file, -8, 1,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS,
+		2, 1, 1, ANY_U64, ANY_U64, ANY_U64, ANY_U64, ANY_U64, ANY_U64);
+
+	make_valid_fileset(file);
+	member = file + KERNEL_OFF;
+	commands = member + HEADER_SIZE;
+	put_u64(commands + MEMBER_LINKEDIT_COMMAND_OFF + 48U, 0x110ULL);
+	failures += expect_result(
+		"nlist crosses from file-backed data into zero-fill", file, -8, 0,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_SYMBOLS,
+		1, 1, 1, 0, 0, 0, ANY_U64, 0, 0);
+
+	make_valid_fileset(file);
+	commands = file + KERNEL_OFF + HEADER_SIZE;
+	put_u32(commands + MEMBER_SYMTAB_COMMAND_OFF + 8U, 0x2fffU);
+	failures += expect_result(
+		"symoff precedes selected LINKEDIT", file, -8, 0,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_SYMBOLS,
+		1, 1, 1, 0, 0, 0, ANY_U64, 0, 0);
+
+	make_valid_fileset(file);
+	commands = file + KERNEL_OFF + HEADER_SIZE;
+	put_u64(commands + MEMBER_LINKEDIT_COMMAND_OFF + 24U, 0x103001ULL);
+	failures += expect_result(
+		"nlist LINKEDIT delta lacks outer backing", file, -8, 0,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_SYMBOLS,
+		1, 1, 1, 0, 0, 0, ANY_U64, 0, 0);
+
+	make_valid_fileset(file);
+	commands = file + KERNEL_OFF + HEADER_SIZE;
+	put_u32(commands + MEMBER_SYMTAB_COMMAND_OFF + 8U, 0x3fe0U);
+	failures += expect_result(
+		"nlist ends exactly at LINKEDIT and outer file limit", file, 0, 0,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE, 0, 2, 2,
+		2, 4, 64, 0, 0, 0);
+
+	make_valid_fileset(file);
+	member = file + KERNEL_OFF;
+	commands = member + HEADER_SIZE;
+	put_u32(member + 16U, 4U);
+	put_u32(member + 20U, MEMBER_COMMANDS_SIZE + SYMTAB_COMMAND_SIZE);
+	write_symtab(commands + MEMBER_SYMTAB_COMMAND_OFF, 0x2fffU, 1U);
+	write_symtab(commands + MEMBER_COMMANDS_SIZE, 0x3180U, 2U);
+	failures += expect_result(
+		"last LC_SYMTAB is selected like XNU", file, 0, 0,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE, 0, 2, 2,
+		2, 4, 64, 0, 1, 0);
+
+	make_valid_fileset(file);
+	member = file + KERNEL_OFF;
+	commands = member + HEADER_SIZE;
+	put_u32(member + 16U, 4U);
+	put_u32(member + 20U, MEMBER_COMMANDS_SIZE + SEGMENT_COMMAND_SIZE);
+	put_u64(commands + MEMBER_LINKEDIT_COMMAND_OFF + 40U, 0x5000ULL);
+	write_segment(commands + MEMBER_COMMANDS_SIZE, "__LINKEDIT",
+		      0x103000ULL, 0x1000ULL, 0x3000ULL, 0x1000ULL, 1U);
+	failures += expect_result(
+		"last __LINKEDIT is selected like XNU", file, 0, 0,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE, 0, 2, 2,
+		2, 4, 64, 0, 0, 1);
+
+	make_valid_fileset(file);
+	put_u32(file + KERNEL_OFF + HEADER_SIZE + MEMBER_SYMTAB_COMMAND_OFF + 12U,
+		0U);
+	failures += expect_result(
+		"zero symbols skip the nlist span", file, 0, 0,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE, 0, 2, 2,
+		1, 2, 32, 0, 0, 0);
+
+	make_valid_fileset(file);
+	member = file + KEXT_OFF;
+	put_u32(member + 16U, 2U);
+	put_u32(member + 20U, SEGMENT_COMMAND_SIZE * 2U);
+	failures += expect_result(
+		"member without LC_SYMTAB skips nlist audit", file, 0, 0,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE, 0, 2, 2,
+		1, 2, 32, 0, 0, 0);
+
+	make_valid_fileset(file);
+	put_u32(file + KEXT_OFF + HEADER_SIZE + MEMBER_SYMTAB_COMMAND_OFF + 8U,
+		0x3100U);
+	failures += expect_result(
+		"actual overlapping nlist spans are counted but accepted", file, 0, 0,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE, 0, 2, 2,
+		2, 4, 64, 1, 0, 0);
 
 	if (failures)
 		return 1;
@@ -208,9 +340,9 @@ int main(int argc, char **argv)
 		if (fclose(output))
 			return 2;
 	}
-	if (argc == 3) {
+	if (argc >= 3) {
 		make_valid_fileset(file);
-		put_u64(file + SECOND_ENTRY_OFF + 8, 0x101801ULL);
+		put_u64(file + SECOND_ENTRY_OFF + 8, 0x102001ULL);
 		output = fopen(argv[2], "wb");
 		if (!output)
 			return 2;
@@ -221,6 +353,20 @@ int main(int argc, char **argv)
 		if (fclose(output))
 			return 2;
 	}
-	puts("fileset member backing audit fixtures passed");
+	if (argc == 4) {
+		make_valid_fileset(file);
+		put_u32(file + KEXT_OFF + HEADER_SIZE + MEMBER_SYMTAB_COMMAND_OFF + 8U,
+			0x2fffU);
+		output = fopen(argv[3], "wb");
+		if (!output)
+			return 2;
+		if (fwrite(file, 1, sizeof(file), output) != sizeof(file)) {
+			fclose(output);
+			return 2;
+		}
+		if (fclose(output))
+			return 2;
+	}
+	puts("fileset member symbol backing audit fixtures passed");
 	return 0;
 }

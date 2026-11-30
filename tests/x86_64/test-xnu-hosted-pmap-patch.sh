@@ -273,6 +273,8 @@ int main(void)
   if (!setjmp(on_panic)) { PHYSMAP_PTOV_check((void *)0x600000); assert(0); }
   assert(linux_hosted_boot_contains(&linux_hosted_memory, 0x7ffff8, 8));
   assert(!linux_hosted_boot_contains(&linux_hosted_memory, 0x7ffff8, 9));
+  assert(!linux_hosted_boot_contains(&linux_hosted_memory, 0x7ffff8,
+      UINT64_MAX - 0x7ffff0));
   return 0;
 }
 C
@@ -587,6 +589,10 @@ int main(void) {
   if (!setjmp(failure)) { pmap_ro_zone_atomic_op(1, 0x7ffff9, 0, 0x18, 123); assert(0); }
   if (!setjmp(failure)) { pmap_ro_zone_bzero(1, 0x7ffff8, 0, 9); assert(0); }
   if (!setjmp(failure)) { pmap_ro_zone_bzero(1, UINT64_MAX, 0, 2); assert(0); }
+  if (!setjmp(failure)) {
+    pmap_ro_zone_bzero(1, 0x7ffff8, 0, UINT64_MAX - 0x7ffff0);
+    assert(0);
+  }
   assert(writes == 3);
   pmap_ro_zone_memcpy(1, 0, 0, 1, 0);
   assert(writes == 3);

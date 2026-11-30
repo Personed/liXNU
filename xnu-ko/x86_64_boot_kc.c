@@ -274,7 +274,7 @@ int xnu_x86_boot_kc_validate_entry_span(
 		return -EOPNOTSUPP;
 	rip = fileset->fileset_thread_rip;
 	if (span_bytes > ~(xnu_boot_u64)0 - rip)
-		return -ERANGE;
+		return span_bytes == 1 && rip == ~(xnu_boot_u64)0 ? -ENOEXEC : -ERANGE;
 	for (i = 0; i < outer_segment_count; i++) {
 		const struct xnu_macho_x86_64_segment *segment = &outer_segments[i];
 

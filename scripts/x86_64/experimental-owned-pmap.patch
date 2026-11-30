@@ -700,3 +700,21 @@ index 3558e9f..42e0170 100644
  }
  
  // mark pages not to be saved, but available for scratch usage during restore
+diff --git a/osfmk/i386/i386_init.c b/osfmk/i386/i386_init.c
+index d66e3f8..b421212 100644
+--- a/osfmk/i386/i386_init.c
++++ b/osfmk/i386/i386_init.c
+@@ -957,7 +957,13 @@ i386_init(void)
+ 		maxmemtouse = ((uint64_t)maxmem) * MB;
+ 	}
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* The hosted contract currently starts only the bootstrap CPU. */
++	max_cpus_from_firmware = 1;
++	max_ncpus = 1;
++#else
+ 	max_cpus_from_firmware = acpi_count_enabled_logical_processors();
++#endif
+ 
+ 	if (PE_parse_boot_argn("cpus", &cpus, sizeof(cpus))) {
+ 		if ((0 < cpus) && (cpus < max_ncpus)) {

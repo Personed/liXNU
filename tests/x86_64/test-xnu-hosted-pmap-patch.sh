@@ -112,13 +112,14 @@ else
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/hibernate_i386.c" -o "$HIBERNATE"
 fi
 printf '%s  %s\n' '2c009a9edcbcf5ee31d6f70bb75c275a9bbf0c37cc6248ff56e0092abde28cd4' "$HIBERNATE" | sha256sum -c -
+cp -- "$SOURCE" "$STAGE/i386_init.pinned.c"
 cp -- "$MODEL_DEP" "$STAGE/model_dep.pinned.c"
 cp -- "$TRUSTCACHE" "$STAGE/kern_trustcache.pinned.c"
 cp -- "$HIBERNATE" "$STAGE/hibernate_i386.pinned.c"
 cp -- "$PMAP" "$PINNED_PMAP"
 git -C "$STAGE" init -q
 git -C "$STAGE" apply --whitespace=error "$PATCH"
-python3 - "$MODEL_DEP" "$TRUSTCACHE" "$HIBERNATE" "$STAGE/model_dep.pinned.c" "$STAGE/kern_trustcache.pinned.c" "$STAGE/hibernate_i386.pinned.c" "$STAGE/trustcache-header.c" <<'PY'
+python3 - "$MODEL_DEP" "$TRUSTCACHE" "$HIBERNATE" "$STAGE/model_dep.pinned.c" "$STAGE/kern_trustcache.pinned.c" "$STAGE/hibernate_i386.pinned.c" "$STAGE/trustcache-header.c" "$SOURCE" "$STAGE/i386_init.pinned.c" "$STAGE/trustcache-range.c" <<'PY'
 import sys
 from pathlib import Path
 
@@ -128,6 +129,8 @@ hibernate_i386 = Path(sys.argv[3]).read_text()
 model_dep_pinned = Path(sys.argv[4]).read_text()
 trustcache_pinned = Path(sys.argv[5]).read_text()
 hibernate_i386_pinned = Path(sys.argv[6]).read_text()
+init = Path(sys.argv[8]).read_text()
+init_pinned = Path(sys.argv[9]).read_text()
 
 def function_body(source, signature):
     start = source.index(signature)
@@ -195,6 +198,19 @@ hibernate_allocator = hosted_arm(function_body(
 assert "return NULL;" in hibernate_allocator
 assert "ml_static_ptovirt" not in hibernate_allocator
 assert "args->MemoryMap" not in hibernate_allocator
+
+hosted_cpu_count = init.index("max_cpus_from_firmware = 1;")
+cpu_count_guard = init.rfind("#if defined(XNU_LINUX_HOSTED_PMAP)", 0, hosted_cpu_count)
+cpu_count_end = init.index("#endif", hosted_cpu_count)
+cpu_count_block = init[cpu_count_guard:cpu_count_end]
+assert "max_ncpus = 1;" in cpu_count_block
+assert "acpi_count_enabled_logical_processors()" not in cpu_count_block.split("#else", 1)[0]
+cpu_count_native = cpu_count_block.split("#else", 1)[1].strip()
+native_count_line = next(
+    line.strip() for line in init_pinned.splitlines()
+    if "max_cpus_from_firmware = acpi_count_enabled_logical_processors();" in line
+)
+assert cpu_count_native == native_count_line
 
 cfg = hosted_arm(function_body(model_dep, "efi_get_cfgtbl_by_guid(EFI_GUID *guidp)"))
 assert "return 0;" in cfg and "(void)guidp;" in cfg
@@ -283,6 +299,61 @@ int main(void) {
 }
 '''
 Path(sys.argv[7]).write_text(fixture)
+
+range_fixture = r'''
+#include <assert.h>
+#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <i386/linux_hosted_boot_memory.h>
+struct trust_cache_range { uint64_t paddr, length; };
+struct trust_cache_offsets { uint32_t num_caches; };
+static struct trust_cache_range range;
+static struct trust_cache_range *tc_range = &range;
+static struct trust_cache_offsets *tc_offsets;
+static size_t tc_segment_length;
+static struct linux_hosted_boot_memory linux_hosted_memory;
+static jmp_buf panic_env;
+static unsigned int conversions;
+static int linux_hosted_phys_contains(uint64_t pa, uint64_t bytes) {
+  return linux_hosted_boot_contains(&linux_hosted_memory, pa, bytes);
+}
+static void *phystokv(uint64_t pa) {
+  conversions++;
+  return (void *)(uintptr_t)pa;
+}
+static void panic(const char *format, ...) { (void)format; longjmp(panic_env, 1); }
+static void validate_segment(void) {
+'''
+range_fixture += host_range.replace("#if defined(XNU_LINUX_HOSTED_PMAP)\n", "")
+range_fixture += r'''
+}
+static void expect_panic(void) {
+  if (setjmp(panic_env) == 0) {
+    validate_segment();
+    assert(0 && "expected hosted TrustCache range rejection");
+  }
+}
+int main(void) {
+  assert(linux_hosted_boot_memory_init(&linux_hosted_memory, 0x400000, 0x400000));
+  range = (struct trust_cache_range){.paddr = 0x900000, .length = 0};
+  tc_offsets = NULL;
+  validate_segment();
+  assert(tc_segment_length == 0 && tc_offsets == NULL && conversions == 0);
+  range = (struct trust_cache_range){.paddr = 0x7ffff8, .length = 8};
+  validate_segment();
+  assert(tc_segment_length == 8 && tc_offsets == (void *)(uintptr_t)0x7ffff8);
+  assert(conversions == 1);
+  range = (struct trust_cache_range){.paddr = 0x7ffff8, .length = 9};
+  expect_panic();
+  assert(conversions == 1);
+  range = (struct trust_cache_range){.paddr = UINT64_MAX - 3, .length = 8};
+  expect_panic();
+  assert(conversions == 1);
+  return 0;
+}
+'''
+Path(sys.argv[10]).write_text(range_fixture)
 PY
 for profile in hosted native; do
   flags=()
@@ -291,6 +362,9 @@ for profile in hosted native; do
     "$STAGE/trustcache-header.c" -o "$STAGE/trustcache-header"
   "$STAGE/trustcache-header"
 done
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -DXNU_LINUX_HOSTED_PMAP=1 \
+  -I"$STAGE/osfmk" "$STAGE/trustcache-range.c" -o "$STAGE/trustcache-range"
+"$STAGE/trustcache-range"
 # Check the actual patched vstart call in both configurations.
 sed -n '/^#if !defined(XNU_LINUX_HOSTED_PMAP)$/,/^#endif$/p' "$SOURCE" > "$STAGE/serial-guard.c"
 test "$(grep -c 'pal_serial_init();' "$SOURCE")" -eq 1

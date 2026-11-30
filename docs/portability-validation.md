@@ -31,7 +31,7 @@ Physical Intel and AMD x86-64 acceptance remain untested. No native minimum CPU,
 
 ### Linux x86_64 build and fail-closed coverage
 
-The local results in [PR #368](https://github.com/Personed/liXNU/pull/368) cover kernel-header compatibility and refusal gates. The current-head CI result is tracked by that PR. These checks show that the x86 stub can build against both older and split CPUID headers and refuses unsupported execution; they do not run XNU.
+The local results were run at [`c2b79b35a4d7e2dea8c7e879001fbe6167b9befe`](https://github.com/Personed/liXNU/commit/c2b79b35a4d7e2dea8c7e879001fbe6167b9befe), the head of [PR #368](https://github.com/Personed/liXNU/pull/368). The associated [xnu-x86_64 run #1720](https://github.com/Personed/liXNU/actions/runs/46482097038) is queued and [modules run #2048](https://github.com/Personed/liXNU/actions/runs/46482096895) is in progress; neither is reported as passed here. These checks cover older and split CPUID headers and fail-closed refusal gates; they do not run XNU.
 
 | Linux kernel profile | Build and disposable-VM result | Limit |
 | --- | --- | --- |
@@ -453,7 +453,7 @@ Report the profile alongside the stage:
   from the Linux guest. The ARM64 QEMU path in [#3] uses TCG, including on Intel/AMD hosts;
   distinguish it from the Apple Silicon krunkit path. The module smoke test in [#1]
   is a separate check. Neither substitutes for the PureDarwin test below.
-- **Native x86-64 hosted XNU on Intel/AMD Linux:** directly build and execute architecture-matched `fki.ko` and `xnu.ko` on Linux while hosting Tahoe 26.7.3. The ARM64/macOS 27 path remains preserved. #48 builds the FKI backend, #47 is fail-closed, and #78 adds read-only Mach-O metadata parsing only; none executes XNU. Native runtime and physical Intel/AMD acceptance remain pending. Keep host results separate and record host-integrity checks and guest-initiated shutdown.
+- **Native x86-64 hosted XNU on Intel/AMD Linux:** directly build and execute architecture-matched `fki.ko` and `xnu.ko` on Linux while hosting Tahoe 26.7.3. The ARM64/macOS 27 path remains preserved. [#368](https://github.com/Personed/liXNU/pull/368) fixes split Linux CPUID headers for the fail-closed x86 stub, [#370](https://github.com/Personed/liXNU/pull/370) tightens its negative fixture, and [#359–#366](https://github.com/Personed/liXNU/pull/366) validate static BootKC placement and fixup mappings; none executes XNU. Native runtime and physical Intel/AMD acceptance remain pending. Keep host results separate and record host-integrity checks and guest-initiated shutdown.
 - **x86-64 PC → QEMU TCG → ARM64 Linux:** keep the PC's CPU/OS/QEMU details separate from
   the ARM64 guest. The reference FKI carve-out profile is tracked in [#23]: x86-64 Linux,
   QEMU 10.0.13 TCG, an ARM64 `virt` guest with 1 GiB of RAM and `mem=768M`, and FKI

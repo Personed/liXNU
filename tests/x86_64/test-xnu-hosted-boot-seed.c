@@ -50,13 +50,41 @@ os_add3_overflow(uintptr_t first, uintptr_t second, uintptr_t third, uintptr_t *
 #pragma GCC diagnostic pop
 
 #define SHA512_DIGEST_LENGTH 64
-#define cc_clear(size, data) memset(data, 0, size)
+#define cc_clear(size, data) clear_seed_buffer(size, data, __builtin_object_size(data, 0))
 #define cc_memcpy(destination, source, size) memcpy(destination, source, size)
 #define assert3u(actual, operator, expected) assert((actual) operator (expected))
 
+static void
+clear_seed_buffer(size_t size, void *data, size_t capacity)
+{
+	assert(size <= capacity);
+	memset(data, 0, size);
+}
+
 static unsigned int cpuid_calls;
 
-#ifndef XNU_LINUX_HOSTED_PMAP
+#ifdef XNU_LINUX_HOSTED_PMAP
+/* Observe the actual mixer inputs without executing the crypto library. */
+struct ccdigest_info {
+	size_t block_size;
+};
+
+static const struct ccdigest_info ccsha512_ltc_di = { .block_size = 128 };
+static unsigned char mixer_inputs[3][2 * SHA512_DIGEST_LENGTH];
+static size_t mixer_calls;
+
+static void
+cchmac(const struct ccdigest_info *info, size_t key_size, const void *key,
+    size_t input_size, const void *input, void *output)
+{
+	assert(info == &ccsha512_ltc_di);
+	assert(key_size == SHA512_DIGEST_LENGTH && key != NULL);
+	assert(mixer_calls < sizeof(mixer_inputs) / sizeof(mixer_inputs[0]));
+	assert(input_size == sizeof(mixer_inputs[0]));
+	memcpy(mixer_inputs[mixer_calls++], input, input_size);
+	memset(output, 0xa5, SHA512_DIGEST_LENGTH);
+}
+#else
 /* Force the native feature checks to skip hardware entropy instructions. */
 #define CPUID_LEAF7_FEATURE_RDSEED (1U << 18)
 #define CPUID_FEATURE_RDRAND (1ULL << 62)
@@ -85,7 +113,6 @@ main(void)
 	_Alignas(4) unsigned char tree[XNU_X86_HOSTED_SEED_ADT_BYTES];
 	unsigned char seed[XNU_X86_HOSTED_SEED_BYTES] = { 0 };
 	unsigned char received[XNU_X86_HOSTED_SEED_BYTES];
-	unsigned char supplemental[3 * SEED_SIZE];
 	DTEntry chosen;
 	const void *value;
 	unsigned int size;
@@ -105,25 +132,32 @@ main(void)
 	assert(size == sizeof(seed) && memcmp(value, seed, size) == 0);
 	stored = value;
 
-	bootseed_init_bootloader(BOOTLOADER_ENTROPY_REQUEST_SIZE, received);
-	assert(memcmp(received, seed, BOOTLOADER_ENTROPY_REQUEST_SIZE) == 0);
-	for (size_t i = 0; i < BOOTLOADER_ENTROPY_REQUEST_SIZE; i++) {
-		assert(stored[i] == 0);
-	}
-	memset(supplemental, 0xa5, sizeof(supplemental));
-	bootseed_init_native(sizeof(supplemental), supplemental);
 #ifdef XNU_LINUX_HOSTED_PMAP
 	_Static_assert(BOOTLOADER_ENTROPY_REQUEST_SIZE == XNU_X86_HOSTED_SEED_BYTES,
 	    "hosted profile draws all four seed blocks from the ADT");
+	bootseed_init();
 	assert(cpuid_calls == 0);
-	for (size_t i = 0; i < sizeof(supplemental); i++) {
-		assert(supplemental[i] == 0);
+	assert(memcmp(kprngseed, seed, SEED_SIZE) == 0);
+	assert(mixer_calls == 3);
+	for (size_t i = 0; i < mixer_calls; i++) {
+		assert(memcmp(mixer_inputs[i], &seed[(i + 1) * SEED_SIZE], SEED_SIZE) == 0);
+		for (size_t j = SEED_SIZE; j < sizeof(mixer_inputs[i]); j++) {
+			assert(mixer_inputs[i][j] == 0);
+		}
 	}
 #else
 	_Static_assert(BOOTLOADER_ENTROPY_REQUEST_SIZE == 64, "native efiboot seed size");
+	unsigned char supplemental[3 * SEED_SIZE];
+
+	bootseed_init_bootloader(BOOTLOADER_ENTROPY_REQUEST_SIZE, received);
+	assert(memcmp(received, seed, BOOTLOADER_ENTROPY_REQUEST_SIZE) == 0);
+	bootseed_init_native(sizeof(supplemental), supplemental);
 	assert(cpuid_calls == 2);
 	assert(memcmp(stored + 64, seed + 64, sizeof(seed) - 64) == 0);
 #endif
+	for (size_t i = 0; i < BOOTLOADER_ENTROPY_REQUEST_SIZE; i++) {
+		assert(stored[i] == 0);
+	}
 
 	expected_panic = "Expected ";
 	if (setjmp(handle_panic) == 0) {

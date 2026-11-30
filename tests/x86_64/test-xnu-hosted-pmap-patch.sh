@@ -734,13 +734,17 @@ pe = (stage / "pexpert/gen/pe_gen.c").read_text()
 start = pe.index("uint32_t\nPE_get_random_seed(")
 end = pe.index("\n}", start) + len("\n}")
 prng = (stage / "osfmk/prng/prng_random.c").read_text()
-profile = prng[prng.index("#define SEED_SIZE "):prng.index("static uint8_t kprngseed")]
+globals_begin = prng.index("static uint8_t kprngseed")
+profile = prng[prng.index("#define SEED_SIZE "):globals_begin]
 loader = prng.index("static void\nbootseed_init_bootloader(")
 init = prng.index("static void\nbootseed_init(void)", loader)
-assert "bootseed_init_bootloader(BOOTLOADER_ENTROPY_REQUEST_SIZE, bootloader_rand);" in prng[init:]
-assert "bootseed_init_native(sizeof(native_rand), native_rand);" in prng[init:]
+init_end = prng.index("\n}", init) + len("\n}")
 functions = prng[loader:init].replace("#include <i386/cpuid.h>", "")
-(stage / "boot-seed.pinned.inc").write_text(pe[start:end] + "\n" + profile + functions)
+hosted_init = prng[globals_begin:loader] + prng[init:init_end]
+(stage / "boot-seed.pinned.inc").write_text(
+    pe[start:end] + "\n" + profile + functions +
+    "#ifdef XNU_LINUX_HOSTED_PMAP\n" + hosted_init + "\n#endif\n"
+)
 PY
 for profile in hosted native; do
   flags=()

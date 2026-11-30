@@ -99,9 +99,9 @@ text page, fails the check in the generated idle root.
 
 The table harness uses a low-memory identity adapter, a deterministic
 entropy value, and stubs for CR3 and IDT operations. A separate fixture
-compiles the pinned `SecureDT` reader and boot seed routines. It checks
-full consumption and clearing of the 256-byte hosted seed, refusal on reuse,
-and the 64-byte request with feature lookup in the standard profile.
-Real loader input, ownership
-transfer, register state, XNU entry, return, shutdown and Linux recovery
-require separate runtime evidence.
+compiles the pinned `SecureDT` reader and runs the full hosted seed
+initialization with the cryptographic calls stubbed. It checks all four
+seed blocks, the zeroed supplemental inputs, the cleanup bounds and refusal
+on reuse. The standard fixture checks the 64-byte request and feature
+lookup. Loader input, ownership transfer, register state, XNU entry,
+return, shutdown and Linux recovery require runtime evidence.

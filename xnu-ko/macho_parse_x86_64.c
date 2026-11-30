@@ -1445,22 +1445,39 @@ int xnu_macho_x86_64_audit_fileset_members(
 	struct header_region outer;
 	unsigned long offset;
 	xnu_macho_u32 i, kernel_count = 0;
+	xnu_macho_u32 current_ordinal = 0;
+	xnu_macho_u64 current_fileoff = 0, current_vmaddr = 0;
+	int current_location_valid = 0;
 	int err;
 
 	if (!out)
 		return -XNU_MACHO_X86_64_PARSE_EINVAL;
 	clear_fileset_member_audit(out);
-	if (!file)
-		return -XNU_MACHO_X86_64_PARSE_EINVAL;
+	if (!file) {
+		err = -XNU_MACHO_X86_64_PARSE_EINVAL;
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_INVALID_ARGUMENT;
+		goto fail;
+	}
 	err = parse_header_region(file, file_size, 0, &outer);
-	if (err)
-		return err;
-	if (outer.file_type != MH_FILESET)
-		return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
+	if (err) {
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_HEADER;
+		goto fail;
+	}
+	if (outer.file_type != MH_FILESET) {
+		err = -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NOT_FILESET;
+		goto fail;
+	}
 	err = fileset_member_external_segment_count(file, file_size, &outer,
 						    &result.external_file_backed_segment_count);
-	if (err)
+	if (err) {
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_SEGMENTS;
 		goto fail;
+	}
 
 	offset = outer.command_off;
 	for (i = 0; i < outer.ncmds; i++) {
@@ -1474,43 +1491,79 @@ int xnu_macho_x86_64_audit_fileset_members(
 			unsigned long member_bytes;
 			int is_kernel;
 
+			result.fileset_entry_count++;
+			current_ordinal = result.fileset_entry_count;
+			current_location_valid = 0;
 			err = fileset_entry_id(file + offset, size, &is_kernel);
-			if (err)
+			if (err) {
+				result.failure_stage =
+					XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COMMAND;
 				goto fail;
+			}
 			if (is_kernel)
 				kernel_count++;
 			member_vmaddr = read_u64le(file + offset + 8U);
 			member_fileoff = read_u64le(file + offset + 16U);
+			current_vmaddr = member_vmaddr;
+			current_fileoff = member_fileoff;
+			current_location_valid = 1;
 			err = parse_header_region(file, file_size, member_fileoff,
 						  &member);
-			if (err)
+			if (err) {
+				result.failure_stage =
+					XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_HEADER;
 				goto fail;
+			}
 			err = validate_fileset_member_command_sizes(file, &member);
-			if (err)
+			if (err) {
+				result.failure_stage =
+					XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS;
 				goto fail;
+			}
+			result.audited_member_count++;
 			member_bytes = MACH_HEADER_64_SIZE +
 				(unsigned long)member.sizeofcmds;
 			err = fileset_member_has_unique_external_backing(
 				file, file_size, &outer, member_vmaddr,
 				member_fileoff, member_bytes);
-			if (err)
+			if (err) {
+				result.failure_stage =
+					XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING;
 				goto fail;
-			result.fileset_entry_count++;
-			result.audited_member_count++;
+			}
 			result.backed_member_count++;
+			current_ordinal = 0;
+			current_location_valid = 0;
 		}
 		offset += size;
 	}
-	if (offset != outer.command_end || !result.fileset_entry_count ||
-	    kernel_count != 1 || result.audited_member_count != result.fileset_entry_count) {
+	if (offset != outer.command_end) {
 		err = -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_COMMANDS;
+		goto fail;
+	}
+	if (!result.fileset_entry_count || kernel_count != 1 ||
+	    result.audited_member_count != result.fileset_entry_count) {
+		err = -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COUNT;
 		goto fail;
 	}
 	*out = result;
 	return 0;
 
 fail:
-	clear_fileset_member_audit(out);
+	result.failure_result = err;
+	if (current_ordinal) {
+		result.failed_member_ordinal = current_ordinal;
+		result.failed_member_location_valid = current_location_valid;
+		if (current_location_valid) {
+			result.failed_member_fileoff = current_fileoff;
+			result.failed_member_vmaddr = current_vmaddr;
+		}
+	}
+	*out = result;
 	return err;
 }
 #endif

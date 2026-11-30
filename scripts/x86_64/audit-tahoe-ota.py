@@ -395,7 +395,26 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
                 or member_audit["fileset_entry_count"] != fileset.get("fileset_entry_count")
                 or member_audit["audited_member_count"] != member_audit["fileset_entry_count"]
                 or member_audit["backed_member_count"] != member_audit["fileset_entry_count"]):
-                raise AuditError("fileset member backing audit did not cover every entry")
+                diagnostic = []
+                if isinstance(member_audit, dict):
+                    stage = member_audit.get("failure_stage")
+                    if isinstance(stage, str) and stage != "none":
+                        diagnostic.append(f"stage={stage}")
+                    ordinal = member_audit.get("failed_member_ordinal")
+                    if type(ordinal) is int and ordinal > 0:
+                        diagnostic.append(f"member={ordinal}")
+                    if member_audit.get("failed_member_location_valid") is True:
+                        for field in ("failed_member_fileoff", "failed_member_vmaddr"):
+                            value = member_audit.get(field)
+                            if isinstance(value, str):
+                                diagnostic.append(f"{field.removeprefix('failed_member_')}={value}")
+                    failure_result = member_audit.get("failure_result")
+                    if type(failure_result) is int and failure_result:
+                        diagnostic.append(f"result={failure_result}")
+                suffix = f" ({', '.join(diagnostic)})" if diagnostic else ""
+                raise AuditError(
+                    "fileset member backing audit did not cover every entry" + suffix
+                )
         if audit_kernel_identity:
             with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 report["embedded_kernel_identity"] = inspect_kernel_identity(data, fileset["kernel"])

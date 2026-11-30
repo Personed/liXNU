@@ -106,6 +106,36 @@ static void print_outer_segments(const unsigned char *file, unsigned long size)
 	printf("]}");
 }
 
+static const char *member_audit_failure_stage_name(xnu_macho_u32 stage)
+{
+	switch (stage) {
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE:
+		return "none";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_INVALID_ARGUMENT:
+		return "invalid_argument";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_HEADER:
+		return "outer_header";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NOT_FILESET:
+		return "not_fileset";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_SEGMENTS:
+		return "outer_segments";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COMMAND:
+		return "fileset_entry_command";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_HEADER:
+		return "member_header";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS:
+		return "member_commands";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING:
+		return "member_backing";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_COMMANDS:
+		return "outer_commands";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COUNT:
+		return "entry_count";
+	default:
+		return "unknown";
+	}
+}
+
 static void print_fileset(const struct xnu_macho_x86_64_info *info,
 			  const unsigned char *file, unsigned long size,
 			  int audit_members,
@@ -128,12 +158,30 @@ static void print_fileset(const struct xnu_macho_x86_64_info *info,
 	if (audit_members) {
 		printf(",\"member_backing_audit\":{\"status\":\"%s\",\"result\":%d,"
 		       "\"fileset_entry_count\":%u,\"audited_member_count\":%u,"
-		       "\"backed_member_count\":%u,\"external_file_backed_segment_count\":%u}",
+		       "\"backed_member_count\":%u,\"external_file_backed_segment_count\":%u,"
+		       "\"failure_result\":%d,\"failure_stage\":\"%s\","
+		       "\"failed_member_ordinal\":%u,\"failed_member_location_valid\":%s,"
+		       "\"failed_member_fileoff\":",
 		       member_audit_result ? "rejected" : "accepted",
 		       member_audit_result, member_audit->fileset_entry_count,
 		       member_audit->audited_member_count,
 		       member_audit->backed_member_count,
-		       member_audit->external_file_backed_segment_count);
+		       member_audit->external_file_backed_segment_count,
+		       member_audit->failure_result,
+		       member_audit_failure_stage_name(member_audit->failure_stage),
+		       member_audit->failed_member_ordinal,
+		       member_audit->failed_member_location_valid ? "true" : "false");
+		if (member_audit->failed_member_location_valid)
+			printf("\"0x%016" PRIx64 "\"", (uint64_t)member_audit->failed_member_fileoff);
+		else
+			printf("null");
+		printf(",\"failed_member_vmaddr\":");
+		if (member_audit->failed_member_location_valid)
+			printf("\"0x%016" PRIx64 "\"",
+			       (uint64_t)member_audit->failed_member_vmaddr);
+		else
+			printf("null");
+		putchar('}');
 	}
 	printf(",\"kernel\":{\"file_type\":%u,\"cpu_subtype\":%u,"
 	       "\"load_command_count\":%u,\"load_command_bytes\":%u,"

@@ -112,19 +112,13 @@ static void make_valid_fileset(unsigned char *file)
 	write_member(file, KEXT_OFF, MH_KEXT_BUNDLE);
 }
 
-static int result_is_zero(const struct xnu_macho_x86_64_fileset_member_audit *audit)
-{
-	const unsigned char *bytes = (const unsigned char *)audit;
-	unsigned int i;
-
-	for (i = 0; i < sizeof(*audit); i++)
-		if (bytes[i])
-			return 0;
-	return 1;
-}
-
 static int expect_result(const char *name, unsigned char *file, int expected,
-			 int expect_generic_acceptance)
+			 int expect_generic_acceptance, xnu_macho_u32 expected_stage,
+			 xnu_macho_u32 expected_ordinal,
+			 xnu_macho_u32 expected_audited,
+			 xnu_macho_u32 expected_backed,
+			 xnu_macho_u64 expected_fileoff,
+			 xnu_macho_u64 expected_vmaddr)
 {
 	struct xnu_macho_x86_64_fileset_member_audit audit;
 	struct xnu_macho_x86_64_info generic;
@@ -137,14 +131,20 @@ static int expect_result(const char *name, unsigned char *file, int expected,
 	}
 	memset(&audit, 0xa5, sizeof(audit));
 	result = xnu_macho_x86_64_audit_fileset_members(file, FILE_BYTES, &audit);
-	if (result != expected || (expected && !result_is_zero(&audit)) ||
-	    (!expected && (audit.fileset_entry_count != 2U ||
-			  audit.audited_member_count != 2U ||
-			  audit.backed_member_count != 2U ||
-			  audit.external_file_backed_segment_count != 1U))) {
-		fprintf(stderr, "FAIL: %s (result=%d expected=%d entries=%u backed=%u)\n",
+	if (result != expected || audit.failure_result != expected ||
+	    audit.failure_stage != expected_stage ||
+	    audit.failed_member_ordinal != expected_ordinal ||
+	    audit.fileset_entry_count != 2U ||
+	    audit.audited_member_count != expected_audited ||
+	    audit.backed_member_count != expected_backed ||
+	    audit.external_file_backed_segment_count != 1U ||
+	    audit.failed_member_location_valid != (expected_ordinal ? 1U : 0U) ||
+	    audit.failed_member_fileoff != expected_fileoff ||
+	    audit.failed_member_vmaddr != expected_vmaddr) {
+		fprintf(stderr, "FAIL: %s (result=%d expected=%d entries=%u audited=%u backed=%u stage=%u member=%u)\n",
 			name, result, expected, audit.fileset_entry_count,
-			audit.backed_member_count);
+			audit.audited_member_count, audit.backed_member_count,
+			audit.failure_stage, audit.failed_member_ordinal);
 		return 1;
 	}
 	return 0;
@@ -156,39 +156,62 @@ int main(int argc, char **argv)
 	int failures = 0;
 	FILE *output;
 
-	if (argc > 2)
+	if (argc > 3)
 		return 2;
 
 	make_valid_fileset(file);
-	failures += expect_result("valid kernel and kext backing", file, 0, 0);
+	failures += expect_result(
+		"valid kernel and kext backing", file, 0, 0,
+		XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NONE, 0, 2, 2, 0, 0);
 
 	make_valid_fileset(file);
 	put_u64(file + SECOND_ENTRY_OFF + 8, 0x101801ULL);
 	failures += expect_result("member VM address has wrong file delta", file,
-				 -8, 1);
+				 -8, 1,
+				 XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING,
+				 2, 2, 1, KEXT_OFF, 0x101801ULL);
 
 	make_valid_fileset(file);
 	put_u64(file + OUTER_SEGMENT_OFF + 48,
 		KEXT_OFF + HEADER_SIZE + MEMBER_COMMANDS_SIZE - 1U);
 	failures += expect_result("command table crosses into zero-fill", file,
-				 -8, 1);
+				 -8, 1,
+				 XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING,
+				 2, 2, 1, KEXT_OFF, 0x101800ULL);
 
 	make_valid_fileset(file);
 	put_u32(file + KEXT_OFF + HEADER_SIZE + 64U, 1U);
 	failures += expect_result("LC_SEGMENT_64 nsects exceeds cmdsize", file,
-				 -8, 1);
+				 -8, 1,
+				 XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS,
+				 2, 1, 1, KEXT_OFF, 0x101800ULL);
 
 	make_valid_fileset(file);
 	put_u32(file + KEXT_OFF + HEADER_SIZE + 72U + 4U, 16U);
 	put_u32(file + KEXT_OFF + 20U, 72U + 16U);
 	failures += expect_result("LC_SYMTAB command is undersized", file,
-				 -8, 1);
+				 -8, 1,
+				 XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS,
+				 2, 1, 1, KEXT_OFF, 0x101800ULL);
 
 	if (failures)
 		return 1;
-	if (argc == 2) {
+	if (argc >= 2) {
 		make_valid_fileset(file);
 		output = fopen(argv[1], "wb");
+		if (!output)
+			return 2;
+		if (fwrite(file, 1, sizeof(file), output) != sizeof(file)) {
+			fclose(output);
+			return 2;
+		}
+		if (fclose(output))
+			return 2;
+	}
+	if (argc == 3) {
+		make_valid_fileset(file);
+		put_u64(file + SECOND_ENTRY_OFF + 8, 0x101801ULL);
+		output = fopen(argv[2], "wb");
 		if (!output)
 			return 2;
 		if (fwrite(file, 1, sizeof(file), output) != sizeof(file)) {

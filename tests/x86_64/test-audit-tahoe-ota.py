@@ -470,19 +470,36 @@ class OtaInventoryTests(unittest.TestCase):
                     **fileset,
                     "member_backing_audit": {
                         **fileset["member_backing_audit"],
+                        "status": "rejected",
                         "backed_member_count": 1,
+                        "failure_result": -8,
+                        "failure_stage": "member_backing",
+                        "failed_member_ordinal": 2,
+                        "failed_member_location_valid": True,
+                        "failed_member_fileoff": "0x0000000000001800",
+                        "failed_member_vmaddr": "0x0000000000101801",
                     },
                 }
                 with patch("subprocess.run", return_value=subprocess.CompletedProcess(
                     args=[], returncode=0, stdout=json.dumps(incomplete), stderr="",
                 )):
+                    failure_report = {}
                     with self.assertRaisesRegex(
                         AUDIT["AuditError"], "did not cover every entry",
-                    ):
+                    ) as raised:
                         AUDIT["inspect_boot_collection"](
-                            archive, Path("xnu-fileset-metadata"), {}, len(member),
+                            archive, Path("xnu-fileset-metadata"), failure_report, len(member),
                             audit_fileset_members=True,
                         )
+                self.assertIn(
+                    "stage=member_backing, member=2, fileoff=0x0000000000001800, "
+                    "vmaddr=0x0000000000101801, result=-8",
+                    str(raised.exception),
+                )
+                self.assertEqual(
+                    failure_report["fileset"]["member_backing_audit"]["failure_stage"],
+                    "member_backing",
+                )
 
     def test_embedded_kernel_identity_rejects_unattributed_or_invalid_banners(self):
         image = b"\0" * 16 + KERNEL_BANNER

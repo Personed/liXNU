@@ -137,6 +137,14 @@ the system volume, AMFI is patched and SIP relaxed, and memory access is slower 
 
 ## Requirements
 
+The CLI wrapper can be installed for the current user with `scripts/install.sh`; the default destination is
+`~/.local/bin/xnulinux`. A system-wide installation requires `/usr/bin/python3`, a root-owned checkout whose files
+and directories are not writable by other users, and a protected wrapper directory. Links inside the checkout must
+resolve within it. The system wrapper rechecks the checkout before running as root, so changes to ownership or
+permissions after installation can require an administrator to fix the checkout before retrying.
+These checks cover the checkout and wrapper directory; external configuration, toolchains and kernel headers used
+by privileged commands also need trusted sources.
+
 ### ARM64 direct path
 
 Run `scripts/xnulinux-boot.sh --check` on the Linux host (inside the Linux VM if you use one). It checks the

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Install or uninstall the xnulinux CLI wrapper on a Linux/macOS PC.
 # Non-root users default to ~/.local (no sudo required). System-wide/root installs
-# require the checkout itself to be root-owned and non-group/world-writable so
-# `sudo xnulinux` never executes user-writable checkout files.
+# require a root-owned, non-user-writable checkout and recheck it before the
+# global wrapper runs as root.
 # Usage: install.sh [--prefix DIR] [--uninstall]
 set -euo pipefail
 
@@ -72,13 +72,15 @@ stat_mode_decimal() {
 
 safe_global_checkout() {
   local path uid mode
-  for path in "$ROOT" "$ROOT/scripts" "$ROOT/scripts/xnulinux"; do
+  for path in "$ROOT" "$ROOT/scripts" "$ROOT/scripts/xnulinux" "$ROOT/scripts/verify-global-checkout.py"; do
     uid=$(stat_uid "$path") || return 1
     mode=$(stat_mode_decimal "$path") || return 1
     [ "$uid" = 0 ] || return 1
     (( (mode & 022) == 0 )) || return 1
     if [ -d "$path" ]; then
       (( (mode & 001) != 0 )) || return 1
+    elif [ "$path" = "$ROOT/scripts/verify-global-checkout.py" ]; then
+      (( (mode & 004) != 0 )) || return 1
     else
       (( (mode & 005) == 005 )) || return 1
     fi
@@ -118,12 +120,44 @@ if [ "$(id -u)" -eq 0 ] || need_sudo; then
     echo "Run without sudo to install for your user (defaults to ~/.local/bin/xnulinux), or place a root-owned checkout in a user-traversable system directory first." >&2
     exit 1
   fi
+  if [ ! -x /usr/bin/python3 ]; then
+    echo "install.sh: system-wide installation requires /usr/bin/python3 to verify the checkout." >&2
+    exit 1
+  fi
   SUDO=""
   need_sudo && SUDO="sudo"
+  if ! $SUDO /usr/bin/python3 -I -S "$ROOT/scripts/verify-global-checkout.py" "$ROOT"; then
+    echo "install.sh: system-wide installation requires a trusted checkout." >&2
+    exit 1
+  fi
   $SUDO mkdir -p "$BIN_DIR"
+  if ! $SUDO /usr/bin/python3 -I -S "$ROOT/scripts/verify-global-checkout.py" --directory "$BIN_DIR"; then
+    echo "install.sh: system-wide wrapper directory must be protected from user writes." >&2
+    exit 1
+  fi
+  if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
+    target_uid=$(stat_uid "$TARGET") || exit 1
+    target_mode=$(stat_mode_decimal "$TARGET") || exit 1
+    if [ -L "$TARGET" ] || [ ! -f "$TARGET" ] || [ "$target_uid" != 0 ] || (( (target_mode & 022) != 0 )); then
+      echo "install.sh: refusing unsafe existing system-wide wrapper '$TARGET'." >&2
+      exit 1
+    fi
+  fi
+  GUARD_CODE=$(cat "$ROOT/scripts/verify-global-checkout.py")
   $SUDO tee "$TARGET" >/dev/null <<EOF
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
+uid=\$(/usr/bin/id -u) || exit 1
+case "\$uid" in
+  0)
+    if ! /usr/bin/python3 -I -S - $ROOT_QUOTED <<'XNULINUX_CHECKOUT_GUARD'
+$GUARD_CODE
+XNULINUX_CHECKOUT_GUARD
+    then
+      exit 1
+    fi ;;
+  ''|*[!0-9]*) exit 1 ;;
+esac
 export XNULINUX_HOME=$ROOT_QUOTED
 exec $ROOT_QUOTED/scripts/xnulinux "\$@"
 EOF

@@ -57,6 +57,15 @@ if [[ $skip_real_generic_negative_cases == 1 && $manifest_profile != real ]]; th
   echo 'generic negative-case skipping is restricted to the real BootKC manifest profile' >&2
   exit 2
 fi
+prefetch_real_bootkc=${FKI_PREFETCH_REAL_BOOTKC_FIRMWARE:-0}
+if [[ $prefetch_real_bootkc != 0 && $prefetch_real_bootkc != 1 ]]; then
+  echo 'FKI_PREFETCH_REAL_BOOTKC_FIRMWARE must be 0 or 1' >&2
+  exit 2
+fi
+if [[ $prefetch_real_bootkc == 1 && ( $manifest_profile != real || ${FKI_CONTIG_PROBE:-0} != 1 ) ]]; then
+  echo 'real BootKC firmware preloading requires the real manifest profile and FKI_CONTIG_PROBE=1' >&2
+  exit 2
+fi
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 release=$(cat "$kdir/include/config/kernel.release")
 stage=$(mktemp -d)
@@ -106,6 +115,9 @@ if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
 fi
 if [[ -n $manifest_profile ]]; then
   mkdir -p "$stage/rootfs/lib/firmware/lixnu" "$stage/rootfs/manifest-cases"
+fi
+if [[ $prefetch_real_bootkc == 1 ]]; then
+  touch "$stage/rootfs/prefetch-real-bootkc-firmware"
 fi
 if [[ $skip_real_generic_negative_cases == 1 ]]; then
   touch "$stage/rootfs/skip-real-generic-manifest-negative-cases"
@@ -195,6 +207,7 @@ exec </dev/console >/dev/console 2>&1
 bytes=$(/bin/busybox cat /bytes)
 stage_arg=
 fki_copy_arg=
+fki_preload_arg=
 
 if [ -f /staged.sha256 ]; then
   expected=$(/bin/busybox cat /staged.sha256)
@@ -214,6 +227,9 @@ if [ -f /collection.sha256 ]; then
   manifest_sum=$(/bin/busybox sha256sum /manifest-cases/valid)
   stage_arg="stage_manifest=1 manifest_sha256=${manifest_sum%% *}"
   fki_copy_arg="copy_manifest=1 manifest_sha256=${manifest_sum%% *}"
+fi
+if [ -f /prefetch-real-bootkc-firmware ]; then
+  fki_preload_arg=preload_firmware=1
 fi
 
 if [ "$bytes" = 2097152 ]; then
@@ -369,7 +385,7 @@ if [ -f /fki_contig_probe.ko ]; then
   /bin/busybox insmod /fki.ko
   if [ "$bytes" = 134217728 ]; then
     if [ -n "$fki_copy_arg" ]; then
-      /bin/busybox insmod /fki_contig_probe.ko expect_large=1 $fki_copy_arg
+      /bin/busybox insmod /fki_contig_probe.ko expect_large=1 $fki_copy_arg $fki_preload_arg
     else
       /bin/busybox insmod /fki_contig_probe.ko expect_large=1
     fi
@@ -421,6 +437,14 @@ if [[ $manifest_profile == real ]]; then
 fi
 if [[ $skip_real_generic_negative_cases == 1 ]]; then
   grep -Fx 'LIXNU_BOOTKC_GENERIC_NEGATIVE_STAGING_SKIPPED profile=real-manifest' "$stage/serial.txt" >/dev/null
+fi
+if [[ $prefetch_real_bootkc == 1 ]]; then
+  prefetch_line=$(grep -n -m1 'LIXNU_FKI_BOOTKC firmware_preloaded collection_bytes=' "$stage/serial.txt" | cut -d: -f1 || true)
+  allocation_line=$(grep -n -m1 -E 'LIXNU_FKI_CONTIG acquired pa=.* bytes=134217728$' "$stage/serial.txt" | cut -d: -f1 || true)
+  if [[ -z $prefetch_line || -z $allocation_line ]] || (( prefetch_line >= allocation_line )); then
+    echo 'real BootKC firmware was not held before the first 128 MiB FKI allocation' >&2
+    exit 1
+  fi
 fi
 if [[ ${FKI_CONTIG_PROBE:-0} == 1 ]]; then
   grep -F 'LIXNU_FKI_CONTIG_VM_PASS' "$stage/serial.txt" >/dev/null

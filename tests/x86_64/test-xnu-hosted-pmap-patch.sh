@@ -5,7 +5,8 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-mkdir -p "$STAGE/osfmk/i386" "$STAGE/osfmk/kdp" "$STAGE/osfmk/x86_64"
+mkdir -p "$STAGE/osfmk/i386" "$STAGE/osfmk/kdp" "$STAGE/osfmk/x86_64" \
+  "$STAGE/osfmk/i386/AT386" "$STAGE/bsd/kern"
 PIN=ac9718fb1af618d5ce8678d0dc6e8a58f252216f
 SOURCE="$STAGE/osfmk/i386/i386_init.c"
 PAL="$STAGE/osfmk/i386/pal_routines.c"
@@ -16,16 +17,18 @@ PHYS="$STAGE/osfmk/i386/phys.c"
 LOOSE="$STAGE/osfmk/x86_64/loose_ends.c"
 COPYIO="$STAGE/osfmk/x86_64/copyio.c"
 PMAP_SOURCE="$STAGE/osfmk/x86_64/pmap.c"
+MODEL_DEP="$STAGE/osfmk/i386/AT386/model_dep.c"
+TRUSTCACHE="$STAGE/bsd/kern/kern_trustcache.c"
 PATCH="$REPO/scripts/x86_64/experimental-owned-pmap.patch"
 
 if [ "$#" -eq 0 ]; then
   curl --fail --silent --show-error --location --max-time 60 \
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/i386_init.c" \
     -o "$SOURCE"
-elif [ "$#" -ge 1 ] && [ "$#" -le 8 ]; then
+elif [ "$#" -ge 1 ] && [ "$#" -le 10 ]; then
   cp -- "$1" "$SOURCE"
 else
-  echo "usage: $0 [INIT [PAL [KDP [PMAP [PHYS [LOOSE_ENDS [COPYIO [PMAP_SOURCE]]]]]]]]" >&2
+  echo "usage: $0 [INIT [PAL [KDP [PMAP [PHYS [LOOSE_ENDS [COPYIO [PMAP_SOURCE [MODEL_DEP [TRUSTCACHE]]]]]]]]]]" >&2
   exit 2
 fi
 if [ "$#" -ge 2 ]; then
@@ -87,9 +90,172 @@ else
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/x86_64/pmap.c" -o "$PMAP_SOURCE"
 fi
 printf '%s  %s\n' '17d2d399da6ae5b67df6a7e93ec09addb9dae040bc8f548a1a1cab6afc6763ca' "$PMAP_SOURCE" | sha256sum -c -
+if [ "$#" -ge 9 ]; then
+  cp -- "$9" "$MODEL_DEP"
+else
+  curl --fail --silent --show-error --location --max-time 60 \
+    "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/AT386/model_dep.c" -o "$MODEL_DEP"
+fi
+if [ "$#" -ge 10 ]; then
+  cp -- "${10}" "$TRUSTCACHE"
+else
+  curl --fail --silent --show-error --location --max-time 60 \
+    "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/bsd/kern/kern_trustcache.c" -o "$TRUSTCACHE"
+fi
+printf '%s  %s\n' '4495f562c4562a966b0b6f93120346b1826c767ff758525b2e23d1ed69fa9095' "$MODEL_DEP" | sha256sum -c -
+printf '%s  %s\n' '3d33000984455d22459401bfae80f0d61d4847e0c403a62a44d1b662cb544ae2' "$TRUSTCACHE" | sha256sum -c -
+cp -- "$MODEL_DEP" "$STAGE/model_dep.pinned.c"
+cp -- "$TRUSTCACHE" "$STAGE/kern_trustcache.pinned.c"
 cp -- "$PMAP" "$PINNED_PMAP"
 git -C "$STAGE" init -q
 git -C "$STAGE" apply --whitespace=error "$PATCH"
+python3 - "$MODEL_DEP" "$TRUSTCACHE" "$STAGE/model_dep.pinned.c" "$STAGE/kern_trustcache.pinned.c" "$STAGE/trustcache-header.c" <<'PY'
+import sys
+from pathlib import Path
+
+model_dep = Path(sys.argv[1]).read_text()
+trustcache = Path(sys.argv[2]).read_text()
+model_dep_pinned = Path(sys.argv[3]).read_text()
+trustcache_pinned = Path(sys.argv[4]).read_text()
+
+def function_body(source, signature):
+    start = source.index(signature)
+    brace = source.index("{", start)
+    depth = 0
+    for end in range(brace, len(source)):
+        if source[end] == "{":
+            depth += 1
+        elif source[end] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[brace + 1:end]
+    raise AssertionError(f"unterminated function: {signature}")
+
+def hosted_arm(body):
+    start = body.index("#if defined(XNU_LINUX_HOSTED_PMAP)")
+    end = body.index("#else", start)
+    return body[start:end]
+
+def select_hosted_profile(body, hosted):
+    active = True
+    stack = []
+    selected = []
+    for line in body.splitlines(keepends=True):
+        directive = line.strip()
+        if directive == "#if defined(XNU_LINUX_HOSTED_PMAP)":
+            stack.append((active, hosted))
+            active = active and hosted
+        elif directive == "#else" and stack:
+            parent, condition = stack[-1]
+            active = parent and not condition
+        elif directive == "#endif" and stack:
+            active = stack.pop()[0]
+        elif active:
+            selected.append(line)
+    assert not stack, "unterminated hosted profile conditional"
+    return "".join(selected).strip()
+
+efi_init = hosted_arm(function_body(model_dep, "efi_init(void)"))
+assert "gPEEFISystemTable = NULL;" in efi_init
+assert "gPEEFIRuntimeServices = NULL;" in efi_init
+assert "return;" in efi_init
+assert "pmap_map_bd(" not in efi_init and "efi_set_tables_64(" not in efi_init
+
+hibernate = hosted_arm(function_body(model_dep, "hibernate_newruntime_map("))
+assert "EFI hibernation remapping is disabled" in hibernate
+assert "pmap_remove(" not in hibernate and "pmap_map(" not in hibernate
+assert "efi_set_tables_64(" not in hibernate
+
+cfg = hosted_arm(function_body(model_dep, "efi_get_cfgtbl_by_guid(EFI_GUID *guidp)"))
+assert "return 0;" in cfg and "(void)guidp;" in cfg
+for unsafe_access in ("Hdr.CRC32", "ConfigurationTable", "efi_efiboot_virtual_to_physmap_virtual"):
+    assert unsafe_access not in cfg, unsafe_access
+
+for signature in (
+    "efi_init(void)",
+    "hibernate_newruntime_map(",
+    "efi_get_cfgtbl_by_guid(EFI_GUID *guidp)",
+):
+    patched_native = select_hosted_profile(function_body(model_dep, signature), False)
+    pinned_native = function_body(model_dep_pinned, signature).strip()
+    assert patched_native == pinned_native, f"native behavior changed in {signature}"
+
+ptov = function_body(trustcache, "PHYSMAP_PTOV_check(void *paddr)")
+assert ptov.index("linux_hosted_phys_contains") < ptov.index("pvaddr >= physmap_max")
+assert select_hosted_profile(ptov, False) == function_body(
+    trustcache_pinned, "PHYSMAP_PTOV_check(void *paddr)"
+).strip(), "native TrustCache physmap helper changed"
+
+load = function_body(trustcache, "load_static_trust_cache(void)")
+host_start = load.index("#if defined(XNU_LINUX_HOSTED_PMAP)")
+host_end = load.index("#else", host_start)
+host_range = load[host_start:host_end]
+assert host_range.index("linux_hosted_phys_contains(tc_range->paddr, tc_range->length)") < host_range.index("phystokv(tc_range->paddr)")
+assert "tc_segment_length = (size_t)tc_range->length;" in host_range
+assert "(uint64_t)tc_segment_length != tc_range->length" in host_range
+assert load.index("tc_segment_length < sizeof(tc_offsets->num_caches)") < load.index("tc_offsets->num_caches == 0")
+assert select_hosted_profile(load, False) == function_body(
+    trustcache_pinned, "load_static_trust_cache(void)"
+).strip(), "native TrustCache loader behavior changed"
+
+start = load.index("\tif (tc_segment_length == 0) {")
+end = load.index("\n\tsize_t offsets_length", start)
+segment_header = load[start:end]
+fixture = r'''
+#include <assert.h>
+#include <setjmp.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+struct trust_cache_offsets { uint32_t num_caches; };
+static struct trust_cache_offsets *tc_offsets;
+static size_t tc_segment_length;
+static jmp_buf panic_env;
+static void panic(const char *format, ...) { (void)format; longjmp(panic_env, 1); }
+static void check_segment_header(void) {
+'''
+fixture += segment_header
+fixture += r'''
+}
+#ifdef XNU_LINUX_HOSTED_PMAP
+static void expect_panic(void) {
+  if (setjmp(panic_env) == 0) {
+    check_segment_header();
+    assert(0 && "expected TrustCache header rejection");
+  }
+}
+#endif
+int main(void) {
+  tc_offsets = NULL;
+  tc_segment_length = 0;
+  check_segment_header();
+#ifdef XNU_LINUX_HOSTED_PMAP
+  tc_segment_length = sizeof(tc_offsets->num_caches) - 1;
+  expect_panic();
+  struct trust_cache_offsets offsets = {.num_caches = 1};
+  tc_offsets = &offsets;
+  tc_segment_length = sizeof(offsets.num_caches);
+  check_segment_header();
+  offsets.num_caches = 0;
+  expect_panic();
+#else
+  struct trust_cache_offsets offsets = {.num_caches = 1};
+  tc_offsets = &offsets;
+  tc_segment_length = sizeof(offsets.num_caches);
+  check_segment_header();
+#endif
+  return 0;
+}
+'''
+Path(sys.argv[5]).write_text(fixture)
+PY
+for profile in hosted native; do
+  flags=()
+  if [ "$profile" = hosted ]; then flags=(-DXNU_LINUX_HOSTED_PMAP=1); fi
+  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" \
+    "$STAGE/trustcache-header.c" -o "$STAGE/trustcache-header"
+  "$STAGE/trustcache-header"
+done
 # Check the actual patched vstart call in both configurations.
 sed -n '/^#if !defined(XNU_LINUX_HOSTED_PMAP)$/,/^#endif$/p' "$SOURCE" > "$STAGE/serial-guard.c"
 test "$(grep -c 'pal_serial_init();' "$SOURCE")" -eq 1
@@ -702,3 +868,5 @@ test ! -e "$STAGE/osfmk/i386/linux_hosted_boot_memory.h"
 printf '%s  %s\n' '0dedccfa7994a6903c59817ba32a565cbcf0c97425b7df6ab8100f3d4bd3c821' "$COPYIO" | sha256sum -c -
 
 printf '%s  %s\n' '17d2d399da6ae5b67df6a7e93ec09addb9dae040bc8f548a1a1cab6afc6763ca' "$PMAP_SOURCE" | sha256sum -c -
+printf '%s  %s\n' '4495f562c4562a966b0b6f93120346b1826c767ff758525b2e23d1ed69fa9095' "$MODEL_DEP" | sha256sum -c -
+printf '%s  %s\n' '3d33000984455d22459401bfae80f0d61d4847e0c403a62a44d1b662cb544ae2' "$TRUSTCACHE" | sha256sum -c -

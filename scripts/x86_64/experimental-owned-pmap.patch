@@ -509,3 +509,170 @@ diff --git a/osfmk/x86_64/pmap.c b/osfmk/x86_64/pmap.c
 +#endif
  	va = (uint8_t *)PHYSMAP_PTOV(pa);
  	va[0] = 0x0f; /* opcode for UD2 */
+diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
+index 4b1e8a9..f822e97 100644
+--- a/bsd/kern/kern_trustcache.c
++++ b/bsd/kern/kern_trustcache.c
+@@ -1144,11 +1144,19 @@ extern vm_map_address_t phystokv(pmap_paddr_t pa);
+  * macro definition, which makes it inaccessible to this part of the code base.
+  */
+ extern uint64_t physmap_base, physmap_max;
++#if defined(XNU_LINUX_HOSTED_PMAP)
++extern boolean_t linux_hosted_phys_contains(uint64_t pa, uint64_t bytes);
++#endif
+ 
+ static inline void*
+ PHYSMAP_PTOV_check(void *paddr)
+ {
+ 	uint64_t pvaddr = (uint64_t)paddr + physmap_base;
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!linux_hosted_phys_contains((uint64_t)paddr, 1)) {
++		panic("TrustCache PHYSMAP_PTOV outside hosted reservation");
++	}
++#endif
+ 
+ 	if (__improbable(pvaddr >= physmap_max)) {
+ 		panic("PHYSMAP_PTOV bounds exceeded, 0x%qx, 0x%qx, 0x%qx",
+@@ -1193,8 +1201,24 @@ load_static_trust_cache(void)
+ 			    tc_dt_prop_length, sizeof(DTTrustCacheRange));
+ 		}
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++		tc_segment_length = (size_t)tc_range->length;
++		if ((uint64_t)tc_segment_length != tc_range->length) {
++			panic("TrustCache segment length is not representable: %llu",
++			    (unsigned long long)tc_range->length);
++		}
++		if (tc_segment_length != 0) {
++			if (!linux_hosted_phys_contains(tc_range->paddr, tc_range->length)) {
++				panic("TrustCache segment outside hosted reservation: %llx + %llx",
++				    (unsigned long long)tc_range->paddr,
++				    (unsigned long long)tc_range->length);
++			}
++			tc_offsets = (void*)phystokv(tc_range->paddr);
++		}
++#else
+ 		tc_offsets = (void*)phystokv(tc_range->paddr);
+ 		tc_segment_length = tc_range->length;
++#endif
+ 	}
+ 
+ 	/* x86_64 devices aren't expected to have trust caches */
+@@ -1206,7 +1230,14 @@ load_static_trust_cache(void)
+ 
+ 		printf("no external trust caches found (segment length is zero)\n");
+ 		return;
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	} else if (tc_segment_length < sizeof(tc_offsets->num_caches)) {
++		panic("trust cache segment is too short for its header: %lu",
++		    (unsigned long)tc_segment_length);
+ 	} else if (tc_offsets->num_caches == 0) {
++#else
++	} else if (tc_offsets->num_caches == 0) {
++#endif
+ 		panic("trust cache segment isn't zero but no trust caches available: %lu",
+ 		    (unsigned long)tc_segment_length);
+ 	}
+diff --git a/osfmk/i386/AT386/model_dep.c b/osfmk/i386/AT386/model_dep.c
+index ab30d3e..b8cd28c 100644
+--- a/osfmk/i386/AT386/model_dep.c
++++ b/osfmk/i386/AT386/model_dep.c
+@@ -350,6 +350,7 @@ machine_conf(void)
+ extern void *gPEEFIRuntimeServices;
+ extern void *gPEEFISystemTable;
+ 
++#if !defined(XNU_LINUX_HOSTED_PMAP)
+ static void
+ efi_set_tables_64(EFI_SYSTEM_TABLE_64 * system_table)
+ {
+@@ -411,11 +412,22 @@ efi_set_tables_64(EFI_SYSTEM_TABLE_64 * system_table)
+ 		gPEEFIRuntimeServices = runtime;
+ 	} while (FALSE);
+ }
++#endif
+ 
+ /* Map in EFI runtime areas. */
+ static void
+ efi_init(void)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/*
++	 * The hosted physmap deliberately contains only Linux-owned pages. EFI
++	 * runtime descriptors and firmware tables are not owned by this kernel
++	 * unless a future loader contract validates their complete extents.
++	 */
++	gPEEFISystemTable = NULL;
++	gPEEFIRuntimeServices = NULL;
++	return;
++#else
+ 	boot_args *args = (boot_args *)PE_state.bootArgs;
+ 
+ 	kprintf("Initializing EFI runtime services\n");
+@@ -476,6 +488,7 @@ efi_init(void)
+ 	} while (FALSE);
+ 
+ 	return;
++#endif
+ }
+ 
+ /* Returns TRUE if a page belongs to the EFI Runtime Services (code or data) */
+@@ -493,6 +506,12 @@ bootloader_valid_page(ppnum_t ppn)
+ void
+ hibernate_newruntime_map(void * map, vm_size_t map_size, uint32_t system_table_offset)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	(void)map;
++	(void)map_size;
++	(void)system_table_offset;
++	panic("EFI hibernation remapping is disabled in hosted XNU");
++#else
+ 	boot_args *args = (boot_args *)PE_state.bootArgs;
+ 
+ 	kprintf("Reinitializing EFI runtime services\n");
+@@ -571,6 +590,7 @@ hibernate_newruntime_map(void * map, vm_size_t map_size, uint32_t system_table_o
+ 	kprintf("Done reinitializing EFI runtime services\n");
+ 
+ 	return;
++#endif
+ }
+ 
+ /*
+@@ -1792,6 +1812,7 @@ print_launchd_info(void)
+ 	}
+ }
+ 
++#if !defined(XNU_LINUX_HOSTED_PMAP)
+ /*
+  * Compares 2 EFI GUIDs. Returns true if they match.
+  */
+@@ -1825,6 +1846,7 @@ efi_efiboot_virtual_to_physmap_virtual(uint64_t addr)
+ {
+ 	return PHYSMAP_PTOV(efi_efiboot_virtual_to_physical(addr));
+ }
++#endif
+ 
+ /*
+  * Returns the physical address of the firmware table identified
+@@ -1833,6 +1855,14 @@ efi_efiboot_virtual_to_physmap_virtual(uint64_t addr)
+ static uint64_t
+ efi_get_cfgtbl_by_guid(EFI_GUID *guidp)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/*
++	 * Firmware and ACPI table extents are not part of the hosted boot-memory
++	 * contract. Do not dereference a firmware pointer through the physmap.
++	 */
++	(void)guidp;
++	return 0;
++#else
+ 	EFI_CONFIGURATION_TABLE_64 *cfg_table_entp, *cfgTable;
+ 	boot_args *args = (boot_args *)PE_state.bootArgs;
+ 	EFI_SYSTEM_TABLE_64 *estp;
+@@ -1877,6 +1907,7 @@ efi_get_cfgtbl_by_guid(EFI_GUID *guidp)
+ 
+ 	/* Not found */
+ 	return 0;
++#endif
+ }
+ 
+ /*

@@ -10,14 +10,19 @@ Capture the same fields for Intel and AMD in separate records. This form also re
 Record the state of the machine before starting XNU. The doctor report can supply Linux facts:
 
 ```sh
-python3 scripts/xnulinux-doctor.py --json > doctor.json
+python3 scripts/xnulinux-doctor.py --json --cpu-profiles > doctor.json
 ```
 
 Inspect the JSON even if the command exits with status 1 because QEMU is absent. Its readiness checks
 describe the complementary TCG route. Fill in any missing fields in the record below. A CPU vendor or
 model string alone cannot establish that Linux is running directly on the physical system.
-The doctor reads CPU identity and the hypervisor flag from the first Linux `/proc/cpuinfo` entry.
-Use the flag as a virtualization hint. `false` records an absent flag and `null` means unavailable.
+The top-level CPU facts still come from the first Linux `/proc/cpuinfo` entry. For the
+physical test record, use `linux_x86_cpu_profiles` to identify the CPU IDs that share a
+vendor, model, stepping, microcode revision and set of Linux-reported flags. Use
+`linux_process_cpu_affinity` for the CPUs available to the doctor process at collection
+time, and record the CPU actually selected for XNU separately.
+Use each profile's hypervisor flag as a virtualization hint. `false` records an absent
+flag and `null` means unavailable.
 
 | Field | Recorded value |
 | --- | --- |

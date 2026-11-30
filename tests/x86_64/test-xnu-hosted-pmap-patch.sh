@@ -611,7 +611,7 @@ int main(void) {
 #else
   (void)failure;
   (void)linux_hosted_phys_contains;
-  pmap_ro_zone_bzero(1, 0x7ffff8, 0, 9);
+  pmap_ro_zone_bzero(1, 0xfffffff8, 0, 9);
   assert(writes == 4);
 #endif
   return 0;

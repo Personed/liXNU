@@ -207,6 +207,7 @@ assert "ethernet MAC address" in hosted_wait, hosted_wait
 assert "ethernet MAC address" in native_wait, native_wait
 for function in (hosted_init, native_init):
     assert not re.search(r"(?m)^\treturn;\s*$", function), function
+    assert function.count("kdp_core_init();") == 1, function
 for symbol in (
     'kprintf("Initializing serial KDP\\n");',
     "kdp_register_callout(kdp_serial_callout, NULL);",

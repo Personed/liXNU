@@ -61,6 +61,19 @@ console and device access. An early panic is a failed boot and still
 requires a working host recovery path.
 
 The CI test applies and reverses the patch against the pinned source
-file, checks its digest and compiles fixtures against the applied range
-helper. This test covers the address arithmetic. Compiling the complete
-XNU variant and booting it are separate gates.
+files, checks their digests, and compiles fixtures against the applied
+range helper. It also extracts the pinned `ALLOCPAGES()`, `fillkpt()`,
+physmap, `Idle_PTs_init()` and `doublemap_init()` bodies after patching,
+then builds a userspace harness with a synthetic low-memory reservation,
+deterministic random value, and synthetic `__HIB` segment. The harness
+walks the resulting `IdlePML4` tree and checks the initial kernel alias,
+owned 2 MiB physmap leaves, `__HIB` page permissions, and fail-closed
+reservation/capacity cases. The CR3 and IDT operations are stubs.
+
+This is a synthetic table-materialization check. Its low-memory identity
+adapter, boot arguments, and `__HIB` are test inputs; it does not validate
+the loader's EFI map or ownership transfer, the real high kernel alias,
+register/MSR state, IDT/GS setup, exception return, XNU entry, shutdown, or
+Linux recovery. Compiling the complete XNU variant, inspecting tables made
+from real loader inputs, and validating the native route on physical hosts
+remain separate gates.

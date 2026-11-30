@@ -2,12 +2,14 @@
 /* Disposable-VM integration test for the built-in bounded reservation. */
 #include <linux/errno.h>
 #include <linux/completion.h>
+#include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
 #include <linux/kthread.h>
 #include <linux/lixnu_boot_reserve.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/sched.h>
 #include <linux/sizes.h>
 #include <linux/string.h>
 
@@ -86,8 +88,9 @@ static int fail_guarded_operation(void *context)
 struct guarded_race {
 	struct completion start, entered, done;
 	struct lixnu_boot_lease lease;
+	struct task_struct *task;
 	int result;
-	bool finished_early;
+	bool observed_blocked;
 };
 
 static int guarded_race_thread(void *context)
@@ -103,14 +106,21 @@ static int guarded_race_thread(void *context)
 static int guarded_race_cleanup(void *context)
 {
 	struct guarded_race *race = context;
+	unsigned long deadline = jiffies + msecs_to_jiffies(5000);
 
 	complete(&race->start);
 	wait_for_completion(&race->entered);
-	if (wait_for_completion_timeout(&race->done, msecs_to_jiffies(50))) {
-		race->finished_early = true;
-		return -EINVAL;
+	while (time_before(jiffies, deadline)) {
+		if (completion_done(&race->done))
+			return -EINVAL;
+		/* After entered, the next blocking point is provider mutex_lock(). */
+		if (READ_ONCE(race->task->__state) == TASK_UNINTERRUPTIBLE) {
+			race->observed_blocked = true;
+			return 0;
+		}
+		usleep_range(1000, 2000);
 	}
-	return 0;
+	return -ETIMEDOUT;
 }
 
 static int test_guarded_finish_race(void)
@@ -131,16 +141,18 @@ static int test_guarded_finish_race(void)
 		lixnu_boot_reserve_release(&lease);
 		return PTR_ERR(task);
 	}
+	get_task_struct(task);
+	race.task = task;
 	ret = lixnu_boot_reserve_finish(&lease, guarded_race_cleanup, &race);
 	/* Also unblock the worker if a regression skips the callback entirely. */
 	complete_all(&race.start);
-	if (!race.finished_early)
-		wait_for_completion(&race.done);
+	wait_for_completion(&race.done);
+	put_task_struct(task);
 	if (!race.result)
 		lixnu_boot_reserve_release(&race.lease);
 	if (ret)
 		lixnu_boot_reserve_release(&lease);
-	return ret || race.finished_early || race.result ? -EINVAL : 0;
+	return ret || !race.observed_blocked || race.result ? -EINVAL : 0;
 }
 
 static int test_guarded_operations(void)
@@ -155,6 +167,7 @@ static int test_guarded_operations(void)
 	stale = lease;
 	stale.generation++;
 	if (lixnu_boot_reserve_run(&lease, NULL, NULL) != -EINVAL ||
+	    lixnu_boot_reserve_finish(&lease, NULL, NULL) != -EINVAL ||
 	    lixnu_boot_reserve_run(&stale, count_guarded_operation, &calls) != -ESTALE ||
 	    lixnu_boot_reserve_finish(&stale, count_guarded_operation, &calls) != -ESTALE ||
 	    calls || lixnu_boot_reserve_acquire(&probe) != -EBUSY) {

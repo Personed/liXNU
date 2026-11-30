@@ -44,11 +44,12 @@ conditions. A leaked lease remains unavailable until reboot.
 
 `lixnu_boot_reserve_run()` checks the exact lease and invokes a non-reentrant
 callback while holding the provider mutex, leaving the lease active.
-`lixnu_boot_reserve_finish()` does the same for cleanup, releasing the lease
-only when that callback returns zero. A stale lease never invokes either
-callback, and a failing callback leaves the lease held. The original
-`lixnu_boot_reserve_release()` remains available for clients that have no
-cleanup operation. Callbacks must not call back into this provider.
+`lixnu_boot_reserve_finish()` requires a non-null cleanup callback and releases
+the lease only when that callback returns zero. `run()` and `finish()` reject a
+null callback with `-EINVAL`. A stale lease never invokes either callback, and
+a failing callback leaves the lease held. `lixnu_boot_reserve_release()` is the
+cleanup-free operation for clients that have already completed their cleanup.
+Callbacks must not call back into this provider.
 
 For the tested 80 MiB BootKC layout, a sample 128 MiB reservation is:
 

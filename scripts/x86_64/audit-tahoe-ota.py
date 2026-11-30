@@ -384,8 +384,11 @@ def validate_pinned_bootkc_nlist_counts(fileset):
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,
                             audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
                             audit_kernel_entry=False, audit_fileset_members=False,
-                            require_pinned_nlist_counts=False):
+                            require_pinned_nlist_counts=False,
+                            require_primary_file_backed_fixups=False):
     """Copy and inspect the exact OTA boot member, never a patch for the installed System."""
+    if require_primary_file_backed_fixups and not audit_fixups:
+        raise AuditError("primary file-backed fixup profile requires fixup audit")
     matches = [entry for entry in archive.infolist() if entry.filename == BOOT_MEMBER]
     if len(matches) != 1:
         raise AuditError("expected exactly one OTA boot collection member")
@@ -478,9 +481,16 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
                 with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
                     report["outer_chained_fixups"] = inspect_outer_fixups(
                         data, int(extent["dataoff"], 16), int(extent["datasize"], 16),
+                        require_primary_file_backed=require_primary_file_backed_fixups,
                     )
             except FixupError as error:
                 raise AuditError(str(error)) from error
+            if require_primary_file_backed_fixups:
+                report["primary_fixup_profile"] = {
+                    "status": "accepted",
+                    "scope": "static_primary_file_backed_target_start",
+                    "runtime_verified": False,
+                }
         if stage_copy:
             report["staging_rehearsal"] = rehearse_staging(collection, report)
 
@@ -563,7 +573,9 @@ def compare_declared_delta_result(boot, delta):
 def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None,
             base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
             audit_kernel_entry=False, require_entry_window=False, audit_fileset_members=False,
-            require_pinned_nlist_counts=False):
+            require_pinned_nlist_counts=False, require_primary_file_backed_fixups=False):
+    if require_primary_file_backed_fixups and (not audit_fixups or inspector is None):
+        raise AuditError("primary file-backed fixup profile requires fixup audit and inspector")
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         # Verify the pinned object before asking zipfile to read its directory.
@@ -597,7 +609,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
                                             audit_kernel_identity=audit_kernel_identity,
                                             audit_kernel_entry=audit_kernel_entry,
                                             audit_fileset_members=audit_fileset_members,
-                                            require_pinned_nlist_counts=require_pinned_nlist_counts)
+                                            require_pinned_nlist_counts=require_pinned_nlist_counts,
+                                            require_primary_file_backed_fixups=require_primary_file_backed_fixups)
                 except (AuditError, OSError, subprocess.SubprocessError, ValueError, zipfile.BadZipFile) as error:
                     message = str(error) if isinstance(error, AuditError) else "unable to inspect the OTA boot member"
                     result["ota_boot_collection"]["error"] = message
@@ -644,6 +657,8 @@ def main():
                         help="also inspect the OTA boot member with the compiled xnu-fileset-metadata helper")
     parser.add_argument("--audit-fixups", action="store_true",
                         help="also validate the outer fileset's chained rebases")
+    parser.add_argument("--require-primary-file-backed-fixups", action="store_true",
+                        help="reject chained words outside the static unauthenticated primary file-backed profile")
     parser.add_argument("--audit-kernel-identity", action="store_true",
                         help="also check the pinned release banner in the embedded kernel")
     parser.add_argument("--audit-kernel-entry", action="store_true",
@@ -662,6 +677,8 @@ def main():
     inspector = args.fileset_inspector.resolve() if args.fileset_inspector is not None else None
     if args.audit_fixups and inspector is None:
         parser.error("--audit-fixups requires --fileset-inspector")
+    if args.require_primary_file_backed_fixups and not args.audit_fixups:
+        parser.error("--require-primary-file-backed-fixups requires --audit-fixups")
     if args.audit_kernel_identity and inspector is None:
         parser.error("--audit-kernel-identity requires --fileset-inspector")
     if args.audit_kernel_entry and inspector is None:
@@ -687,6 +704,7 @@ def main():
         if args.archive is not None:
             inspect(args.archive, report, inspector=inspector, base_root=args.base_system_root,
                     audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
+                    require_primary_file_backed_fixups=args.require_primary_file_backed_fixups,
                     audit_kernel_identity=args.audit_kernel_identity,
                     audit_kernel_entry=args.audit_kernel_entry,
                     require_entry_window=args.require_entry_window,
@@ -698,11 +716,12 @@ def main():
                 download(archive)
                 inspect(archive, report, inspector=inspector, base_root=args.base_system_root,
                         audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
+                        require_primary_file_backed_fixups=args.require_primary_file_backed_fixups,
                         audit_kernel_identity=args.audit_kernel_identity,
                         audit_kernel_entry=args.audit_kernel_entry,
-                    require_entry_window=args.require_entry_window,
-                    audit_fileset_members=args.audit_fileset_members,
-                    require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts)
+                        require_entry_window=args.require_entry_window,
+                        audit_fileset_members=args.audit_fileset_members,
+                        require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

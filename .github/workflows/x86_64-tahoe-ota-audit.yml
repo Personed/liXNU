@@ -65,7 +65,7 @@ jobs:
           set -o pipefail
           python3 scripts/x86_64/audit-tahoe-ota.py --download \
             --fileset-inspector "$RUNNER_TEMP/xnu-fileset-metadata" \
-            --audit-fixups \
+            --audit-fixups --require-primary-file-backed-fixups \
             --audit-kernel-identity \
             --audit-kernel-entry \
             --require-entry-window \
@@ -116,6 +116,7 @@ jobs:
           PY
           if ! python3 scripts/x86_64/audit-tahoe-ota.py --archive "$work/intel-ota.zip" \
             --fileset-inspector "$work/xnu-fileset-metadata" --audit-fixups \
+            --require-primary-file-backed-fixups \
             --audit-kernel-identity --audit-kernel-entry --require-entry-window \
             --audit-fileset-members \
             --require-pinned-fileset-nlist-counts \

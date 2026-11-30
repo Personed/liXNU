@@ -99,7 +99,7 @@ def target_kind(address, layout):
     return kind
 
 
-def inspect_outer_fixups(image, dataoff, datasize):
+def inspect_outer_fixups(image, dataoff, datasize, *, require_primary_file_backed=False):
     """Use the accepted outer extent from the C fileset inspector."""
     if dataoff < 0 or datasize < FIXUPS_HEADER.size or dataoff + datasize > len(image):
         raise FixupError("outer fixup payload exceeds the file")
@@ -206,6 +206,8 @@ def inspect_outer_fixups(image, dataoff, datasize):
                 else:
                     kind = target_kind(primary_base + (word & TARGET_MASK), layout)
                 target_counts[kind] += 1
+                if require_primary_file_backed and kind != "file_backed":
+                    raise FixupError(f"unsupported primary file-backed fixup target: {kind}")
                 step = (word >> 51) & 0xFFF
                 if not step:
                     # The eight-byte terminal word may straddle the page if both
@@ -216,6 +218,9 @@ def inspect_outer_fixups(image, dataoff, datasize):
             chains += 1
             pointer_count += chain_length
             max_chain = max(max_chain, chain_length)
+
+    if require_primary_file_backed and not pointer_count:
+        raise FixupError("primary file-backed fixup profile requires at least one word")
 
     return {
         "pointer_format": DYLD_CHAINED_PTR_X86_64_KERNEL_CACHE,

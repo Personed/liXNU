@@ -71,6 +71,43 @@ class OuterFixupTests(unittest.TestCase):
         })
         self.assertEqual(image, original)
 
+    def test_primary_file_backed_profile_rejects_unsupported_targets(self):
+        image = fixture()
+        struct.pack_into("<Q", image, DATA_FILE + 12, 0x456)
+        report = INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE, require_primary_file_backed=True)
+        self.assertEqual(report["target_words"], {"file_backed": 2})
+        for word, expected in ((1 << 63, "authenticated"), (2 << 30, "other_cache"),
+                               (0x2100, "unmapped"), (0x2000, "at_segment_end")):
+            with self.subTest(expected=expected):
+                invalid = bytearray(image)
+                struct.pack_into("<Q", invalid, DATA_FILE + 12, word)
+                # The reporting-only mode keeps its existing classification.
+                self.assertIn(expected, INSPECT(invalid, FIXUPS_FILE, FIXUPS_SIZE)["target_words"])
+                with self.assertRaisesRegex(ERROR, expected):
+                    INSPECT(invalid, FIXUPS_FILE, FIXUPS_SIZE, require_primary_file_backed=True)
+        zero_fill = bytearray(image)
+        struct.pack_into("<Q", zero_fill, 32 + 72 + 48, 0x100)
+        struct.pack_into("<Q", zero_fill, DATA_FILE + 12, 0x1100)
+        with self.assertRaisesRegex(ERROR, "zero_fill"):
+            INSPECT(zero_fill, FIXUPS_FILE, FIXUPS_SIZE, require_primary_file_backed=True)
+        overlap = bytearray(image)
+        struct.pack_into("<Q", overlap, 32 + 32, 0x1001)
+        struct.pack_into("<Q", overlap, DATA_FILE + 12, 0x1000)
+        with self.assertRaisesRegex(ERROR, "overlapping_segments"):
+            INSPECT(overlap, FIXUPS_FILE, FIXUPS_SIZE, require_primary_file_backed=True)
+        empty = bytearray(image)
+        struct.pack_into("<H", empty, RECORD_FILE + 22, 0xffff)
+        with self.assertRaisesRegex(ERROR, "at least one word"):
+            INSPECT(empty, FIXUPS_FILE, FIXUPS_SIZE, require_primary_file_backed=True)
+
+    def test_strict_cli_requires_fixup_audit(self):
+        result = subprocess.run([
+            sys.executable, str(ROOT / "scripts/x86_64/audit-tahoe-ota.py"),
+            "--archive", "/unused", "--require-primary-file-backed-fixups",
+        ], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("requires --audit-fixups", result.stderr)
+
     def test_target_base_is_the_lowest_segment_and_classifies_gaps(self):
         image = fixture()
         primary_base = TEXT_VM - 0x2000
@@ -102,6 +139,8 @@ class OuterFixupTests(unittest.TestCase):
         struct.pack_into("<Q", image, DATA_FILE + 12, 0x4000)
         report = INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE)
         self.assertEqual(report["target_words"], {"file_backed": 1, "overflow": 1})
+        with self.assertRaisesRegex(ERROR, "overflow"):
+            INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE, require_primary_file_backed=True)
 
     def test_empty_segment_can_define_base_without_covering_targets(self):
         image = fixture()
@@ -136,6 +175,9 @@ class OuterFixupTests(unittest.TestCase):
         self.assertEqual(report["chain_words"], 2)
         self.assertEqual(report["chains"], 2)
         self.assertEqual(report["page_split_terminal_words"], 1)
+        strict = INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE, require_primary_file_backed=True)
+        self.assertEqual(strict["page_split_terminal_words"], 1)
+        self.assertEqual(strict["target_words"], {"file_backed": 2})
 
     def test_rejects_malformed_header_and_records(self):
         for fmt, offset, value, message in (
@@ -197,6 +239,27 @@ class OuterFixupTests(unittest.TestCase):
                 ota["inspect_boot_collection"](archive, helper, report, len(image), audit_fixups=True)
             self.assertEqual(report["fileset"]["chained_fixups"]["dataoff"], "0x0000000000003000")
             self.assertEqual(report["outer_chained_fixups"], INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE))
+
+            with zipfile.ZipFile(path) as archive, patch.object(sys, "path", [str(scripts), *sys.path]):
+                with self.assertRaisesRegex(ota["AuditError"], "other_cache"):
+                    ota["inspect_boot_collection"](archive, helper, {}, len(image), audit_fixups=True,
+                                                   require_primary_file_backed_fixups=True)
+            struct.pack_into("<Q", image, DATA_FILE + 12, 0x456)
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(ota["BOOT_MEMBER"], image)
+            strict_report = {}
+            with zipfile.ZipFile(path) as archive, patch.object(sys, "path", [str(scripts), *sys.path]):
+                ota["inspect_boot_collection"](archive, helper, strict_report, len(image), audit_fixups=True,
+                                               require_primary_file_backed_fixups=True)
+            self.assertEqual(strict_report["outer_chained_fixups"]["target_words"], {"file_backed": 2})
+            self.assertEqual(strict_report["primary_fixup_profile"], {
+                "status": "accepted", "scope": "static_primary_file_backed_target_start",
+                "runtime_verified": False,
+            })
+            with zipfile.ZipFile(path) as archive:
+                with self.assertRaisesRegex(ota["AuditError"], "requires fixup audit"):
+                    ota["inspect_boot_collection"](archive, helper, {}, len(image),
+                                                   require_primary_file_backed_fixups=True)
 
 
 if __name__ == "__main__":

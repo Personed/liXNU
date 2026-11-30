@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include <linux/linkage.h>
+#include <linux/objtool.h>
 #include "boundary_probe_asm.h"
 
 /*
@@ -8,6 +9,13 @@
  * The stub does not alter CR3/GS or call C while the sentinels are installed.
  */
 SYM_FUNC_START(x86_boundary_probe_switch_stack)
+/*
+ * This test-only function pivots to a private stack and later restores the
+ * Linux frame. ORC cannot describe the intentional cross-stack call, so keep
+ * objtool's exception scoped to this function; the probe checks the saved host
+ * RSP and callee-saved registers at runtime.
+ */
+STACK_FRAME_NON_STANDARD x86_boundary_probe_switch_stack
 	pushq %rbp
 	pushq %rbx
 	pushq %r12

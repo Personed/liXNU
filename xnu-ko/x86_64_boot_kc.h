@@ -27,6 +27,7 @@ int xnu_x86_boot_kc_validate(
 /*
  * Inspect all outer segments directly from collection and compare each staged
  * file-backed span and zero-fill with the supplied image at args->kaddr.
+ * Require one exact __TEXT segment containing the full staged header.
  * The caller supplies private scratch storage and must keep all buffers stable
  * for the full check and through any later use. Source, image and scratch
  * must have independent backing, and scratch must also be disjoint from args.

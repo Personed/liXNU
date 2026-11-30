@@ -197,7 +197,7 @@ int main(int argc, char **argv)
 	struct xnu_macho_x86_64_info observed_layout, changed;
 	struct xnu_macho_x86_64_segment outer[8] = { 0 }, changed_outer[8] = { 0 };
 	unsigned int outer_count = 0;
-	struct xnu_x86_boot_args args, prepared, zero = { 0 };
+	struct xnu_x86_boot_args args, prepared, expected, zero = { 0 };
 	union { struct xnu_x86_boot_args aligned; unsigned char bytes[sizeof(args) + 8]; } overlap;
 	unsigned char expected_fixup_bytes[16];
 	xnu_boot_u64 *ptd = tables + 2 * PAGE_ENTRIES;
@@ -255,6 +255,11 @@ int main(int argc, char **argv)
 	assert(args.Revision == 0 && args.KC_hdrs_vaddr == 0);
 	assert(prepared.Revision == 1 && prepared.KC_hdrs_vaddr == OUTER_PA &&
 	       prepared.kslide == OWNED_PA);
+	expected = args;
+	expected.Revision = 1;
+	expected.KC_hdrs_vaddr = OUTER_PA;
+	expected.kslide = OWNED_PA;
+	assert(memcmp(&prepared, &expected, sizeof(prepared)) == 0);
 	assert(xnu_x86_boot_kc_prepare(&args, &args, OUTER_PA, OWNED_PA,
 				       &layout, &snapshot, &observed_layout,
 				       OUTER_TEXT_VA) == -EINVAL);
@@ -417,6 +422,33 @@ int main(int argc, char **argv)
 			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
 							     image, args.ksize, scratch, 8) == -ENOEXEC);
 			put_u64(data_cmd + 40, KERNEL_FILEOFF);
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+		}
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == 0);
+		/* The source and image agree, but header ownership must be __TEXT. */
+		{
+			unsigned char *text_name = collection + MACH_HEADER_BYTES + FILESET_ENTRY_BYTES + 8;
+			unsigned char *hib_name = text_name + SEGMENT_COMMAND_BYTES;
+			xnu_boot_u64 outer_offset = OUTER_PA - args.kaddr;
+
+			memcpy(text_name, "__DATA", 6);
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+							     image, args.ksize, scratch, 8) == -ENOEXEC);
+			memcpy(text_name, "__TEXT", 6);
+			memset(hib_name, 0, 16);
+			memcpy(hib_name, "__TEXT", 6);
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+							     image, args.ksize, scratch, 8) == -ENOEXEC);
+			memset(hib_name, 0, 16);
+			memcpy(hib_name, "__HIB", 5);
+			text_name[7] = 'X';
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+							     image, args.ksize, scratch, 8) == -ENOEXEC);
+			text_name[7] = 0;
 			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
 		}
 		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),

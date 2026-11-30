@@ -90,8 +90,10 @@ preparation routine does not relax that gate or enable a handoff.
 `xnu_x86_boot_kc_verify_staged()` separately parses all outer segments from
 the supplied collection into caller-owned scratch space and checks every
 file-backed span and zero-filled tail at its slid physical offset in the
-staged image. It rejects overlapping inputs, overlapping segment ranges,
-missing header placement, truncation and byte mismatches. The caller must
+staged image. It requires exactly one null-padded `__TEXT` segment and requires
+that segment to cover the complete header at `KC_hdrs_vaddr`. It rejects
+overlapping inputs, overlapping segment ranges, missing header placement,
+truncation and byte mismatches. The caller must
 authenticate and keep the source and image stable through subsequent use and
 prove that their backing storage is independent; virtual range checks cannot
 detect aliases. Unmapped gaps, page-table mappings, runtime fixups, and the actual XNU

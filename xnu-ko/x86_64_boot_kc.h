@@ -80,3 +80,17 @@ int xnu_x86_boot_kc_validate_entry(
 	const struct xnu_macho_x86_64_segment *outer_segments,
 	unsigned int outer_segment_count,
 	xnu_boot_u64 collection_bytes);
+
+/* Validate a nonempty window from RIP, including all pages and the entire
+ * file-backed executable segment extent. Any overlapping segment is rejected.
+ * The caller still binds the segment list, source and staged bytes to the same
+ * immutable collection and validates the remaining execution/return state. */
+int xnu_x86_boot_kc_validate_entry_span(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *outer_segments,
+	unsigned int outer_segment_count,
+	xnu_boot_u64 collection_bytes, xnu_boot_u64 span_bytes);

@@ -99,6 +99,13 @@ prove that their backing storage is independent; virtual range checks cannot
 detect aliases. Unmapped gaps, page-table mappings, runtime fixups, and the actual XNU
 transition are not established by this comparison.
 
+`xnu_x86_boot_kc_validate_entry_span()` can separately validate a caller-chosen
+nonempty window starting at the outer entry RIP. It requires the whole window
+inside one executable file-backed segment and checks the supervisor-executable
+mapping across every page. The existing single-byte check remains available.
+The caller must still bind the inspected metadata and bytes to the same image;
+a successful window check does not establish the entry ABI or recovery.
+
 For the Intel 25G342 OTA BootKC, the [CI inventory](https://github.com/Personed/liXNU/actions/runs/46313990442/job/141506537134)
 recorded 621 outer segments and 401,600 format-11 chained words. All were
 unauthenticated level-zero pointers whose targets were file-backed; five

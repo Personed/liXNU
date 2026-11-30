@@ -476,7 +476,7 @@ int main(int argc, char **argv)
 		free(image);
 	}
 	if (argc == 1) {
-		unsigned char saved_fixups[80], saved_hib[8], saved_split[8];
+		unsigned char saved_fixups[80], saved_hib[17], saved_split[8];
 		unsigned char *payload = collection + FIXUPS_FILEOFF;
 		unsigned char *starts = payload + 28, *record = starts + 20;
 
@@ -500,6 +500,17 @@ int main(int argc, char **argv)
 		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
 							       &observed_layout, OUTER_TEXT_VA, outer,
 							       outer_count, collection, sizeof(collection)) == 0);
+		/* The format-11 next field advances in bytes, even when unaligned. */
+		put_u64(collection + HIB_FILEOFF, 9ULL << 51);
+		put_u64(collection + HIB_FILEOFF + 9, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == 0);
+		put_u64(collection + HIB_FILEOFF + 9, 1ULL << 63);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -EOPNOTSUPP);
+		put_u64(collection + HIB_FILEOFF + 9, 0);
 		put_u64(collection + HIB_FILEOFF, 1ULL << 63);
 		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
 							       &observed_layout, OUTER_TEXT_VA, outer,
@@ -540,6 +551,15 @@ int main(int argc, char **argv)
 		put_u64(record + 8, 0);
 		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
 							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u64(record + 8, HIB_VA - OUTER_TEXT_VA);
+		/* A word inside the fixup payload could corrupt XNU's live starts table. */
+		memcpy(changed_outer, outer, sizeof(outer));
+		changed_outer[1].vmaddr = LINKEDIT_VA + (FIXUPS_FILEOFF - LINKEDIT_FILEOFF) + 80;
+		changed_outer[1].fileoff = FIXUPS_FILEOFF + 80;
+		put_u64(record + 8, changed_outer[1].vmaddr - OUTER_TEXT_VA);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, changed_outer,
 							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
 		put_u64(record + 8, HIB_VA - OUTER_TEXT_VA);
 		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,

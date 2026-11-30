@@ -96,6 +96,12 @@ blocks = [extract_block(source, start) for start in starts]
 (stage / "kdp-macro.c").write_text(blocks[0] + "\nKDP_SERIAL_ENABLED()\n")
 (stage / "kdp-helpers.c").write_text(blocks[1])
 (stage / "kdp-registration.c").write_text(blocks[2])
+init_start = next(i for i, line in enumerate(lines) if line.strip() == "kdp_init(void)")
+init_end = next(
+    i for i in range(init_start + 1, len(lines))
+    if lines[i].strip() == "}" and not lines[i][0].isspace()
+)
+(stage / "kdp-init.c").write_text("void\n" + "".join(lines[init_start:init_end + 1]))
 PY
 preprocess_kdp() {
   local mode="$1" input="$2" output="$3"
@@ -106,11 +112,12 @@ preprocess_kdp() {
   "${CC:-cc}" -E -P -x c -D__x86_64__ -DCONFIG_SERIAL_KDP=1 \
     "${hosted_flag[@]}" "$input" > "$output"
 }
-for block in macro helpers registration; do
+for block in macro helpers registration init; do
   preprocess_kdp hosted "$STAGE/kdp-$block.c" "$STAGE/kdp-$block-hosted.c"
   preprocess_kdp native "$STAGE/kdp-$block.c" "$STAGE/kdp-$block-native.c"
 done
 python3 - "$STAGE" <<'PY'
+import re
 import sys
 from pathlib import Path
 
@@ -137,6 +144,20 @@ for symbol in (
 ):
     assert symbol not in hosted_registration, symbol
     assert symbol in native_registration, symbol
+
+hosted_init = (stage / "kdp-init-hosted.c").read_text()
+native_init = (stage / "kdp-init-native.c").read_text()
+for function in (hosted_init, native_init):
+    assert not re.search(r"(?m)^\treturn;\s*$", function), function
+for symbol in (
+    'kprintf("Initializing serial KDP\\n");',
+    "kdp_register_callout(kdp_serial_callout, NULL);",
+    "kdp_register_link(NULL, kdp_serial_setmode);",
+    "kdp_register_send_receive(kdp_serial_send, kdp_serial_receive);",
+):
+    assert symbol not in hosted_init, symbol
+    assert symbol in native_init, symbol
+assert native_init.index("kdp_core_init();") < native_init.index('kprintf("Initializing serial KDP\\n");')
 PY
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes \
   -I"$STAGE/osfmk" "$REPO/tests/x86_64/test-xnu-hosted-boot-memory.c" \

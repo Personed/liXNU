@@ -77,6 +77,15 @@ declared kernel alias, 2 MiB physmap and `__HIB` mappings, then verifies
 refusal of an undeclared low alias. The harness also exercises the
 reservation and table capacity limits.
 
+The pinned `start.s` uses the `KERNEL_BASE` alias for the startup stack
+and the `vstart` call target. The fixture models the high continuation and the four-page
+non-KASAN startup stack in `__HIB,__data`. It requires executable text,
+a writable stack, and readable boot arguments, EFI map and ADT at the
+same supervisor VAs with the same physical backing under both roots.
+It verifies that a missing, remapped or read-only stack page, or an NX
+text page, fails the check in the generated idle root.
+[`start.s`](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/x86_64/start.s#L222-L232)
+
 The harness uses a low-memory identity adapter, a deterministic entropy
 value, and stubs for CR3 and IDT operations. Real loader input, ownership
 transfer, register state, XNU entry, return, shutdown and Linux recovery

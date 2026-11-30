@@ -175,6 +175,8 @@ void doublemap_init(uint8_t randL3);
 #define TEST_HIB_SIZE (5ULL * 1024 * 1024)
 #define TEST_HIB_TEXT_OFFSET (1ULL * 1024 * 1024)
 #define TEST_HIB_TEXT_SIZE (1ULL * 1024 * 1024)
+/* Pinned osfmk/mach/i386/vm_param.h, non-KASAN INTSTACK_SIZE. */
+#define TEST_BOOT_STACK_SIZE (4 * PAGE_SIZE)
 /* 506 fixed, 6 physmap, and 5 __HIB table pages in the composed profile. */
 #define REV0_BOOTSTRAP_BYTES (517ULL * PAGE_SIZE)
 /* ceil((2 TiB + 4 GiB MMIO + 3 GiB test offset) / 512 GiB per PML4). */
@@ -578,11 +580,10 @@ verify_valid_materialization(void)
 	check(roots == 3, "IdlePML4 does not contain exactly the kernel, physmap and double-map roots");
 }
 
-static void
+static struct xnu_x86_page_table_snapshot
 verify_bootstrap_tables(const struct xnu_x86_boot_layout *layout,
     const struct xnu_x86_boot_args *args)
 {
-	const uint64_t high = KVADDR(KERNEL_PML4_INDEX, 0, 0, 0);
 	xnu_boot_u64 *tables = (xnu_boot_u64 *)(uintptr_t)args->kaddr;
 	const struct xnu_x86_page_table_snapshot snapshot = {
 		.entries = tables,
@@ -591,10 +592,8 @@ verify_bootstrap_tables(const struct xnu_x86_boot_layout *layout,
 		.root_pa = args->kaddr,
 		.physical_bits = 32,
 	};
-	const struct xnu_x86_expected_mapping objects[] = {
-		{ layout->boot_args_pa, layout->boot_args_pa, sizeof(*args), 0, XNU_X86_PAGE_USER },
-		{ high + args->MemoryMap, args->MemoryMap, args->MemoryMapSize, 0, XNU_X86_PAGE_USER },
-		{ high + args->deviceTreeP, args->deviceTreeP, args->deviceTreeLength, 0, XNU_X86_PAGE_USER },
+	const struct xnu_x86_expected_mapping low_args = {
+		layout->boot_args_pa, layout->boot_args_pa, sizeof(*args), 0, XNU_X86_PAGE_USER,
 	};
 
 	/* Model the initial table addresses after rebasing, without running start.s. */
@@ -608,13 +607,12 @@ verify_bootstrap_tables(const struct xnu_x86_boot_layout *layout,
 	    layout->carveout_pa, layout->carveout_size) == 0, "could not build the owned BootPTD");
 	check(xnu_x86_page_table_audit(&snapshot, layout->carveout_pa, layout->carveout_size) == 0,
 	    "bootstrap table snapshot failed the strict ownership audit");
-	for (size_t i = 0; i < sizeof(objects) / sizeof(objects[0]); i++) {
-		check(xnu_x86_page_table_check_mapping(&snapshot, layout->carveout_pa,
-		    layout->carveout_size, &objects[i]) == 0, "a bootstrap object is missing or mis-mapped");
-	}
+	check(xnu_x86_page_table_check_mapping(&snapshot, layout->carveout_pa,
+	    layout->carveout_size, &low_args) == 0, "initial low boot_args mapping is missing or wrong");
+	return snapshot;
 }
 
-static void
+static struct xnu_x86_page_table_snapshot
 verify_idle_ranges(uintptr_t first_free, uintptr_t hib_pa)
 {
 	const uint64_t kernel = KVADDR(KERNEL_PML4_INDEX, 0, 0, 0);
@@ -648,6 +646,63 @@ verify_idle_ranges(uintptr_t first_free, uintptr_t hib_pa)
 	check(xnu_x86_page_table_audit_ranges(&snapshot, arena_start, ARENA_SIZE, ranges, count) == -ENOEXEC,
 	    "the idle range audit accepted an undeclared low alias");
 	IdlePML4[0] = 0;
+	return snapshot;
+}
+
+static void
+verify_root_continuation(const struct xnu_x86_page_table_snapshot *boot,
+    const struct xnu_x86_page_table_snapshot *idle, const struct xnu_x86_boot_layout *layout,
+    const struct xnu_x86_boot_args *args, uintptr_t hib_pa)
+{
+	const uint64_t high = KVADDR(KERNEL_PML4_INDEX, 0, 0, 0);
+	/* Model the high vstart continuation in __TEXT and low_intstack in __HIB,__data. */
+	const uintptr_t text_pa = args->kaddr + NBPD / 2;
+	const struct xnu_x86_expected_mapping text = {
+		high + text_pa, text_pa, 2 * PAGE_SIZE, XNU_X86_PAGE_EXEC,
+		XNU_X86_PAGE_EXEC | XNU_X86_PAGE_USER,
+	};
+	const struct xnu_x86_expected_mapping stack = {
+		high + hib_pa, hib_pa, TEST_BOOT_STACK_SIZE, XNU_X86_PAGE_WRITE,
+		XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER,
+	};
+	const struct xnu_x86_expected_mapping metadata[] = {
+		{ high + layout->boot_args_pa, layout->boot_args_pa, sizeof(*args), 0, XNU_X86_PAGE_USER },
+		{ high + args->MemoryMap, args->MemoryMap, args->MemoryMapSize, 0, XNU_X86_PAGE_USER },
+		{ high + args->deviceTreeP, args->deviceTreeP, args->deviceTreeLength, 0, XNU_X86_PAGE_USER },
+	};
+	const struct xnu_x86_page_table_snapshot *const roots[] = { boot, idle };
+
+	for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
+		check(xnu_x86_page_table_check_mapping(roots[i], arena_start, ARENA_SIZE, &text) == 0,
+		    "continuation text does not retain its executable high mapping");
+		check(xnu_x86_page_table_check_mapping(roots[i], arena_start, ARENA_SIZE, &stack) == 0,
+		    "startup stack does not retain its writable high mapping");
+		for (size_t j = 0; j < sizeof(metadata) / sizeof(metadata[0]); j++) {
+			check(xnu_x86_page_table_check_mapping(roots[i], arena_start, ARENA_SIZE, &metadata[j]) == 0,
+			    "boot metadata does not retain its high mapping");
+		}
+	}
+
+	/* Change only the last 4 KiB leaf of the startup stack in the idle root. */
+	pt_entry_t *const stack_pte = &KPTphys[(hib_pa + TEST_BOOT_STACK_SIZE - PAGE_SIZE) >> PAGE_SHIFT];
+	const pt_entry_t saved_stack = *stack_pte;
+	*stack_pte = 0;
+	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, &stack) == -ENOENT,
+	    "continuation check accepted a partially unmapped startup stack");
+	*stack_pte = (saved_stack & ~PG_FRAME) | hib_pa;
+	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, &stack) == -ERANGE,
+	    "continuation check accepted different owned backing for a startup stack page");
+	*stack_pte = saved_stack & ~INTEL_PTE_WRITE;
+	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, &stack) == -EPERM,
+	    "continuation check accepted a non-writable startup stack page");
+	*stack_pte = saved_stack;
+
+	pt_entry_t *const text_pte = &KPTphys[(text_pa + PAGE_SIZE) >> PAGE_SHIFT];
+	const pt_entry_t saved_text = *text_pte;
+	*text_pte |= INTEL_PTE_NX;
+	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, &text) == -EPERM,
+	    "continuation check accepted non-executable text in the idle root");
+	*text_pte = saved_text;
 }
 
 static void
@@ -718,7 +773,7 @@ run_valid_case(void)
 	memcpy((void *)(uintptr_t)args.MemoryMap, map, sizeof(map));
 	memcpy((void *)(uintptr_t)args.deviceTreeP, &adt, sizeof(adt));
 	memset(hib_image, 0xa5, TEST_HIB_SIZE);
-	verify_bootstrap_tables(&layout, &args);
+	const struct xnu_x86_page_table_snapshot boot = verify_bootstrap_tables(&layout, &args);
 
 	const uintptr_t first_free = round_page_64(kernelBootArgs->kaddr + kernelBootArgs->ksize);
 	physfree = (char *)first_free;
@@ -748,7 +803,9 @@ run_valid_case(void)
 		check(hib_image[i] == 0xa5, "__HIB bytes were overwritten");
 	}
 	verify_valid_materialization();
-	verify_idle_ranges(first_free, hib_pa);
+	const struct xnu_x86_page_table_snapshot idle = verify_idle_ranges(first_free, hib_pa);
+	verify_root_continuation(&boot, &idle, &layout, &args, hib_pa);
+	puts("pinned fixture preserves high continuation, stack and metadata across both roots");
 	puts("pinned rev0 boot args, EFI budget, BootPTD and generated IdlePML4 compose in userspace");
 }
 

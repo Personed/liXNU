@@ -593,6 +593,9 @@ def opencore_symbol_table(data, macho_info, image_size, dyld_required):
     symoff, nsyms = symtab["symoff"], symtab["nsyms"]
     stroff, strsize = symtab["stroff"], symtab["strsize"]
     nlist_bytes = nsyms * MACHO_NLIST_64.size
+    # OpenCore's InternalInitialiseSymtabs rejects zero strings before storing
+    # Context->SymbolTable, allowing the later external-symtab step to attach
+    # the nested kernel table.
     if (nlist_bytes > 0xFFFFFFFF or symoff & 7 or symoff > image_size
             or nlist_bytes > image_size - symoff
             or stroff > image_size or strsize > image_size - stroff
@@ -872,6 +875,9 @@ def audit_amd_vanilla_patch_signatures(collection, fileset, kernel_identity,
         base_symbol = entry.get("Base", "")
         if not isinstance(comment, str) or not isinstance(base_symbol, str):
             raise AuditError(f"invalid AMD_Vanilla patch labels at index {index}")
+        # OpenCore's XML parser trims leading and trailing IsAsciiSpace bytes
+        # from string content before PatcherGetSymbolAddressValue sees Base.
+        opencore_base_symbol = base_symbol.strip(" \t\v\f\r\n")
         scan_limit = entry.get("Limit", 0)
         if type(scan_limit) is not int or scan_limit < 0:
             raise AuditError(f"invalid AMD_Vanilla patch Limit at index {index}")
@@ -879,12 +885,13 @@ def audit_amd_vanilla_patch_signatures(collection, fileset, kernel_identity,
             "index": index,
             "comment": comment,
             "base_symbol": base_symbol,
+            "opencore_base_symbol": opencore_base_symbol,
             "find_bytes": len(find),
             "configured_count": count_limit,
             "matched_in_kernel_text": masked_pattern_count(text, find, mask),
         })
         scan_patches.append({
-            "index": index, "base_symbol": base_symbol, "limit": scan_limit,
+            "index": index, "base_symbol": opencore_base_symbol, "limit": scan_limit,
             "configured_count": count_limit, "find": find, "mask": mask,
         })
     if not matches:

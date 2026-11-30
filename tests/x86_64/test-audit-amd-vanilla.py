@@ -19,10 +19,10 @@ AUDIT_GLOBALS = AUDIT["audit_amd_vanilla_patch_signatures"].__globals__
 
 
 def patch_entry(find, *, minimum="25.0.0", maximum="25.99.99", enabled=True,
-                architecture="x86_64", mask=b"", replace_mask=b""):
+                architecture="x86_64", mask=b"", replace_mask=b"", base_symbol=""):
     return {
         "Arch": architecture,
-        "Base": "",
+        "Base": base_symbol,
         "Comment": "synthetic test signature",
         "Count": 0,
         "Enabled": enabled,
@@ -140,7 +140,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         self.assertEqual(census["bootkc_sha256"], report["sha256"])
 
     def synthetic_fileset(self, base_name=b"_cpuid_set_info", invalid_prefix_symbol=False,
-                          outer_symtab=False):
+                          outer_symtab=False, outer_symtab_empty_strings=False):
         image = bytearray(0x1000)
         header = AUDIT["MACHO_HEADER_64"]
         segment = AUDIT["MACHO_SEGMENT_64"]
@@ -159,16 +159,17 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         struct.pack_into("<IIQQII", entry, 0, fileset_command, entry_size, 0x100000, 0x100, 32, 0)
         entry[32:32 + len(entry_name)] = entry_name
         outer_commands = segment_text + segment_linkedit + entry
+        outer_strings = b"" if outer_symtab_empty_strings else b"\0" + base_name + b"\0"
         if outer_symtab:
             outer_commands += struct.pack(
-                "<6I", AUDIT["LC_SYMTAB"], 24, 0x860, 1, 0x880, len(b"\0" + base_name + b"\0"),
+                "<6I", AUDIT["LC_SYMTAB"], 24, 0x860, 1, 0x880, len(outer_strings),
             )
         header.pack_into(image, 0, 0xFEEDFACF, 0x01000007, 3, AUDIT["MH_FILESET"],
                          4 if outer_symtab else 3, len(outer_commands), 0, 0)
         image[header.size:header.size + len(outer_commands)] = outer_commands
         if outer_symtab:
             struct.pack_into("<IBBHQ", image, 0x860, 1, 0x0F, 1, 0, 0x100200)
-            image[0x880:0x880 + len(base_name) + 2] = b"\0" + base_name + b"\0"
+            image[0x880:0x880 + len(outer_strings)] = outer_strings
 
         strings = b"\0" + base_name + b"\0"
         symbol_count = 2 if invalid_prefix_symbol else 1
@@ -193,6 +194,11 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
             "fileoff": "0x0000000000000100",
             "load_command_count": 3,
             "load_command_bytes": len(kernel_commands),
+            "segments": [{
+                "name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),
+                "fileoff": "0x0000000000000100",
+                "filesize": "0x0000000000000500",
+            }],
         }}
         return bytes(image), fileset
 
@@ -222,6 +228,48 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         self.assertEqual(report["symbol_table_source"], "outer_kernel_collection")
         self.assertEqual(patch["base_resolution"]["file_offset"], "0x0000000000000300")
         self.assertEqual(patch["matched_in_opencore_scan_window"], 1)
+
+    def test_opencore_falls_back_to_nested_symtab_when_outer_strings_are_empty(self):
+        image, fileset = self.synthetic_fileset(
+            outer_symtab=True, outer_symtab_empty_strings=True,
+        )
+        report = AUDIT["audit_opencore_scan_windows"](image, fileset, [{
+            "index": 14, "base_symbol": "_cpuid_set_info", "limit": 0,
+            "configured_count": 1, "find": b"SIG!", "mask": b"",
+        }])
+        patch = report["patches"][0]
+        self.assertEqual(report["symbol_table_source"], "nested_kernel")
+        self.assertEqual(patch["base_resolution"]["status"], "resolved")
+        self.assertEqual(patch["base_resolution"]["file_offset"], "0x0000000000000200")
+        self.assertEqual(patch["matched_in_opencore_scan_window"], 1)
+
+    def test_audit_trims_base_xml_whitespace_like_opencore(self):
+        image, fileset = self.synthetic_fileset()
+        raw_base = " \t_cpuid_set_info \r\n"
+        plist_data = plistlib.dumps({"Kernel": {"Patch": [
+            patch_entry(b"SIG!", base_symbol=raw_base),
+        ]}})
+        plist_base = plistlib.loads(plist_data)["Kernel"]["Patch"][0]["Base"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            collection_path = root / "BootKernelExtensions.kc"
+            collection_path.write_bytes(image)
+            patches_path = root / "patches.plist"
+            patches_path.write_bytes(plist_data)
+            with mock.patch.dict(AUDIT_GLOBALS, {
+                "AMD_VANILLA_PATCHES_SHA256": hashlib.sha256(plist_data).hexdigest(),
+            }):
+                report = AUDIT["audit_amd_vanilla_patch_signatures"](
+                    collection_path,
+                    fileset,
+                    {"darwin_release": "25.6.0", "xnu_release": AUDIT["TARGET_XNU_RELEASE"]},
+                    patches_path,
+                    hashlib.sha256(image).hexdigest(),
+                )
+        self.assertEqual(report["patches"][0]["base_symbol"], plist_base)
+        self.assertEqual(report["patches"][0]["opencore_base_symbol"], "_cpuid_set_info")
+        self.assertEqual(report["patches"][0]["opencore_base_resolution"], "resolved")
+        self.assertEqual(report["patches"][0]["opencore_scan_window"], 1)
 
     def test_invalid_symbol_name_index_stops_opencore_base_lookup(self):
         image, fileset = self.synthetic_fileset(invalid_prefix_symbol=True)

@@ -48,12 +48,22 @@ Symbol-to-file-offset mapping follows `MachoSymbolGetFileOffset` in
 The model requires the first outer `__TEXT_EXEC` segment to point at the unique
 `com.apple.kernel` fileset entry. It uses the first outer `LC_SYMTAB` if
 OpenCore can initialize it; otherwise it uses the first nested table, and it
-stops symbol lookup at the first invalid nlist string index. A `Base` string is
-compared exactly; for example, trailing whitespace is not removed. This
-narrower compatibility evidence does not show that the patches are safe or
-needed in hosted XNU. The next AMD work remains native CPUID/MSR support, CPU
-information behavior, virtual-machine coverage, and separate physical
-acceptance.
+stops symbol lookup at the first invalid nlist string index. The pinned
+25G342 BootKC has an outer `LC_SYMTAB` with a zero-byte string table. OpenCore's
+`InternalInitialiseSymtabs` rejects that table before setting
+`Context->SymbolTable`, so `InternalConnectExternalSymtab` can attach the
+nested kernel table. The model includes a present-but-empty outer-table fixture
+and requires the nested symbol to resolve.
+
+For XML plist strings, OpenCore trims leading and trailing `IsAsciiSpace`
+characters (space, tab, vertical tab, form feed, carriage return, and line
+feed) before comparing `Base` with symbol names. The report preserves the value
+decoded from the source plist in `base_symbol` and records the effective
+OpenCore lookup value in `opencore_base_symbol`; the symbol-table lookup itself
+remains exact after that XML normalization. This narrower compatibility
+evidence does not show that the patches are safe or needed in hosted XNU. The
+next AMD work remains native CPUID/MSR support, CPU information behavior,
+virtual-machine coverage, and separate physical acceptance.
 
 The census is an input to an AMD port; it is not evidence that AMD PCs are
 supported. That claim still requires native AMD CPU initialization and MSR/CPUID

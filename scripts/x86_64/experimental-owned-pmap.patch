@@ -1,8 +1,7 @@
 diff --git a/osfmk/i386/i386_init.c b/osfmk/i386/i386_init.c
-index d66e3f8..44ad514 100644
 --- a/osfmk/i386/i386_init.c
 +++ b/osfmk/i386/i386_init.c
-@@ -115,6 +115,13 @@ extern void xcpm_bootstrap(void);
+@@ -115,6 +115,13 @@
  
  #include <san/kasan.h>
  
@@ -16,12 +15,18 @@ index d66e3f8..44ad514 100644
  #if DEBUG || DEVELOPMENT
  #define DBG(x, ...)          kprintf(x, ##__VA_ARGS__)
  #define dyldLogFunc(x, ...) kprintf(x, ##__VA_ARGS__)
-@@ -177,6 +184,33 @@ int insn_copyin_count;
+@@ -177,6 +184,39 @@
  char *physfree;
  void idt64_remap(void);
  
 +#if defined(XNU_LINUX_HOSTED_PMAP)
 +static struct linux_hosted_boot_memory linux_hosted_memory;
++
++boolean_t
++linux_hosted_phys_contains(uint64_t pa, uint64_t bytes)
++{
++	return linux_hosted_boot_contains(&linux_hosted_memory, pa, bytes);
++}
 +
 +static void
 +linux_hosted_validate_boot_memory(const boot_args *args, uintptr_t args_pa)
@@ -50,7 +55,7 @@ index d66e3f8..44ad514 100644
  TUNABLE(bool, restore_boot, "-restore", false);
  
  /*
-@@ -187,6 +221,12 @@ static void *
+@@ -187,6 +227,12 @@
  ALLOCPAGES(int npages)
  {
  	uintptr_t tmp = (uintptr_t)physfree;
@@ -63,7 +68,7 @@ index d66e3f8..44ad514 100644
  	bzero(physfree, npages * PAGE_SIZE);
  	physfree += npages * PAGE_SIZE;
  	tmp += VM_MIN_KERNEL_ADDRESS & ~LOW_4GB_MASK;
-@@ -244,6 +284,16 @@ physmap_init_L2(uint64_t *physStart, pt_entry_t **l2ptep)
+@@ -244,6 +290,16 @@
  	}
  
  	for (i = 0; i < NPDPG; i++) {
@@ -80,7 +85,7 @@ index d66e3f8..44ad514 100644
  		physmapL2[i] = *physStart
  		    | INTEL_PTE_PS
  		    | INTEL_PTE_VALID
-@@ -396,9 +446,19 @@ Idle_PTs_init(void)
+@@ -396,9 +452,19 @@
  	IdlePDPT = ALLOCPAGES(1);               /* level 3 */
  	IdlePML4 = ALLOCPAGES(1);               /* level 4 */
  
@@ -100,19 +105,22 @@ index d66e3f8..44ad514 100644
  
  	/* IdlePTD */
  	fillkpt(IdlePTD,
-@@ -722,6 +782,11 @@ vstart(vm_offset_t boot_args_start)
+@@ -722,8 +788,13 @@
  		kernelBootArgs = (boot_args *)boot_args_start;
  		lphysfree = kernelBootArgs->kaddr + kernelBootArgs->ksize;
  		physfree = (void *)(uintptr_t)((lphysfree + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1));
+-
 +#if defined(XNU_LINUX_HOSTED_PMAP)
 +		linux_hosted_validate_boot_memory(kernelBootArgs, boot_args_start);
 +#endif
- 
++
 +#if !defined(XNU_LINUX_HOSTED_PMAP)
  		pal_serial_init();
 +#endif
  
-@@ -1172,6 +1235,14 @@ doublemap_init(uint8_t randL3)
+ 		DBG("revision      0x%x\n", kernelBootArgs->Revision);
+ 		DBG("version       0x%x\n", kernelBootArgs->Version);
+@@ -1172,6 +1243,14 @@
  	unsigned long hdescsz = hdescseg->vmsize;
  	unsigned long hdescszr = round_page_64(hdescsz);
  	vm_offset_t hdescc = hdescb, hdesce = hdescb + hdescszr;
@@ -142,6 +150,42 @@ diff --git a/osfmk/i386/pal_routines.c b/osfmk/i386/pal_routines.c
  }
  
  void
+diff --git a/osfmk/i386/pmap.h b/osfmk/i386/pmap.h
+--- a/osfmk/i386/pmap.h
++++ b/osfmk/i386/pmap.h
+@@ -505,9 +505,18 @@
+ 	}
+ }
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++extern boolean_t linux_hosted_phys_contains(uint64_t pa, uint64_t bytes);
++#endif
++
+ static inline boolean_t
+ physmap_enclosed(addr64_t a)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!linux_hosted_phys_contains(a, 1)) {
++		return FALSE;
++	}
++#endif
+ 	return a < (NPHYSMAP * GB);
+ }
+ 
+@@ -515,6 +524,13 @@
+ PHYSMAP_PTOV_check(void *paddr)
+ {
+ 	uint64_t pvaddr = (uint64_t)paddr + physmap_base;
++
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	/* The physmap contains leaves only for the owned reservation. */
++	if (!linux_hosted_phys_contains((uint64_t)paddr, 1)) {
++		panic("PHYSMAP_PTOV outside hosted reservation");
++	}
++#endif
+ 
+ 	if (__improbable(pvaddr >= physmap_max)) {
+ 		panic("PHYSMAP_PTOV bounds exceeded, 0x%qx, 0x%qx, 0x%qx",
 diff --git a/osfmk/kdp/kdp_udp.c b/osfmk/kdp/kdp_udp.c
 --- a/osfmk/kdp/kdp_udp.c
 +++ b/osfmk/kdp/kdp_udp.c
@@ -239,3 +283,103 @@ index 0000000..7609246
 +}
 +
 +#endif /* _I386_LINUX_HOSTED_BOOT_MEMORY_H_ */
+diff --git a/osfmk/i386/phys.c b/osfmk/i386/phys.c
+--- a/osfmk/i386/phys.c
++++ b/osfmk/i386/phys.c
+@@ -57,6 +57,9 @@
+ #include <mach_ldebug.h>
+ 
+ #include <sys/kdebug.h>
++#if defined(XNU_LINUX_HOSTED_PMAP)
++#include <sys/errno.h>
++#endif
+ 
+ #include <mach/kern_return.h>
+ #include <mach/thread_status.h>
+@@ -213,6 +216,16 @@
+ {
+ 	void *src, *dst;
+ 	int err = 0;
++
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!bytes) {
++		return 0;
++	}
++	if (!linux_hosted_phys_contains(src64, bytes) ||
++	    !linux_hosted_phys_contains(dst64, bytes)) {
++		return EFAULT;
++	}
++#endif
+ 
+ 	mp_disable_preemption();
+ 	addr64_t debug_pa = 0;
+diff --git a/osfmk/x86_64/loose_ends.c b/osfmk/x86_64/loose_ends.c
+--- a/osfmk/x86_64/loose_ends.c
++++ b/osfmk/x86_64/loose_ends.c
+@@ -225,6 +225,14 @@
+ 	addr64_t src64,
+ 	uint32_t bytes)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!bytes) {
++		return;
++	}
++	if (!linux_hosted_phys_contains(src64, bytes)) {
++		panic("physical zero outside hosted reservation");
++	}
++#endif
+ 	bzero(PHYSMAP_PTOV(src64), bytes);
+ }
+ 
+@@ -239,6 +247,15 @@
+ 	addr64_t dst64,
+ 	vm_size_t bytes)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!bytes) {
++		return;
++	}
++	if (!linux_hosted_phys_contains(src64, bytes) ||
++	    !linux_hosted_phys_contains(dst64, bytes)) {
++		panic("physical copy outside hosted reservation");
++	}
++#endif
+ 	/* Not necessary for K64 - but ensure we stay within a page */
+ 	if (((((uint32_t)src64 & (NBPG - 1)) + bytes) > NBPG) ||
+ 	    ((((uint32_t)dst64 & (NBPG - 1)) + bytes) > NBPG)) {
+@@ -258,6 +275,11 @@
+ 	int (*func)(void * buffer, vm_size_t bytes, void * arg),
+ 	void * arg)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!linux_hosted_phys_contains(dst64, bytes ? bytes : 1)) {
++		panic("physical callback outside hosted reservation");
++	}
++#endif
+ 	/* Not necessary for K64 - but ensure we stay within a page */
+ 	if (((((uint32_t)dst64 & (NBPG - 1)) + bytes) > NBPG)) {
+ 		panic("apply_func_phys alignment");
+@@ -318,6 +340,11 @@
+ 	boolean_t istate = TRUE, timeread = FALSE;
+ 	uint64_t sabs = 0, eabs;
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (size <= 0 || !linux_hosted_phys_contains(paddr, (uint64_t)size)) {
++		panic("physical access outside hosted reservation");
++	}
++#endif
+ 	if (__improbable(!physmap_enclosed(paddr))) {
+ 		panic("%s: 0x%llx out of bounds", __FUNCTION__, paddr);
+ 	}
+@@ -460,6 +487,11 @@
+ 	boolean_t istate = TRUE, timewrite = FALSE;
+ 	uint64_t sabs = 0, eabs;
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (size <= 0 || !linux_hosted_phys_contains(paddr, (uint64_t)size)) {
++		panic("physical access outside hosted reservation");
++	}
++#endif
+ 	if (__improbable(!physmap_enclosed(paddr))) {
+ 		panic("%s: 0x%llx out of bounds", __FUNCTION__, paddr);
+ 	}

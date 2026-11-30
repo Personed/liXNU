@@ -28,6 +28,22 @@ OTA_BYTES = 1461006831
 OTA_SHA256 = "b7b97ed3337af7408879da969964328f6d78282ab837333d1cc2f0507f4019a4"
 BOOT_MEMBER = "AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc"
 BOOT_MEMBER_BYTES = 67_600_384
+# Counts captured from the successful fileset audit of the pinned 25G342 OTA.
+PINNED_BOOTKC_NLIST_COUNTS = {
+    "fileset_entry_count": 204,
+    "audited_member_count": 204,
+    "backed_member_count": 204,
+    "member_with_symtab_count": 204,
+    "member_with_linkedit_count": 204,
+    "member_with_nonempty_nlist_count": 204,
+    "duplicate_symtab_command_count": "0",
+    "duplicate_linkedit_segment_count": "0",
+    "nlist_span_count": "204",
+    "nlist_entry_count": "255845",
+    "nlist_byte_count": "4093520",
+    "nlist_span_overlap_pair_count": "0",
+    "nlist_span_overlap_analysis_complete": True,
+}
 SYSTEM_BOOTKC = "System/Library/KernelCollections/BootKernelExtensions.kc"
 SYSTEM_BOOTKC_DELTA = f"AssetData/payloadv2/patches/{SYSTEM_BOOTKC}"
 DELTA_HEADER = struct.Struct("<8sQQQQ20sQ20s")
@@ -343,9 +359,32 @@ def require_target_entry_window(boot_report):
         raise AuditError("pinned BootKC entry window does not match the complete 25G342 __HIB range")
 
 
+def validate_pinned_bootkc_nlist_counts(fileset):
+    """Require symbol-audit totals observed for the pinned 25G342 BootKC."""
+    mismatches = []
+    expected_entries = PINNED_BOOTKC_NLIST_COUNTS["fileset_entry_count"]
+    if fileset.get("fileset_entry_count") != expected_entries:
+        mismatches.append(
+            f"fileset_entry_count={fileset.get('fileset_entry_count')!r} "
+            f"(expected {expected_entries})"
+        )
+    audit = fileset.get("member_backing_audit")
+    if not isinstance(audit, dict):
+        raise AuditError("pinned BootKC has no member nlist audit totals")
+    for field, expected in PINNED_BOOTKC_NLIST_COUNTS.items():
+        actual = audit.get(field)
+        if type(actual) is not type(expected) or actual != expected:
+            mismatches.append(f"{field}={actual!r} (expected {expected!r})")
+    if mismatches:
+        raise AuditError(
+            "pinned 25G342 BootKC nlist audit totals differ: " + ", ".join(mismatches)
+        )
+
+
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,
                             audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
-                            audit_kernel_entry=False, audit_fileset_members=False):
+                            audit_kernel_entry=False, audit_fileset_members=False,
+                            require_pinned_nlist_counts=False):
     """Copy and inspect the exact OTA boot member, never a patch for the installed System."""
     matches = [entry for entry in archive.infolist() if entry.filename == BOOT_MEMBER]
     if len(matches) != 1:
@@ -415,6 +454,9 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
                 raise AuditError(
                     "fileset member backing audit did not cover every entry" + suffix
                 )
+            if require_pinned_nlist_counts:
+                validate_pinned_bootkc_nlist_counts(fileset)
+                report["pinned_25g342_nlist_counts_verified"] = True
         if audit_kernel_identity:
             with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
                 report["embedded_kernel_identity"] = inspect_kernel_identity(data, fileset["kernel"])
@@ -520,7 +562,8 @@ def compare_declared_delta_result(boot, delta):
 
 def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None,
             base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
-            audit_kernel_entry=False, require_entry_window=False, audit_fileset_members=False):
+            audit_kernel_entry=False, require_entry_window=False, audit_fileset_members=False,
+            require_pinned_nlist_counts=False):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         # Verify the pinned object before asking zipfile to read its directory.
@@ -553,7 +596,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
                                             audit_fixups=audit_fixups, stage_copy=stage_copy,
                                             audit_kernel_identity=audit_kernel_identity,
                                             audit_kernel_entry=audit_kernel_entry,
-                                            audit_fileset_members=audit_fileset_members)
+                                            audit_fileset_members=audit_fileset_members,
+                                            require_pinned_nlist_counts=require_pinned_nlist_counts)
                 except (AuditError, OSError, subprocess.SubprocessError, ValueError, zipfile.BadZipFile) as error:
                     message = str(error) if isinstance(error, AuditError) else "unable to inspect the OTA boot member"
                     result["ota_boot_collection"]["error"] = message
@@ -608,6 +652,8 @@ def main():
                         help="require the complete 32-byte mapped entry window in the pinned 25G342 OTA")
     parser.add_argument("--audit-fileset-members", action="store_true",
                         help="require every fileset member header and command table to be backed by an outer segment")
+    parser.add_argument("--require-pinned-fileset-nlist-counts", action="store_true",
+                        help="require the recorded member and nlist totals for the pinned 25G342 BootKC")
     parser.add_argument("--rehearse-staging", action="store_true",
                         help="copy the BootKC into a private userspace buffer for readback checks")
     parser.add_argument("--base-system-root", type=Path,
@@ -624,6 +670,8 @@ def main():
         parser.error("--require-entry-window requires --audit-kernel-entry")
     if args.audit_fileset_members and inspector is None:
         parser.error("--audit-fileset-members requires --fileset-inspector")
+    if args.require_pinned_fileset_nlist_counts and not args.audit_fileset_members:
+        parser.error("--require-pinned-fileset-nlist-counts requires --audit-fileset-members")
     if args.rehearse_staging and inspector is None:
         parser.error("--rehearse-staging requires --fileset-inspector")
 
@@ -642,7 +690,8 @@ def main():
                     audit_kernel_identity=args.audit_kernel_identity,
                     audit_kernel_entry=args.audit_kernel_entry,
                     require_entry_window=args.require_entry_window,
-                    audit_fileset_members=args.audit_fileset_members)
+                    audit_fileset_members=args.audit_fileset_members,
+                    require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts)
         else:
             with tempfile.TemporaryDirectory(prefix="lixnu-tahoe-ota-") as directory:
                 archive = Path(directory) / "intel-ota.zip"
@@ -652,7 +701,8 @@ def main():
                         audit_kernel_identity=args.audit_kernel_identity,
                         audit_kernel_entry=args.audit_kernel_entry,
                     require_entry_window=args.require_entry_window,
-                    audit_fileset_members=args.audit_fileset_members)
+                    audit_fileset_members=args.audit_fileset_members,
+                    require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

@@ -129,6 +129,8 @@ static const char *member_audit_failure_stage_name(xnu_macho_u32 stage)
 		return "member_backing";
 	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COUNT:
 		return "entry_count";
+	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_SYMBOLS:
+		return "member_symbols";
 	default:
 		return "unknown";
 	}
@@ -157,6 +159,15 @@ static void print_fileset(const struct xnu_macho_x86_64_info *info,
 		printf(",\"member_backing_audit\":{\"status\":\"%s\",\"result\":%d,"
 		       "\"fileset_entry_count\":%u,\"audited_member_count\":%u,"
 		       "\"backed_member_count\":%u,\"external_file_backed_segment_count\":%u,"
+		       "\"member_with_symtab_count\":%u,\"member_with_linkedit_count\":%u,"
+		       "\"member_with_nonempty_nlist_count\":%u,"
+		       "\"duplicate_symtab_command_count\":\"%" PRIu64 "\","
+		       "\"duplicate_linkedit_segment_count\":\"%" PRIu64 "\","
+		       "\"nlist_span_count\":\"%" PRIu64 "\","
+		       "\"nlist_entry_count\":\"%" PRIu64 "\","
+		       "\"nlist_byte_count\":\"%" PRIu64 "\","
+		       "\"nlist_span_overlap_pair_count\":\"%" PRIu64 "\","
+		       "\"nlist_span_overlap_analysis_complete\":%s,"
 		       "\"failure_result\":%d,\"failure_stage\":\"%s\","
 		       "\"failed_member_ordinal\":%u,\"failed_member_location_valid\":%s,"
 		       "\"failed_member_fileoff\":",
@@ -165,6 +176,16 @@ static void print_fileset(const struct xnu_macho_x86_64_info *info,
 		       member_audit->audited_member_count,
 		       member_audit->backed_member_count,
 		       member_audit->external_file_backed_segment_count,
+		       member_audit->member_with_symtab_count,
+		       member_audit->member_with_linkedit_count,
+		       member_audit->member_with_nonempty_nlist_count,
+		       (uint64_t)member_audit->duplicate_symtab_command_count,
+		       (uint64_t)member_audit->duplicate_linkedit_segment_count,
+		       (uint64_t)member_audit->nlist_span_count,
+		       (uint64_t)member_audit->nlist_entry_count,
+		       (uint64_t)member_audit->nlist_byte_count,
+		       (uint64_t)member_audit->nlist_span_overlap_pair_count,
+		       member_audit->nlist_span_overlap_analysis_complete ? "true" : "false",
 		       member_audit->failure_result,
 		       member_audit_failure_stage_name(member_audit->failure_stage),
 		       member_audit->failed_member_ordinal,

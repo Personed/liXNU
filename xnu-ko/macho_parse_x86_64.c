@@ -1310,6 +1310,13 @@ int xnu_macho_x86_64_inspect_outer_segments(const void *input,
 }
 
 #ifndef __KERNEL__
+#define MAX_TRACKED_NLIST_SPANS 4096U
+
+struct nlist_span_range {
+	xnu_macho_u64 file_start;
+	xnu_macho_u64 file_end;
+};
+
 int xnu_macho_x86_64_inspect_hib_entry(const void *input, unsigned long file_size,
 				     struct xnu_macho_x86_64_info *out,
 				     xnu_macho_u64 *entry_fileoff,
@@ -1334,6 +1341,146 @@ static void clear_fileset_member_audit(
 
 	for (i = 0; i < sizeof(*out); i++)
 		bytes[i] = 0;
+}
+
+static int fileset_member_segment_name_is(const unsigned char *file,
+						  unsigned long command_off,
+						  const char *name)
+{
+	unsigned int i;
+
+	for (i = 0; i < 16U; i++) {
+		unsigned char expected = name[i] ? (unsigned char)name[i] : 0;
+
+		if (file[command_off + 8U + i] != expected)
+			return 0;
+		if (!expected)
+			return 1;
+	}
+	return 1;
+}
+
+static int fileset_member_has_unique_external_backing(
+	const unsigned char *file, unsigned long file_size,
+	const struct header_region *outer, xnu_macho_u64 member_vmaddr,
+	xnu_macho_u64 member_fileoff, unsigned long member_bytes);
+
+static int add_audit_u64(xnu_macho_u64 *total, xnu_macho_u64 amount)
+{
+	if (*total > ~0ULL - amount)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	*total += amount;
+	return 0;
+}
+
+static int audit_fileset_member_nlists(
+	const unsigned char *file, unsigned long file_size,
+	const struct header_region *outer, const struct header_region *member,
+	struct xnu_macho_x86_64_fileset_member_audit *result,
+	struct nlist_span_range *tracked_spans, unsigned int *tracked_span_count)
+{
+	unsigned long offset = member->command_off;
+	unsigned long symtab_command_off = 0, linkedit_command_off = 0;
+	xnu_macho_u32 symtab_count = 0, linkedit_count = 0, i;
+	xnu_macho_u32 nsyms = 0;
+	xnu_macho_u64 symoff = 0, nlist_bytes, delta, symbol_vmaddr, span_end;
+	struct segment_info linkedit;
+	int err;
+
+	for (i = 0; i < member->ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4U);
+
+		if (command == LC_SYMTAB) {
+			if (symtab_count == ~0U)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			symtab_count++;
+			symtab_command_off = offset;
+		} else if (command == LC_SEGMENT_64 &&
+			   fileset_member_segment_name_is(file, offset,
+							 "__LINKEDIT")) {
+			if (linkedit_count == ~0U)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			linkedit_count++;
+			linkedit_command_off = offset;
+		}
+		offset += size;
+	}
+	if (offset != member->command_end)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+
+	if (symtab_count) {
+		if (result->member_with_symtab_count == ~0U ||
+		    add_audit_u64(&result->duplicate_symtab_command_count,
+				  (xnu_macho_u64)(symtab_count - 1U)))
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		result->member_with_symtab_count++;
+	}
+	if (linkedit_count) {
+		if (result->member_with_linkedit_count == ~0U ||
+		    add_audit_u64(&result->duplicate_linkedit_segment_count,
+				  (xnu_macho_u64)(linkedit_count - 1U)))
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		result->member_with_linkedit_count++;
+	}
+
+	/* Pinned XNU adjusts symbols only when both selected commands exist. */
+	if (!symtab_count || !linkedit_count)
+		return 0;
+	nlist_bytes = 0;
+	symoff = read_u32le(file + symtab_command_off + 8U);
+	nsyms = read_u32le(file + symtab_command_off + 12U);
+	if (!nsyms)
+		return 0;
+	if ((xnu_macho_u64)NLIST_64_SIZE > ~0ULL / nsyms)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	nlist_bytes = (xnu_macho_u64)nsyms * NLIST_64_SIZE;
+	err = read_segment_bounds(file, file_size, linkedit_command_off,
+				  read_u32le(file + linkedit_command_off + 4U),
+				  &linkedit);
+	if (err || linkedit.filesize > linkedit.vmsize ||
+	    symoff < linkedit.fileoff)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	delta = symoff - linkedit.fileoff;
+	if (delta > linkedit.filesize ||
+	    nlist_bytes > linkedit.filesize - delta ||
+	    delta > linkedit.vmsize || nlist_bytes > linkedit.vmsize - delta ||
+	    linkedit.vmaddr > ~0ULL - delta || nlist_bytes > ~0UL)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	symbol_vmaddr = linkedit.vmaddr + delta;
+	err = fileset_member_has_unique_external_backing(
+		file, file_size, outer, symbol_vmaddr, symoff,
+		(unsigned long)nlist_bytes);
+	if (err || symoff > ~0ULL - nlist_bytes)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	span_end = symoff + nlist_bytes;
+	if (add_audit_u64(&result->nlist_entry_count, nsyms) ||
+	    add_audit_u64(&result->nlist_byte_count, nlist_bytes) ||
+	    add_audit_u64(&result->nlist_span_count, 1U))
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	if (result->member_with_nonempty_nlist_count == ~0U)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	result->member_with_nonempty_nlist_count++;
+
+	if (result->nlist_span_overlap_analysis_complete) {
+		unsigned int j;
+
+		if (*tracked_span_count == MAX_TRACKED_NLIST_SPANS) {
+			result->nlist_span_overlap_analysis_complete = 0;
+		} else {
+			for (j = 0; j < *tracked_span_count; j++) {
+				if (symoff < tracked_spans[j].file_end &&
+				    tracked_spans[j].file_start < span_end &&
+				    add_audit_u64(
+					    &result->nlist_span_overlap_pair_count, 1U))
+					return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			}
+			tracked_spans[*tracked_span_count].file_start = symoff;
+			tracked_spans[*tracked_span_count].file_end = span_end;
+			(*tracked_span_count)++;
+		}
+	}
+	return 0;
 }
 
 static int validate_fileset_member_command_sizes(const unsigned char *file,
@@ -1442,8 +1589,10 @@ int xnu_macho_x86_64_audit_fileset_members(
 {
 	const unsigned char *file = input;
 	struct xnu_macho_x86_64_fileset_member_audit result = { 0 };
+	struct nlist_span_range tracked_spans[MAX_TRACKED_NLIST_SPANS];
 	struct header_region outer;
 	unsigned long offset;
+	unsigned int tracked_span_count = 0;
 	xnu_macho_u32 i, kernel_count = 0;
 	xnu_macho_u32 current_ordinal = 0;
 	xnu_macho_u64 current_fileoff = 0, current_vmaddr = 0;
@@ -1453,6 +1602,7 @@ int xnu_macho_x86_64_audit_fileset_members(
 	if (!out)
 		return -XNU_MACHO_X86_64_PARSE_EINVAL;
 	clear_fileset_member_audit(out);
+	result.nlist_span_overlap_analysis_complete = 1;
 	if (!file) {
 		err = -XNU_MACHO_X86_64_PARSE_EINVAL;
 		result.failure_stage =
@@ -1533,6 +1683,15 @@ int xnu_macho_x86_64_audit_fileset_members(
 				goto fail;
 			}
 			result.backed_member_count++;
+		err = audit_fileset_member_nlists(file, file_size, &outer,
+							  &member, &result,
+							  tracked_spans,
+							  &tracked_span_count);
+			if (err) {
+				result.failure_stage =
+					XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_SYMBOLS;
+				goto fail;
+			}
 			current_ordinal = 0;
 			current_location_valid = 0;
 		}

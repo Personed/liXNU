@@ -1,8 +1,8 @@
 # Native x86_64 code-path audit
 
-Status on 2026-11-27, after the Intel source build in #187 and the Recovery
-audit in #217. This audit covers the experimental native x86_64 hosted-XNU
-path for Tahoe 26.7.3.
+Status on 2026-11-30, after the Intel source build in #187, the Recovery
+audit in #217, and the pinned Tahoe 26.7.3 OTA audits in #339. This audit
+covers the experimental native x86_64 hosted-XNU path for Tahoe 26.7.3.
 
 ## Current path and gates
 
@@ -29,15 +29,16 @@ matching KDK. The source artifact is evidence for the 26.5 build.
 The [Recovery audit in #217](https://github.com/Personed/liXNU/actions/runs/46077603347)
 verified the Apple chunklist and inspected the downloaded volume's Intel
 `BootKernelExtensions.kc`. Its fileset report has 204 entries. The Recovery
-catalog's `latest` selector returned 26.6.2 (`25G83`). The standalone kernel
-audit in #185 identified the 26.7.3 (`25G342`) kernel in the KDK. The installed
-boot collection for `25G342` still needs inspection.
+catalog's `latest` selector returned 26.6.2 (`25G83`), so that run did not
+select or authenticate the 26.7.3 target. The later pinned OTA audit in #339
+checks the separate 25G342 Apple CDN archive.
 
 The Recovery audit uses the pinned OpenCore
-[Tahoe recipe](https://github.com/acidanthera/OpenCorePkg/blob/ebea824880706ac9faa8ee45604245de62be658b/Utilities/macrecovery/recovery_urls.txt#L50-L51).
-`macrecovery.py` accepts `default` and `latest` as catalog selectors. Neither
-pins a build. The separate Intel OTA inventory checks the size and SHA-256
-of the Apple CDN ZIP indexed for `25G76 → 25G342` by
+[Tahoe recipe](https://github.com/acidanthera/OpenCorePkg/blob/ebea824880706ac9faa8ee45604245de62be658b/Utilities/macrecovery/recovery_urls.txt#L50-L51)
+and [`macrecovery.py`](https://github.com/acidanthera/OpenCorePkg/blob/ebea824880706ac9faa8ee45604245de62be658b/Utilities/macrecovery/macrecovery.py).
+That script accepts `default` and `latest` as catalog selectors; neither pins a
+build. The separate Intel OTA inventory checks the size and SHA-256 of the
+Apple CDN ZIP indexed for `25G76 → 25G342` by
 [AppleDB](https://github.com/littlebyteorg/appledb/blob/2d59226769714041389efda35daf4b9a938ba8a9/osFiles/macOS/25x%20-%2026.x/25G342.json).
 The JSON lists collection files, binary deltas, error correction data, BOMs,
 and payload containers visible in the ZIP directory. A delta requires the
@@ -72,6 +73,25 @@ offset `0x126c000` (`initprot: 7`). The successful [pinned OTA CI run](https://g
 preserves both results in its report artifact and sets `boot_verified: false`.
 These are declared Mach-O mappings; they do not establish that XNU was loaded
 or entered.
+
+The [pinned OTA inventory run #117](https://github.com/Personed/liXNU/actions/runs/46391342311)
+passed for archive `25G342` and retained its report artifact. The companion
+BootKC nlist audit required all 204 fileset members to have unique, backed
+nlist spans: 255,845 entries (4,093,520 bytes), zero duplicate symtab or
+linkedit commands, and zero overlapping spans with the overlap scan complete.
+The [KDK audit #16](https://github.com/Personed/liXNU/actions/runs/46391342377)
+and [HIB section comparison #16](https://github.com/Personed/liXNU/actions/runs/46391342661)
+also passed. These checks establish pinned artifact structure and metadata,
+not the contents of symbols, loader support, an entry into XNU, or a return to
+Linux.
+
+The BootKC reports target XNU release `12377.161.15.701.48~2`; the existing
+source build uses public XNU `xnu-12377.121.6` from macOS 26.5. Those source
+versions differ, so the source build does not establish source-level
+compatibility with Tahoe 26.7.3. The [Apple Open Source release index](https://opensource.apple.com/releases/)
+currently lists Tahoe source only through 26.5. Until Apple publishes the
+matching source, the pinned BootKC remains the target artifact for structural
+audits and the source/runtime compatibility gate remains open.
 
 When the outer RIP maps to one executable, file-backed segment, the same
 auditor also records `fileset_thread_entry_window`: the SHA-256 of at most 32

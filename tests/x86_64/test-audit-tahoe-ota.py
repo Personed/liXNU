@@ -501,6 +501,56 @@ class OtaInventoryTests(unittest.TestCase):
                     "member_backing",
                 )
 
+    def test_pinned_bootkc_nlist_totals_are_required_when_requested(self):
+        member = b"synthetic pinned BootKC"
+        fileset = {
+            "status": "accepted",
+            "parser_result": 0,
+            "fileset_entry_count": 204,
+            "kernel": {"segments": [{"name_bytes_hex": ""}]},
+            "member_backing_audit": {
+                "status": "accepted",
+                "result": 0,
+                "fileset_entry_count": 204,
+                "audited_member_count": 204,
+                "backed_member_count": 204,
+                **AUDIT["PINNED_BOOTKC_NLIST_COUNTS"],
+            },
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], member)
+            with zipfile.ZipFile(path) as archive:
+                report = {}
+                completed = subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout=json.dumps(fileset), stderr="",
+                )
+                with patch("subprocess.run", return_value=completed):
+                    AUDIT["inspect_boot_collection"](
+                        archive, Path("xnu-fileset-metadata"), report, len(member),
+                        audit_fileset_members=True, require_pinned_nlist_counts=True,
+                    )
+                self.assertIs(report["pinned_25g342_nlist_counts_verified"], True)
+
+                changed = {
+                    **fileset,
+                    "member_backing_audit": {
+                        **fileset["member_backing_audit"],
+                        "nlist_entry_count": "255846",
+                    },
+                }
+                with patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout=json.dumps(changed), stderr="",
+                )):
+                    with self.assertRaisesRegex(
+                        AUDIT["AuditError"], r"nlist_entry_count='255846' \(expected '255845'\)",
+                    ):
+                        AUDIT["inspect_boot_collection"](
+                            archive, Path("xnu-fileset-metadata"), {}, len(member),
+                            audit_fileset_members=True, require_pinned_nlist_counts=True,
+                        )
+
     def test_embedded_kernel_identity_rejects_unattributed_or_invalid_banners(self):
         image = b"\0" * 16 + KERNEL_BANNER
         segment = {"name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),

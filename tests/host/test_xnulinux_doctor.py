@@ -83,6 +83,43 @@ class DoctorTest(unittest.TestCase):
             with self.subTest(cpu_info=cpu_info):
                 self.assertIsNone(doctor.cpu_hypervisor_flag(cpu_info))
 
+    def test_linux_cpu_profiles_group_only_matching_processors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cpuinfo"
+            path.write_text(
+                "processor : 8\nvendor_id : GenuineIntel\nmodel : 158\nmicrocode : 0x20\n"
+                "flags : fma avx2 hypervisor\n\n"
+                "processor : 2\nvendor_id : GenuineIntel\nmodel : 158\nmicrocode : 0x20\n"
+                "flags : hypervisor avx2 fma\n\n"
+                "processor : 3\nvendor_id : GenuineIntel\nmodel : 158\nmicrocode : 0x21\n"
+                "flags : avx2 fma hypervisor\n\n"
+                "processor : 6\nvendor_id : GenuineIntel\nmodel : 158\nmicrocode : 0x20",
+                encoding="utf-8",
+            )
+            profiles = doctor.linux_x86_cpu_profiles(path)
+
+        self.assertEqual([profile["cpu_ids"] for profile in profiles], [[2, 8], [3], [6]])
+        self.assertEqual(profiles[0]["vendor"], "GenuineIntel")
+        self.assertEqual(profiles[0]["flags"], ["avx2", "fma", "hypervisor"])
+        self.assertIs(profiles[0]["hypervisor_flag"], True)
+        self.assertEqual(profiles[1]["microcode"], "0x21")
+        self.assertIsNone(profiles[2]["hypervisor_flag"])
+
+    def test_cpu_profiles_option_adds_inventory_and_affinity_to_json(self):
+        sample = [{"vendor": "AuthenticAMD", "cpu_ids": [1, 4, 6]}]
+        with (
+            patch.object(doctor.platform, "system", return_value="Linux"),
+            patch.object(doctor.platform, "machine", return_value="x86_64"),
+            patch.object(doctor, "collect_facts", return_value=facts()),
+            patch.object(doctor, "linux_x86_cpu_profiles", return_value=sample),
+            patch.object(doctor.os, "sched_getaffinity", return_value={6, 1}, create=True),
+            patch("builtins.print") as output,
+        ):
+            self.assertEqual(doctor.main(["--json", "--cpu-profiles"]), 0)
+        data = json.loads(output.call_args.args[0])
+        self.assertEqual(data["facts"]["linux_x86_cpu_profiles"], sample)
+        self.assertEqual(data["facts"]["linux_process_cpu_affinity"], [1, 6])
+
     def test_kernel_config_prefers_proc_gzip_and_hashes_decompressed_bytes(self):
         config = b"CONFIG_64BIT=y\nCONFIG_EXAMPLE=m\n"
         with tempfile.TemporaryDirectory() as tmp:

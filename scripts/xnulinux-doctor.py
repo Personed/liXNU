@@ -33,6 +33,17 @@ X86_64H_FEATURES = (
     "bmi2",
 )
 
+LINUX_CPU_FIELDS = {
+    "vendor_id",
+    "model name",
+    "cpu family",
+    "model",
+    "stepping",
+    "microcode",
+    "flags",
+    "features",
+}
+
 
 def read_meminfo(path="/proc/meminfo"):
     values = {}
@@ -119,36 +130,71 @@ def qemu_facts(executable="qemu-system-aarch64"):
     return facts
 
 
-def linux_cpu_info(path="/proc/cpuinfo"):
-    """Read selected fields from the first CPU entry Linux reports."""
+def linux_cpu_records(path="/proc/cpuinfo"):
+    """Yield selected fields from each record in the Linux CPU inventory."""
     fields = {}
     try:
         with open(path, encoding="utf-8") as cpuinfo:
             for line in cpuinfo:
-                if not line.strip() and fields:
-                    break
+                if not line.strip():
+                    if fields:
+                        yield fields
+                        fields = {}
+                    continue
                 name, separator, value = line.partition(":")
                 key = name.strip().lower()
-                if separator and key in {
-                    "vendor_id",
-                    "model name",
-                    "cpu family",
-                    "model",
-                    "stepping",
-                    "microcode",
-                    "flags",
-                    "features",
-                }:
+                if separator and (key == "processor" or key in LINUX_CPU_FIELDS):
                     fields[key] = value.strip()
     except OSError:
-        return {}
-    return fields
+        return
+    if fields:
+        yield fields
+
+
+def linux_cpu_info(path="/proc/cpuinfo"):
+    """Read selected fields from the first CPU entry Linux reports."""
+    for fields in linux_cpu_records(path):
+        info = {key: value for key, value in fields.items() if key in LINUX_CPU_FIELDS}
+        if info:
+            return info
+    return {}
 
 
 def cpu_hypervisor_flag(cpu_info):
     """Return the first reported CPU's hypervisor-flag hint, if available."""
     flags = cpu_info.get("flags", "").split()
     return "hypervisor" in flags if flags else None
+
+
+def linux_x86_cpu_profiles(path="/proc/cpuinfo"):
+    """Group Linux-reported logical CPUs with matching identity and flags."""
+    groups = {}
+    for record in linux_cpu_records(path):
+        cpu_id = record.get("processor", "")
+        if not cpu_id.isdecimal():
+            continue
+        identity = {
+            "vendor": record.get("vendor_id"),
+            "model_name": record.get("model name"),
+            "family": record.get("cpu family"),
+            "model": record.get("model"),
+            "stepping": record.get("stepping"),
+            "microcode": record.get("microcode"),
+        }
+        flags = tuple(sorted(set(record.get("flags", "").split())))
+        key = (*identity.values(), flags)
+        group = groups.setdefault(key, {
+            **identity,
+            "flags": list(flags),
+            "hypervisor_flag": cpu_hypervisor_flag(record),
+            "cpu_ids": [],
+        })
+        group["cpu_ids"].append(int(cpu_id))
+
+    profiles = list(groups.values())
+    for profile in profiles:
+        profile["cpu_ids"].sort()
+    return sorted(profiles, key=lambda profile: profile["cpu_ids"][0])
 
 
 def linux_kernel_config_facts(release, proc_config_path="/proc/config.gz", boot_config_dir="/boot"):
@@ -356,10 +402,25 @@ def human_report(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    parser.add_argument(
+        "--cpu-profiles", action="store_true",
+        help="include all reported logical CPU profiles and process affinity in Linux x86_64 JSON",
+    )
     parser.add_argument("--strict", action="store_true", help="exit nonzero for warnings as well as failures")
     args = parser.parse_args(argv)
 
+    if args.cpu_profiles and (
+        not args.json or platform.system() != "Linux"
+        or platform.machine().lower() not in {"x86_64", "amd64"}
+    ):
+        parser.error("--cpu-profiles requires --json on Linux x86_64")
     facts = collect_facts()
+    if args.cpu_profiles:
+        facts["linux_x86_cpu_profiles"] = linux_x86_cpu_profiles()
+        try:
+            facts["linux_process_cpu_affinity"] = sorted(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            facts["linux_process_cpu_affinity"] = None
     checks, overall = evaluate(facts)
     report = {"schema": 1, "facts": facts, "checks": checks, "overall": overall}
     if args.json:

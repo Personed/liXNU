@@ -67,33 +67,112 @@ if grep -q 'serial_init();' "$STAGE/pal-hosted.c"; then
   exit 1
 fi
 grep -q 'return serial_init();' "$STAGE/pal-native.c"
-sed -n '/^kdp_serial_setmode(boolean_t active)$/,/^}$/p' "$KDP" > "$STAGE/kdp-serial.c"
-"${CC:-cc}" -E -P -x c -DXNU_LINUX_HOSTED_PMAP "$STAGE/kdp-serial.c" > "$STAGE/kdp-hosted.c"
-"${CC:-cc}" -E -P -x c "$STAGE/kdp-serial.c" > "$STAGE/kdp-native.c"
-grep -q 'return FALSE;' "$STAGE/kdp-hosted.c"
-if grep -q 'return FALSE;' "$STAGE/kdp-native.c"; then
-  echo "native serial KDP behavior changed" >&2
-  exit 1
-fi
-# The KDP caller ignores setmode's return, so registration must be guarded too.
-sed -n '/^kdp_init(void)$/,/^}$/p' "$KDP" > "$STAGE/kdp-init.c"
-"${CC:-cc}" -E -P -x c -D__x86_64__ -DCONFIG_SERIAL_KDP=1 \
-  -DXNU_LINUX_HOSTED_PMAP "$STAGE/kdp-init.c" > "$STAGE/kdp-init-hosted.c"
-"${CC:-cc}" -E -P -x c -D__x86_64__ -DCONFIG_SERIAL_KDP=1 \
-  "$STAGE/kdp-init.c" > "$STAGE/kdp-init-native.c"
-python3 - "$STAGE/kdp-init-hosted.c" "$STAGE/kdp-init-native.c" <<'PY'
+python3 - "$KDP" "$STAGE" <<'PY'
 import sys
 from pathlib import Path
 
-hosted, native = (Path(path).read_text() for path in sys.argv[1:])
-marker = 'kprintf("Initializing serial KDP\\n");'
-for source in (hosted, native):
-    assert source.count(marker) == 1
-    start = source.index(marker)
-    assert start < source.index("kdp_register_link(NULL, kdp_serial_setmode);", start)
-    assert start < source.index("kdp_register_send_receive(kdp_serial_send, kdp_serial_receive);", start)
-assert hosted[:hosted.index(marker)].rstrip().endswith("return;")
-assert not native[:native.index(marker)].rstrip().endswith("return;")
+source = Path(sys.argv[1]).read_text()
+stage = Path(sys.argv[2])
+guard = "#if CONFIG_SERIAL_KDP && !defined(XNU_LINUX_HOSTED_PMAP)"
+assert source.count(guard) == 4, "expected macro, serial-reporting, helper, and registration KDP guards"
+
+def extract_block(source, start):
+    lines = source.splitlines(keepends=True)
+    depth = 0
+    for end in range(start, len(lines)):
+        directive = lines[end].lstrip().split(None, 1)[0:1]
+        if directive and directive[0] in ("#if", "#ifdef", "#ifndef"):
+            depth += 1
+        elif directive and directive[0] == "#endif":
+            depth -= 1
+            if depth == 0:
+                return "".join(lines[start:end + 1])
+    raise AssertionError(f"unterminated block at line {start + 1}")
+
+lines = source.splitlines(keepends=True)
+starts = [i for i, line in enumerate(lines) if line.strip() == guard]
+assert len(starts) == 4, "expected macro, serial-reporting, helper, and registration KDP guards"
+blocks = [extract_block(source, start) for start in starts]
+# These guards follow source order: macro, connection-wait report, helpers, registration.
+(stage / "kdp-macro.c").write_text(blocks[0] + "\nKDP_SERIAL_ENABLED()\n")
+(stage / "kdp-helpers.c").write_text(blocks[2])
+(stage / "kdp-registration.c").write_text(blocks[3])
+wait_start = next(i for i, line in enumerate(lines) if line.strip() == "kdp_connection_wait(void)")
+wait_end = next(
+    i for i in range(wait_start + 1, len(lines))
+    if lines[i].strip() == "}" and not lines[i][0].isspace()
+)
+(stage / "kdp-connection-wait.c").write_text(
+    blocks[0] + "\nstatic void\n" + "".join(lines[wait_start:wait_end + 1]),
+)
+init_start = next(i for i, line in enumerate(lines) if line.strip() == "kdp_init(void)")
+init_end = next(
+    i for i in range(init_start + 1, len(lines))
+    if lines[i].strip() == "}" and not lines[i][0].isspace()
+)
+(stage / "kdp-init.c").write_text("void\n" + "".join(lines[init_start:init_end + 1]))
+PY
+preprocess_kdp() {
+  local mode="$1" input="$2" output="$3"
+  local hosted_flag=()
+  if [ "$mode" = hosted ]; then
+    hosted_flag=(-DXNU_LINUX_HOSTED_PMAP)
+  fi
+  "${CC:-cc}" -E -P -x c -D__x86_64__ -DCONFIG_SERIAL_KDP=1 \
+    "${hosted_flag[@]}" "$input" > "$output"
+}
+for block in macro helpers registration connection-wait init; do
+  preprocess_kdp hosted "$STAGE/kdp-$block.c" "$STAGE/kdp-$block-hosted.c"
+  preprocess_kdp native "$STAGE/kdp-$block.c" "$STAGE/kdp-$block-native.c"
+done
+python3 - "$STAGE" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+stage = Path(sys.argv[1])
+hosted_macro = (stage / "kdp-macro-hosted.c").read_text().strip()
+native_macro = (stage / "kdp-macro-native.c").read_text().strip()
+assert hosted_macro == "(0)", hosted_macro
+assert "static void kdp_serial_send(void *rpkt, unsigned int rpkt_len);" in native_macro
+assert native_macro.splitlines()[-1] == "(kdp_en_send_pkt == kdp_serial_send)", native_macro
+
+hosted_helpers = (stage / "kdp-helpers-hosted.c").read_text()
+native_helpers = (stage / "kdp-helpers-native.c").read_text()
+for symbol in ("kdp_serial_send", "kdp_serial_receive", "kdp_serial_setmode", "kdp_serial_callout"):
+    assert symbol not in hosted_helpers, symbol
+    assert symbol in native_helpers, symbol
+
+hosted_registration = (stage / "kdp-registration-hosted.c").read_text()
+native_registration = (stage / "kdp-registration-native.c").read_text()
+for symbol in (
+    'kprintf("Initializing serial KDP\\n");',
+    "kdp_register_callout(kdp_serial_callout, NULL);",
+    "kdp_register_link(NULL, kdp_serial_setmode);",
+    "kdp_register_send_receive(kdp_serial_send, kdp_serial_receive);",
+):
+    assert symbol not in hosted_registration, symbol
+    assert symbol in native_registration, symbol
+
+hosted_init = (stage / "kdp-init-hosted.c").read_text()
+native_init = (stage / "kdp-init-native.c").read_text()
+hosted_wait = (stage / "kdp-connection-wait-hosted.c").read_text()
+native_wait = (stage / "kdp-connection-wait-native.c").read_text()
+assert "Using serial KDP." not in hosted_wait, hosted_wait
+assert "Using serial KDP." in native_wait, native_wait
+assert "ethernet MAC address" in hosted_wait, hosted_wait
+assert "ethernet MAC address" in native_wait, native_wait
+for function in (hosted_init, native_init):
+    assert not re.search(r"(?m)^\treturn;\s*$", function), function
+for symbol in (
+    'kprintf("Initializing serial KDP\\n");',
+    "kdp_register_callout(kdp_serial_callout, NULL);",
+    "kdp_register_link(NULL, kdp_serial_setmode);",
+    "kdp_register_send_receive(kdp_serial_send, kdp_serial_receive);",
+):
+    assert symbol not in hosted_init, symbol
+    assert symbol in native_init, symbol
+assert native_init.index("kdp_core_init();") < native_init.index('kprintf("Initializing serial KDP\\n");')
 PY
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes \
   -I"$STAGE/osfmk" "$REPO/tests/x86_64/test-xnu-hosted-boot-memory.c" \

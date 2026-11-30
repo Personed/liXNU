@@ -16,6 +16,7 @@
 #define LARGE (1ULL << 7)
 #define LARGE_PAT (1ULL << 12)
 #define NX (1ULL << 63)
+#define HIGH_ALIAS 0xffffff8000000000ULL
 
 static xnu_boot_u64 pages[4 * ENTRIES];
 #define ENTRY(page, slot) pages[(page) * ENTRIES + (slot)]
@@ -103,6 +104,72 @@ static void test_cycles_and_leaf_overlap(void)
 	ENTRY(3, 2) = ENTRY(3, 1);
 	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == 0);
 	assert(xnu_x86_page_table_check_mapping(&snapshot, BASE, OWNED_BYTES, &alias) == 0);
+}
+
+static void test_declared_ranges(void)
+{
+	const xnu_boot_u64 aliased_pa = BASE + LARGE_BYTES;
+	const struct xnu_x86_page_table_range ranges[] = {
+		{ HIGH_ALIAS + LARGE_BYTES, aliased_pa, 2 * PAGE_BYTES, PAGE_BYTES,
+		  XNU_X86_PAGE_WRITE | XNU_X86_PAGE_EXEC },
+		{ HIGH_ALIAS + 2 * LARGE_BYTES, aliased_pa, LARGE_BYTES, LARGE_BYTES,
+		  XNU_X86_PAGE_WRITE },
+	};
+	const struct xnu_x86_page_table_range low_high_ranges[] = {
+		{ LARGE_BYTES, aliased_pa, 2 * PAGE_BYTES, PAGE_BYTES, XNU_X86_PAGE_WRITE },
+		{ 2 * LARGE_BYTES, aliased_pa, LARGE_BYTES, LARGE_BYTES, XNU_X86_PAGE_WRITE },
+		ranges[0], ranges[1],
+	};
+	struct xnu_x86_page_table_range invalid[2];
+	const size_t count = sizeof(ranges) / sizeof(ranges[0]);
+
+	make_tables();
+	ENTRY(0, 0) = 0;
+	ENTRY(3, 0) = aliased_pa | PRESENT_RW;
+	ENTRY(3, 1) = (aliased_pa + PAGE_BYTES) | PRESENT_RW;
+	/* The two executable pages are also visible through an NX large page. */
+	assert(xnu_x86_page_table_audit(&snapshot, BASE, OWNED_BYTES) == -EADDRINUSE);
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == 0);
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, 1) == -ENOEXEC);
+
+	/* Check unsigned VA order and independent permissions through shared tables. */
+	ENTRY(0, 0) = ENTRY(0, 511) | NX;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, low_high_ranges,
+					      sizeof(low_high_ranges) / sizeof(low_high_ranges[0])) == 0);
+	/* Without a declaration, the extra exact alias is unexpected. */
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == -ENOEXEC);
+	ENTRY(0, 0) = 0;
+	ENTRY(3, 1) = 0;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == -ENOENT);
+	ENTRY(3, 1) = (aliased_pa + 2 * PAGE_BYTES) | PRESENT_RW;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == -ERANGE);
+	ENTRY(3, 1) = (aliased_pa + PAGE_BYTES) | PRESENT_RW;
+	ENTRY(0, 511) |= NX;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == -EPERM);
+	ENTRY(0, 511) &= ~NX;
+	ENTRY(2, 2) = 0;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == -ENOENT);
+	ENTRY(2, 1) = aliased_pa | PRESENT_RW | LARGE;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == -ENOEXEC);
+	ENTRY(2, 1) = (BASE + 3 * PAGE_BYTES) | PRESENT_RW;
+	ENTRY(2, 2) = (BASE + OWNED_BYTES) | PRESENT_RW | LARGE;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == -ERANGE);
+	ENTRY(1, 0) = (BASE + PAGE_BYTES) | PRESENT_RW;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == -ELOOP);
+
+	invalid[0] = ranges[1];
+	invalid[1] = ranges[0];
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, invalid, count) == -EINVAL);
+	invalid[0] = ranges[0];
+	invalid[0].size = LARGE_BYTES + PAGE_BYTES;
+	invalid[1] = ranges[1];
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, 3 * LARGE_BYTES, invalid, count) == -EINVAL);
+	invalid[0] = ranges[0];
+	invalid[0].va = (1ULL << 47) - PAGE_BYTES;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, invalid, count) == -EINVAL);
+	invalid[0] = ranges[0];
+	invalid[0].leaf_size = 1ULL << 30;
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, invalid, count) == -EINVAL);
 }
 
 static void test_work_limit(void)
@@ -229,6 +296,7 @@ int main(void)
 	test_owned_leaves();
 	test_bad_entries_and_snapshot();
 	test_cycles_and_leaf_overlap();
+	test_declared_ranges();
 	test_work_limit();
 	test_bootstrap_tree();
 	test_expected_physical_mapping();

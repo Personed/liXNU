@@ -62,18 +62,22 @@ requires a working host recovery path.
 
 The CI test applies and reverses the patch against the pinned source
 files, checks their digests, and compiles fixtures against the applied
-range helper. It also extracts the pinned `ALLOCPAGES()`, `fillkpt()`,
-physmap, `Idle_PTs_init()` and `doublemap_init()` bodies after patching,
-then builds a userspace harness with a synthetic low-memory reservation,
-deterministic random value, and synthetic `__HIB` segment. The harness
-walks the resulting `IdlePML4` tree and checks the initial kernel alias,
-owned 2 MiB physmap leaves, `__HIB` page permissions, and fail-closed
-reservation/capacity cases. The CR3 and IDT operations are stubs.
+range helper. The userspace harness builds v2/rev0 boot arguments and the
+two EFI descriptors with the Linux preflight helpers, then checks their
+layout against the pinned XNU `boot.h`. It verifies an initial `BootPTD`
+snapshot and runs the extracted hosted boot-memory guard. A revision 1
+record with KC headers must fail this guard before any table allocation.
 
-This is a synthetic table-materialization check. Its low-memory identity
-adapter, boot arguments, and `__HIB` are test inputs; it does not validate
-the loader's EFI map or ownership transfer, the real high kernel alias,
-register/MSR state, IDT/GS setup, exception return, XNU entry, shutdown, or
-Linux recovery. Compiling the complete XNU variant, inspecting tables made
-from real loader inputs, and validating the native route on physical hosts
-remain separate gates.
+From the same synthetic 64 MiB reservation, the extracted
+`Idle_PTs_init()` and its helpers allocate 517 pages. The test checks
+that conventional EFI memory starts at the end of those allocations,
+with boot arguments, the EFI map, the ADT and the synthetic `__HIB` bytes
+preserved. It checks the complete generated `IdlePML4` against the
+declared kernel alias, 2 MiB physmap and `__HIB` mappings, then verifies
+refusal of an undeclared low alias. The harness also exercises the
+reservation and table capacity limits.
+
+The harness uses a low-memory identity adapter, a deterministic entropy
+value, and stubs for CR3 and IDT operations. Real loader input, ownership
+transfer, register state, XNU entry, return, shutdown and Linux recovery
+require separate runtime evidence.

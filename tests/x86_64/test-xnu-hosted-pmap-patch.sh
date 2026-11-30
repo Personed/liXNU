@@ -682,12 +682,25 @@ for profile in hosted native; do
   "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" -I"$STAGE/osfmk" "$STAGE/debug-text-test.c" -o "$STAGE/debug-text-test"
   "$STAGE/debug-text-test"
 done
+BOOT_HEADER="$STAGE/boot.pinned.h"
+if [ -n "${XNU_HOSTED_PMAP_BOOT_H:-}" ]; then
+  cp -- "$XNU_HOSTED_PMAP_BOOT_H" "$BOOT_HEADER"
+else
+  curl --fail --silent --show-error --location --max-time 60 \
+    "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/pexpert/pexpert/i386/boot.h" \
+    -o "$BOOT_HEADER"
+fi
+printf '%s  %s\n' '263825e4a59eda35532cdbbc4a27cc6470ba48a040c3ddd2e60b4f3cd5ec4dd7' \
+  "$BOOT_HEADER" | sha256sum -c -
 python3 "$REPO/tests/x86_64/extract-xnu-owned-idle-pmap-functions.py" \
   "$SOURCE" "$PINNED_PMAP" "$PMAP" "$STAGE/xnu-owned-idle-pmap-functions.h"
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes \
   -DXNU_LINUX_HOSTED_PMAP \
-  -I"$STAGE" -I"$STAGE/osfmk" \
+  -I"$STAGE" -I"$STAGE/osfmk" -I"$REPO/xnu-ko" \
   "$REPO/tests/x86_64/test-xnu-owned-idle-pagetables.c" \
+  "$REPO/xnu-ko/x86_64_boot_args.c" "$REPO/xnu-ko/x86_64_boot_layout.c" \
+  "$REPO/xnu-ko/x86_64_boot_memory_map.c" "$REPO/xnu-ko/x86_64_boot_ptd.c" \
+  "$REPO/xnu-ko/x86_64_page_table_audit.c" \
   -o "$STAGE/test-owned-idle-pagetables"
 "$STAGE/test-owned-idle-pagetables"
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"

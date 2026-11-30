@@ -3,6 +3,25 @@
 
 #include "x86_64_boot_args.h"
 
+#define XNU_X86_EFI_DESCRIPTOR_VERSION 1U
+#define XNU_X86_OWNED_EFI_MAP_ENTRIES 2U
+
+struct xnu_x86_boot_layout;
+
+/*
+ * Build an EFI v1 map for one contiguous host-owned reservation. The reserved
+ * prefix ends after the rounded image and the full bootstrap budget. The
+ * remaining pages form one conventional descriptor.
+ *
+ * The supplied boot_args must describe exactly two native-size descriptors.
+ * The caller owns the complete reservation and supplies disjoint input and
+ * output buffers. MemoryMap is a physical address and is never dereferenced.
+ * On failure the output buffer is unchanged.
+ */
+int xnu_x86_boot_memory_map_build_owned(const struct xnu_x86_boot_args *args,
+					const struct xnu_x86_boot_layout *layout,
+					void *map, unsigned long map_size);
+
 /*
  * Validate a synthetic EFI v1 map for XNU public source ac9718fb. All listed
  * ranges must be inside [owned_start, owned_end). Conventional memory must

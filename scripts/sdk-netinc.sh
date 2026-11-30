@@ -3,7 +3,8 @@
 # Prepare the SDK include overlay used by native and PureDarwin kext builds.
 
 xnulinux_prepare_sdk_links() {
-  local dvm=$1 netinc=$2 need_hid=${3:-false} sdk headers family
+  local dvm netinc=$2 need_hid=${3:-false} sdk headers family
+  dvm=$(CDPATH= cd -- "$1" >/dev/null && pwd -P) || return
   mkdir -p -- "$netinc/IOKit"
   for sdk in "$dvm"/toolchains/sdks/*.sdk; do
     headers="$sdk/System/Library/Frameworks/Kernel.framework/Headers"

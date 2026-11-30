@@ -45,7 +45,8 @@ class RebuildNetincTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(recipe), encoding="utf-8")
             capture = parent / "capture"
-            env = dict(os.environ, DVM=str(dvm), CAPTURE=str(capture))
+            # Exercise relative paths: the compiler runs in this parent directory.
+            env = dict(os.environ, DVM=dvm.name, CAPTURE=str(capture))
             env.pop("NETINC", None)
 
             def compile_once():

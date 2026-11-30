@@ -282,6 +282,7 @@ static void evaluate_result(bool check_syscall)
 	    probe_result.task_pid_nmi != probe_result.task_pid_before ||
 	    probe_result.task_pid_after != probe_result.task_pid_before ||
 	    probe_result.cr3_nmi != READ_ONCE(probe_window_cr3) ||
+	    probe_result.cr3_return != READ_ONCE(probe_window_cr3) ||
 	    probe_result.cr3_before != probe_result.cr3_after)
 		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_HOST_STATE;
 	if (check_syscall &&
@@ -317,6 +318,7 @@ static int run_probe_window(struct page *root)
 	x86_nmi_probe_wait();
 	asm volatile("mov %%rsp, %0" : "=r"(rsp_after) :: "memory");
 	returned_cr3 = read_host_cr3();
+	probe_result.cr3_return = returned_cr3;
 	if (root)
 		native_write_cr3(probe_result.cr3_before);
 	probe_result.cr3_after = read_host_cr3();

@@ -27,7 +27,7 @@ static void print_result(const struct x86_nmi_boundary_result *result)
 	printf("NMI_BOUNDARY_RESULT flags=0x%x type=%u count=%u duplicate=%u unexpected=%u "
 	       "cpu=%d/%d/%d ip=0x%llx rsp=0x%llx rflags=0x%llx "
 	       "gpr=0x%x/0x%x idtr=0x%llx:%u/0x%llx:%u/0x%llx:%u "
-	       "task=%d/%d/%d cr3=0x%llx/0x%llx/0x%llx syscall=%d@%d\n",
+	       "task=%d/%d/%d cr3=0x%llx/0x%llx/0x%llx/0x%llx syscall=%d@%d\n",
 	       result->failure_flags, result->nmi_type, result->nmi_count,
 	       result->duplicate_count, result->unexpected_count,
 	       result->cpu_before, result->cpu_nmi, result->cpu_after,
@@ -44,6 +44,7 @@ static void print_result(const struct x86_nmi_boundary_result *result)
 	       result->task_pid_before, result->task_pid_nmi, result->task_pid_after,
 	       (unsigned long long)result->cr3_before,
 	       (unsigned long long)result->cr3_nmi,
+	       (unsigned long long)result->cr3_return,
 	       (unsigned long long)result->cr3_after,
 	       result->post_syscall_pid, result->post_syscall_cpu);
 }
@@ -67,6 +68,8 @@ static int validate_result(const struct x86_nmi_boundary_result *result,
 	    result->task_pid_after != result->task_pid_before ||
 	    result->cr3_before != result->cr3_after)
 		return report_failure("Linux task or CR3 host state changed across NMI return");
+	if (!result->cr3_return || result->cr3_return != result->cr3_nmi)
+		return report_failure("CR3 read after the return shim did not match the NMI window");
 	if (!result->cr3_nmi ||
 	    (result->cr3_nmi != result->cr3_before) != expect_private_root)
 		return report_failure("unexpected CR3 during the Linux NMI callback");

@@ -27,6 +27,9 @@ on:
       - "tools/dev/x86_64/verify-bootkc-staged.c"
       - "tests/x86_64/test-bootkc-synthetic-copy.py"
       - "tests/x86_64/test-x86-boot-kc.c"
+      - "tests/x86_64/verify-real-bootkc-chains.c"
+      - "tests/x86_64/test-real-bootkc-chain-tool.py"
+      - "xnu-ko/x86_64_boot_ptd.*"
       - "xnu-ko/x86_64_boot_kc.*"
       - "xnu-ko/x86_64_page_table_audit.*"
       - "tools/dev/x86_64/xnu-fileset-metadata.c"
@@ -48,6 +51,7 @@ jobs:
       - run: python3 tests/x86_64/test-plan-bootkc-stage.py
       - run: python3 tests/x86_64/test-build-bootkc-manifest.py
       - run: python3 tests/x86_64/test-bootkc-synthetic-copy.py
+      - run: python3 tests/x86_64/test-real-bootkc-chain-tool.py
 
   inventory-pinned-intel-ota:
     runs-on: macos-26-intel
@@ -163,6 +167,13 @@ jobs:
           test "${#boot_fields[@]}" -eq 4
           "$work/verify-bootkc-staged" "$work/BootKernelExtensions.kc" \
             "$work/staged.bin" "${boot_fields[@]}"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -I xnu-ko \
+            tests/x86_64/verify-real-bootkc-chains.c xnu-ko/macho_parse_x86_64.c \
+            xnu-ko/x86_64_boot_args.c xnu-ko/x86_64_boot_layout.c \
+            xnu-ko/x86_64_boot_kc.c xnu-ko/x86_64_boot_ptd.c \
+            xnu-ko/x86_64_page_table_audit.c -o "$work/verify-bootkc-chains"
+          timeout 180 "$work/verify-bootkc-chains" "$work/BootKernelExtensions.kc" \
+            "${boot_fields[@]}"
           cp -- "$work/staged.bin" "$work/staged-corrupt.bin"
           python3 - "$work/staging-plan.json" "$work/staged-corrupt.bin" <<'PY'
           import json

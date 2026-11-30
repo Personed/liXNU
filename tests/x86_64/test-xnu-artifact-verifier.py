@@ -39,6 +39,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 XNU_SOURCE_PATCH = "scripts/x86_64/tahoe-xnu-cpuid-vendor-guard.patch"
 LEGACY_XNU_SOURCE_PATCH = "xnu-patches/0015-x86-cpuid-vendor-early-refusal.patch"
 XNU_COMPAT_PATCH = "scripts/x86_64/tahoe-xnu-pointer-casts.patch"
+XNU_HOSTED_PMAP_PATCH = "scripts/x86_64/experimental-owned-pmap.patch"
 NON_INTEL_VENDOR_POLICY = "refuse-before-cpuid_do_precpuid_was-and-cpuid_set_generic_info"
 
 
@@ -233,7 +234,7 @@ def build_manifest(image):
 
 def run_case(verifier, name, image, expected_success, mutate_manifest=None,
              output_alias=False, expected_subtype="X86_64_ALL", policy_subtype=None,
-             expected_diagnostic=None, expect_hib_metadata=False):
+             expected_diagnostic=None, expect_hib_metadata=False, expected_variant=None):
     with tempfile.TemporaryDirectory(prefix="xnu-artifact-verifier-") as temp:
         root = pathlib.Path(temp)
         artifact = root / "kernel.development"
@@ -255,6 +256,7 @@ def run_case(verifier, name, image, expected_success, mutate_manifest=None,
                 str(output_path),
                 "--expected-subtype",
                 policy_subtype or expected_subtype,
+                *(["--expected-variant", expected_variant] if expected_variant else []),
                 str(artifact),
                 str(manifest_path),
             ],
@@ -317,6 +319,10 @@ def run_case(verifier, name, image, expected_success, mutate_manifest=None,
         for key, value in expected_provenance.items():
             if metadata.get(key) != value:
                 raise AssertionError(f"{name}: provenance field {key!r} was not preserved")
+        if metadata["xnu_hosted_pmap"] is not (expected_variant == "hosted-pmap"):
+            raise AssertionError(f"{name}: hosted pmap variant was not recorded")
+        if metadata["xnu_hosted_pmap_patch_sha256"] != manifest.get("xnu_hosted_pmap_patch_sha256"):
+            raise AssertionError(f"{name}: hosted pmap patch digest was not preserved")
         if report["validation_scope"]["runtime_compatibility_verified"] is not False:
             raise AssertionError(f"{name}: report overstated runtime evidence")
         if report["validation_scope"]["load_attempted"] is not False:
@@ -502,6 +508,34 @@ def main():
         }),
         expected_diagnostic="XNU source patch SHA-256 does not match the checked-out patch",
     )
+    hosted_manifest = {
+        "xnu_hosted_pmap": True,
+        "xnu_hosted_pmap_patch_sha256": hashlib.sha256((REPO_ROOT / XNU_HOSTED_PMAP_PATCH).read_bytes()).hexdigest(),
+    }
+    run_case(verifier, "explicit hosted build", valid, True, expected_variant="hosted-pmap",
+             mutate_manifest=lambda manifest: manifest.update(hosted_manifest))
+    run_case(verifier, "standard build with variant fields", valid, True,
+             mutate_manifest=lambda manifest: manifest.update(
+                 xnu_hosted_pmap=False, xnu_hosted_pmap_patch_sha256=None))
+    run_case(verifier, "hosted build supplied to standard verifier", valid, False,
+             mutate_manifest=lambda manifest: manifest.update(hosted_manifest),
+             expected_diagnostic="expected standard variant")
+    run_case(verifier, "standard build supplied to hosted verifier", valid, False,
+             expected_variant="hosted-pmap", expected_diagnostic="expected hosted-pmap variant")
+    run_case(verifier, "hosted build with wrong patch digest", valid, False, expected_variant="hosted-pmap",
+             mutate_manifest=lambda manifest: manifest.update(
+                 xnu_hosted_pmap=True, xnu_hosted_pmap_patch_sha256="0" * 64),
+             expected_diagnostic="XNU hosted pmap patch SHA-256 does not match")
+    run_case(verifier, "hosted build without patch digest", valid, False, expected_variant="hosted-pmap",
+             mutate_manifest=lambda manifest: manifest.update(xnu_hosted_pmap=True),
+             expected_diagnostic="xnu_hosted_pmap_patch_sha256")
+    run_case(verifier, "standard build with hosted patch digest", valid, False,
+             mutate_manifest=lambda manifest: manifest.update(
+                 xnu_hosted_pmap=False, xnu_hosted_pmap_patch_sha256=hosted_manifest["xnu_hosted_pmap_patch_sha256"]),
+             expected_diagnostic="standard build-result.json")
+    run_case(verifier, "hosted build with mutated entry sequence", opcode_mutated, False,
+             expected_variant="hosted-pmap", mutate_manifest=lambda manifest: manifest.update(hosted_manifest),
+             expected_diagnostic="protected-mode entry sequence mismatch")
     run_case(
         verifier,
         "manifest artifact hash mismatch",

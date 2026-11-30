@@ -86,6 +86,12 @@ python3 tools/dev/x86_64/verify-xnu-artifact.py \
   /path/to/kernel.development /path/to/build-result.json
 ```
 
+Pass `--expected-variant hosted-pmap` for the experimental hosted kernel.
+The verifier requires the manifest to identify that variant and its patch
+SHA-256 to match `scripts/x86_64/experimental-owned-pmap.patch` in this
+checkout. This option uses the same structural inspection as the standard
+build and records the variant and patch digest in the report.
+
 The verifier compiles and runs the inspector from this checkout, on a private,
 read-only snapshot. It hashes the snapshot before and after inspection. The
 report is structural preflight evidence only: the parser validates selected

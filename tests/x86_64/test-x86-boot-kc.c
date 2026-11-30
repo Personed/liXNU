@@ -580,6 +580,18 @@ int main(int argc, char **argv)
 	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
 						    OUTER_TEXT_VA, outer, outer_count,
 						    sizeof(collection), 17) == -ENOEXEC);
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[1].vmsize += PAGE_BYTES;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, changed_outer, outer_count,
+						    sizeof(collection), 16) == 0);
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, changed_outer, outer_count,
+						    sizeof(collection), 17) == -ENOEXEC);
+	changed.fileset_thread_rip = ~(xnu_boot_u64)0;
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &changed,
+					       OUTER_TEXT_VA, outer, outer_count,
+					       sizeof(collection)) == -ENOEXEC);
 	changed.fileset_thread_rip = ~(xnu_boot_u64)0 - 15;
 	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
 						    OUTER_TEXT_VA, outer, outer_count,

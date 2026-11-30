@@ -13,8 +13,11 @@ When `XNU_LINUX_HOSTED_PMAP` is enabled:
 - `efi_init()` clears the EFI system-table and runtime-services globals and
   does not map `EFI_MEMORY_RUNTIME` descriptors. Their full physical ownership
   and virtual mapping contract is not established.
+- `hibernate_page_list_allocate()` returns `NULL` before reading the EFI memory
+  map, so the write path declines to create a hibernation image.
 - `hibernate_newruntime_map()` panics before removing or installing mappings.
-  EFI runtime remapping during hibernation is unsupported in this profile.
+  EFI runtime remapping during hibernation restore is unsupported in this
+  profile.
 - `efi_get_cfgtbl_by_guid()` returns “not found” before reading the EFI system
   table or ACPI entries. This also prevents the current ACPI firmware-table
   parser from following unbounded RSDP/RSDT/XSDT lengths through the hosted

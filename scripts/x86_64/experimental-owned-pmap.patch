@@ -676,3 +676,27 @@ index ab30d3e..b8cd28c 100644
  }
  
  /*
+diff --git a/osfmk/i386/hibernate_i386.c b/osfmk/i386/hibernate_i386.c
+index 3558e9f..42e0170 100644
+--- a/osfmk/i386/hibernate_i386.c
++++ b/osfmk/i386/hibernate_i386.c
+@@ -59,6 +59,11 @@ extern ppnum_t max_ppnum;
+ hibernate_page_list_t *
+ hibernate_page_list_allocate(boolean_t log)
+ {
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	(void)log;
++	/* Do not inspect the EFI memory map in the hosted hibernation path. */
++	return NULL;
++#else
+ 	ppnum_t                 base, num;
+ 	vm_size_t               size;
+ 	uint32_t                bank, num_banks;
+@@ -214,6 +219,7 @@ hibernate_page_list_allocate(boolean_t log)
+ 	}
+ 
+ 	return list;
++#endif
+ }
+ 
+ // mark pages not to be saved, but available for scratch usage during restore

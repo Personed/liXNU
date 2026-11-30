@@ -19,16 +19,17 @@ COPYIO="$STAGE/osfmk/x86_64/copyio.c"
 PMAP_SOURCE="$STAGE/osfmk/x86_64/pmap.c"
 MODEL_DEP="$STAGE/osfmk/i386/AT386/model_dep.c"
 TRUSTCACHE="$STAGE/bsd/kern/kern_trustcache.c"
+HIBERNATE="$STAGE/osfmk/i386/hibernate_i386.c"
 PATCH="$REPO/scripts/x86_64/experimental-owned-pmap.patch"
 
 if [ "$#" -eq 0 ]; then
   curl --fail --silent --show-error --location --max-time 60 \
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/i386_init.c" \
     -o "$SOURCE"
-elif [ "$#" -ge 1 ] && [ "$#" -le 10 ]; then
+elif [ "$#" -ge 1 ] && [ "$#" -le 11 ]; then
   cp -- "$1" "$SOURCE"
 else
-  echo "usage: $0 [INIT [PAL [KDP [PMAP [PHYS [LOOSE_ENDS [COPYIO [PMAP_SOURCE [MODEL_DEP [TRUSTCACHE]]]]]]]]]]" >&2
+  echo "usage: $0 [INIT [PAL [KDP [PMAP [PHYS [LOOSE_ENDS [COPYIO [PMAP_SOURCE [MODEL_DEP [TRUSTCACHE [HIBERNATE]]]]]]]]]]]" >&2
   exit 2
 fi
 if [ "$#" -ge 2 ]; then
@@ -104,19 +105,29 @@ else
 fi
 printf '%s  %s\n' '4495f562c4562a966b0b6f93120346b1826c767ff758525b2e23d1ed69fa9095' "$MODEL_DEP" | sha256sum -c -
 printf '%s  %s\n' '3d33000984455d22459401bfae80f0d61d4847e0c403a62a44d1b662cb544ae2' "$TRUSTCACHE" | sha256sum -c -
+if [ "$#" -ge 11 ]; then
+  cp -- "${11}" "$HIBERNATE"
+else
+  curl --fail --silent --show-error --location --max-time 60 \
+    "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/i386/hibernate_i386.c" -o "$HIBERNATE"
+fi
+printf '%s  %s\n' '2c009a9edcbcf5ee31d6f70bb75c275a9bbf0c37cc6248ff56e0092abde28cd4' "$HIBERNATE" | sha256sum -c -
 cp -- "$MODEL_DEP" "$STAGE/model_dep.pinned.c"
 cp -- "$TRUSTCACHE" "$STAGE/kern_trustcache.pinned.c"
+cp -- "$HIBERNATE" "$STAGE/hibernate_i386.pinned.c"
 cp -- "$PMAP" "$PINNED_PMAP"
 git -C "$STAGE" init -q
 git -C "$STAGE" apply --whitespace=error "$PATCH"
-python3 - "$MODEL_DEP" "$TRUSTCACHE" "$STAGE/model_dep.pinned.c" "$STAGE/kern_trustcache.pinned.c" "$STAGE/trustcache-header.c" <<'PY'
+python3 - "$MODEL_DEP" "$TRUSTCACHE" "$HIBERNATE" "$STAGE/model_dep.pinned.c" "$STAGE/kern_trustcache.pinned.c" "$STAGE/hibernate_i386.pinned.c" "$STAGE/trustcache-header.c" <<'PY'
 import sys
 from pathlib import Path
 
 model_dep = Path(sys.argv[1]).read_text()
 trustcache = Path(sys.argv[2]).read_text()
-model_dep_pinned = Path(sys.argv[3]).read_text()
-trustcache_pinned = Path(sys.argv[4]).read_text()
+hibernate_i386 = Path(sys.argv[3]).read_text()
+model_dep_pinned = Path(sys.argv[4]).read_text()
+trustcache_pinned = Path(sys.argv[5]).read_text()
+hibernate_i386_pinned = Path(sys.argv[6]).read_text()
 
 def function_body(source, signature):
     start = source.index(signature)
@@ -142,14 +153,26 @@ def select_hosted_profile(body, hosted):
     selected = []
     for line in body.splitlines(keepends=True):
         directive = line.strip()
-        if directive == "#if defined(XNU_LINUX_HOSTED_PMAP)":
-            stack.append((active, hosted))
-            active = active and hosted
+        if directive.startswith(("#if ", "#ifdef ", "#ifndef ")):
+            is_hosted = directive == "#if defined(XNU_LINUX_HOSTED_PMAP)"
+            condition = hosted if is_hosted else True
+            stack.append((active, condition, is_hosted))
+            if active and not is_hosted:
+                selected.append(line)
+            active = active and condition
         elif directive == "#else" and stack:
-            parent, condition = stack[-1]
-            active = parent and not condition
+            parent, condition, is_hosted = stack[-1]
+            if is_hosted:
+                active = parent and not condition
+            else:
+                if parent:
+                    selected.append(line)
+                active = parent
         elif directive == "#endif" and stack:
-            active = stack.pop()[0]
+            parent, _, is_hosted = stack.pop()
+            if parent and not is_hosted:
+                selected.append(line)
+            active = parent
         elif active:
             selected.append(line)
     assert not stack, "unterminated hosted profile conditional"
@@ -166,6 +189,13 @@ assert "EFI hibernation remapping is disabled" in hibernate
 assert "pmap_remove(" not in hibernate and "pmap_map(" not in hibernate
 assert "efi_set_tables_64(" not in hibernate
 
+hibernate_allocator = hosted_arm(function_body(
+    hibernate_i386, "hibernate_page_list_allocate(boolean_t log)"
+))
+assert "return NULL;" in hibernate_allocator
+assert "ml_static_ptovirt" not in hibernate_allocator
+assert "args->MemoryMap" not in hibernate_allocator
+
 cfg = hosted_arm(function_body(model_dep, "efi_get_cfgtbl_by_guid(EFI_GUID *guidp)"))
 assert "return 0;" in cfg and "(void)guidp;" in cfg
 for unsafe_access in ("Hdr.CRC32", "ConfigurationTable", "efi_efiboot_virtual_to_physmap_virtual"):
@@ -179,6 +209,11 @@ for signature in (
     patched_native = select_hosted_profile(function_body(model_dep, signature), False)
     pinned_native = function_body(model_dep_pinned, signature).strip()
     assert patched_native == pinned_native, f"native behavior changed in {signature}"
+assert select_hosted_profile(function_body(
+    hibernate_i386, "hibernate_page_list_allocate(boolean_t log)"
+), False) == function_body(
+    hibernate_i386_pinned, "hibernate_page_list_allocate(boolean_t log)"
+).strip(), "native hibernation allocator behavior changed"
 
 ptov = function_body(trustcache, "PHYSMAP_PTOV_check(void *paddr)")
 assert ptov.index("linux_hosted_phys_contains") < ptov.index("pvaddr >= physmap_max")
@@ -247,7 +282,7 @@ int main(void) {
   return 0;
 }
 '''
-Path(sys.argv[5]).write_text(fixture)
+Path(sys.argv[7]).write_text(fixture)
 PY
 for profile in hosted native; do
   flags=()
@@ -870,3 +905,4 @@ printf '%s  %s\n' '0dedccfa7994a6903c59817ba32a565cbcf0c97425b7df6ab8100f3d4bd3c
 printf '%s  %s\n' '17d2d399da6ae5b67df6a7e93ec09addb9dae040bc8f548a1a1cab6afc6763ca' "$PMAP_SOURCE" | sha256sum -c -
 printf '%s  %s\n' '4495f562c4562a966b0b6f93120346b1826c767ff758525b2e23d1ed69fa9095' "$MODEL_DEP" | sha256sum -c -
 printf '%s  %s\n' '3d33000984455d22459401bfae80f0d61d4847e0c403a62a44d1b662cb544ae2' "$TRUSTCACHE" | sha256sum -c -
+printf '%s  %s\n' '2c009a9edcbcf5ee31d6f70bb75c275a9bbf0c37cc6248ff56e0092abde28cd4' "$HIBERNATE" | sha256sum -c -

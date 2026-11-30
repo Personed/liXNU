@@ -18,6 +18,9 @@ FUNCTIONS = (
     ("Idle_PTs_init", r"static\s+void\s+Idle_PTs_init\s*\(\s*void\s*\)\s*\{"),
     ("doublemap_init", r"void\s+doublemap_init\s*\(\s*uint8_t\s+randL3\s*\)\s*\{"),
 )
+PATCHED_PMAP_FUNCTIONS = (
+    ("PHYSMAP_PTOV_check", r"static\s+inline\s+void\s*\*\s*PHYSMAP_PTOV_check\s*\(\s*void\s*\*\s*paddr\s*\)\s*\{"),
+)
 
 PINNED_PMAP_SHA256 = "b20d8f8e277a40962d88b36e08046a3b3ba8fe04c0099fb4d3b79a63cb8e5b26"
 PINNED_PMAP_CONSTANTS = {
@@ -111,14 +114,20 @@ def verify_pinned_pmap(path: Path) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) != 4:
-        print("usage: extract-xnu-owned-idle-pmap-functions.py I386_INIT_C PMAP_H OUTPUT", file=sys.stderr)
+    if len(sys.argv) != 5:
+        print("usage: extract-xnu-owned-idle-pmap-functions.py I386_INIT_C PINNED_PMAP_H PATCHED_PMAP_H OUTPUT", file=sys.stderr)
         return 2
-    source_path, pmap_path, output_path = map(Path, sys.argv[1:])
+    source_path, pinned_pmap_path, patched_pmap_path, output_path = map(Path, sys.argv[1:])
     source = source_path.read_text()
-    verify_pinned_pmap(pmap_path)
-    extracted = [extract_function(source, name, signature) for name, signature in FUNCTIONS]
-    by_name = dict(zip((name for name, _ in FUNCTIONS), extracted, strict=True))
+    patched_pmap = patched_pmap_path.read_text()
+    verify_pinned_pmap(pinned_pmap_path)
+    source_functions = [extract_function(source, name, signature) for name, signature in FUNCTIONS]
+    pmap_functions = [
+        extract_function(patched_pmap, name, signature)
+        for name, signature in PATCHED_PMAP_FUNCTIONS
+    ]
+    extracted = source_functions + pmap_functions
+    by_name = dict(zip((name for name, _ in FUNCTIONS), source_functions, strict=True))
     required_guards = {
         "ALLOCPAGES": "linux_hosted_boot_allocate",
         "physmap_init_L2": "linux_hosted_boot_contains",
@@ -128,7 +137,7 @@ def main() -> int:
         if guard not in by_name[name]:
             raise ValueError(f"{name} is missing expected hosted guard {guard}")
     output_path.write_text(
-        "/* Generated from SHA-256-pinned XNU ac9718fb i386_init.c after patch. */\n\n"
+        "/* Generated from SHA-256-pinned XNU ac9718fb i386_init.c and patched pmap.h. */\n\n"
         + "\n\n".join(extracted)
         + "\n"
     )

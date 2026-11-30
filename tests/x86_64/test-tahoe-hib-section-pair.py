@@ -128,14 +128,18 @@ class TahoeHibSectionPairTests(unittest.TestCase):
 
     def test_reports_common_prefix_separately_from_exact_section_equality(self):
         report = self.inspect(
-            bootkc=make_bootkc(outer_bytes=b"K" * 32),
+            bootkc=make_bootkc(outer_bytes=b"O" * 32),
             kdk=make_kdk(section_bytes=b"K" * 16),
         )
         comparison = report["comparisons"]["ota_outer_hib_vs_kdk_hib"]
         self.assertFalse(comparison["same_size"])
         self.assertFalse(comparison["exact_section_bytes_match"])
-        self.assertTrue(comparison["same_common_prefix"])
+        self.assertFalse(comparison["same_common_prefix"])
         self.assertEqual(comparison["common_prefix_bytes"], 16)
+        self.assertNotEqual(
+            comparison["first_section_prefix_sha256"],
+            comparison["second_section_prefix_sha256"],
+        )
 
     def test_ignores_unrelated_segment_extent_when_target_section_is_bounded(self):
         report = self.inspect(bootkc=make_bootkc(unrelated_segment=True))

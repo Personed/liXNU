@@ -187,15 +187,17 @@ def _public_section(section):
 
 def _comparison(first, second):
     common_prefix_bytes = min(first["size_bytes"], second["size_bytes"])
-    common_prefix = first["_content"][:common_prefix_bytes]
+    first_prefix = first["_content"][:common_prefix_bytes]
+    second_prefix = second["_content"][:common_prefix_bytes]
     return {
         "same_vmaddr": first["vmaddr"] == second["vmaddr"],
         "same_size": first["size_bytes"] == second["size_bytes"],
         "same_sha256": first["sha256"] == second["sha256"],
         "exact_section_bytes_match": first["_content"] == second["_content"],
         "common_prefix_bytes": common_prefix_bytes,
-        "common_prefix_sha256": hashlib.sha256(common_prefix).hexdigest(),
-        "same_common_prefix": first["_content"][:common_prefix_bytes] == second["_content"][:common_prefix_bytes],
+        "first_section_prefix_sha256": hashlib.sha256(first_prefix).hexdigest(),
+        "second_section_prefix_sha256": hashlib.sha256(second_prefix).hexdigest(),
+        "same_common_prefix": first_prefix == second_prefix,
     }
 
 

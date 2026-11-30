@@ -22,7 +22,7 @@ struct mapped_file {
 
 static int map_file(const char *path, struct mapped_file *file)
 {
-	file->fd = open(path, O_RDONLY);
+	file->fd = open(path, O_RDONLY | O_NONBLOCK);
 	if (file->fd < 0)
 		return -1;
 	if (fstat(file->fd, &file->stat) || !S_ISREG(file->stat.st_mode) ||

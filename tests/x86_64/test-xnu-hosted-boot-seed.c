@@ -54,10 +54,24 @@ os_add3_overflow(uintptr_t first, uintptr_t second, uintptr_t third, uintptr_t *
 #define cc_memcpy(destination, source, size) memcpy(destination, source, size)
 #define assert3u(actual, operator, expected) assert((actual) operator (expected))
 
+#ifdef XNU_LINUX_HOSTED_PMAP
+static unsigned char mixer_inputs[3][2 * SHA512_DIGEST_LENGTH];
+static size_t mixer_calls;
+static size_t cleanup_sizes[3];
+static size_t cleanup_calls;
+#endif
+
 static void
 clear_seed_buffer(size_t size, void *data, size_t capacity)
 {
 	assert(size <= capacity);
+#ifdef XNU_LINUX_HOSTED_PMAP
+	if (mixer_calls == sizeof(mixer_inputs) / sizeof(mixer_inputs[0])) {
+		assert(cleanup_calls < sizeof(cleanup_sizes) / sizeof(cleanup_sizes[0]));
+		assert(size == capacity);
+		cleanup_sizes[cleanup_calls++] = size;
+	}
+#endif
 	memset(data, 0, size);
 }
 
@@ -70,8 +84,6 @@ struct ccdigest_info {
 };
 
 static const struct ccdigest_info ccsha512_ltc_di = { .block_size = 128 };
-static unsigned char mixer_inputs[3][2 * SHA512_DIGEST_LENGTH];
-static size_t mixer_calls;
 
 static void
 cchmac(const struct ccdigest_info *info, size_t key_size, const void *key,
@@ -139,6 +151,10 @@ main(void)
 	assert(cpuid_calls == 0);
 	assert(memcmp(kprngseed, seed, SEED_SIZE) == 0);
 	assert(mixer_calls == 3);
+	assert(cleanup_calls == 3);
+	assert(cleanup_sizes[0] == 2 * SEED_SIZE);
+	assert(cleanup_sizes[1] == 4 * SEED_SIZE);
+	assert(cleanup_sizes[2] == 3 * SEED_SIZE);
 	for (size_t i = 0; i < mixer_calls; i++) {
 		assert(memcmp(mixer_inputs[i], &seed[(i + 1) * SEED_SIZE], SEED_SIZE) == 0);
 		for (size_t j = SEED_SIZE; j < sizeof(mixer_inputs[i]); j++) {

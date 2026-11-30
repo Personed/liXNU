@@ -139,6 +139,7 @@ for config in 0 1; do
     exit 1
   fi
 done
+echo 'pinned x86 CPC startup profile selection passed'
 python3 - "$KDP" "$STAGE" <<'PY'
 import sys
 from pathlib import Path

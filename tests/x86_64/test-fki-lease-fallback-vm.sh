@@ -18,7 +18,7 @@ test -s "$kernel" && test -x "$busybox"
 mkdir -p "$stage/rootfs"/{bin,dev,proc,sys}
 cp -a "$repo/fki-ko" "$stage/fki-ko"
 mkdir "$stage/xnu-ko"
-cp "$repo/xnu-ko/"{x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h,x86_64_bootkc_layout.c,x86_64_bootkc_layout.h} "$stage/xnu-ko/"
+cp "$repo/xnu-ko/"{x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h,x86_64_bootkc_layout.c,x86_64_bootkc_layout.h,x86_64_boot_memory_map.c,x86_64_boot_memory_map.h} "$stage/xnu-ko/"
 make -C "$kdir" ARCH=x86_64 M="$stage/fki-ko" clean >/dev/null
 make -C "$kdir" ARCH=x86_64 M="$stage/fki-ko" modules
 mkdir "$stage/probe"

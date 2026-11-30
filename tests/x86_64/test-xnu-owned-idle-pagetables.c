@@ -573,6 +573,12 @@ run_physical_memory_limit_acceptance(void)
 			    "maximum physical memory physmap roots alias the same L3 table");
 		}
 	}
+	check(table_from_entry(IdlePML4[KERNEL_PML4_INDEX],
+	    "maximum physical memory kernel root is absent") == IdlePDPT,
+	    "maximum physical memory kernel root points at an unexpected PDPT");
+	check(table_from_entry(IdlePML4[KERNEL_DBLMAP_PML4_INDEX],
+	    "maximum physical memory double-map root is absent") == dblmapL3,
+	    "maximum physical memory double-map root points at an unexpected L3 table");
 	size_t roots = 0;
 	for (size_t i = 0; i < PTE_PER_PAGE; i++) {
 		if (IdlePML4[i] == 0) {

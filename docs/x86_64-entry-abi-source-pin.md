@@ -106,6 +106,16 @@ mapping across every page. The existing single-byte check remains available.
 The caller must still bind the inspected metadata and bytes to the same image;
 a successful window check does not establish the entry ABI or recovery.
 
+`xnu_x86_boot_kc_validate_primary_target()` checks a supplied format-11
+unauthenticated primary-cache word against the complete outer segment list.
+It uses the lowest segment VM address as the base and requires the requested
+access span to be file-backed and mapped to owned physical bytes with the
+requested supervisor permissions. It does not prove the word is in a valid
+chain, inspect the target's contents, apply rebases, or validate full root
+ownership. The caller must first validate BootKC placement with the same
+arguments, layout and snapshot, bind the word and metadata to the same stable
+image, and audit and retain the snapshot before use.
+
 For the Intel 25G342 OTA BootKC, the [CI inventory](https://github.com/Personed/liXNU/actions/runs/46313990442/job/141506537134)
 recorded 621 outer segments and 401,600 format-11 chained words. All were
 unauthenticated level-zero pointers whose targets were file-backed; five

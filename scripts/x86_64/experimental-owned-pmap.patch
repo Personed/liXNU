@@ -154,6 +154,21 @@ diff --git a/osfmk/kdp/kdp_udp.c b/osfmk/kdp/kdp_udp.c
  static void kdp_serial_send(void *rpkt, unsigned int rpkt_len);
  #define KDP_SERIAL_ENABLED()  (kdp_en_send_pkt == kdp_serial_send)
  #else
+@@ -1209,10 +1209,13 @@
+ 	 * the panic.log
+ 	 */
+ 
++#if CONFIG_SERIAL_KDP && !defined(XNU_LINUX_HOSTED_PMAP)
+ 	if (KDP_SERIAL_ENABLED()) {
+ 		printf("Using serial KDP.\n");
+ 		kprintf("Using serial KDP.\n");
+-	} else {
++	} else
++#endif
++	{
+ 		printf("ethernet MAC address: %02x:%02x:%02x:%02x:%02x:%02x\n",
+ 		    kdp_mac_addr.ether_addr_octet[0] & 0xff,
+ 		    kdp_mac_addr.ether_addr_octet[1] & 0xff,
 @@ -2144,7 +2144,7 @@
  	panic_block = 0;
  }

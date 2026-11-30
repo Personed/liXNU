@@ -74,7 +74,7 @@ from pathlib import Path
 source = Path(sys.argv[1]).read_text()
 stage = Path(sys.argv[2])
 guard = "#if CONFIG_SERIAL_KDP && !defined(XNU_LINUX_HOSTED_PMAP)"
-assert source.count(guard) == 3, "expected macro, helper, and registration KDP guards"
+assert source.count(guard) == 4, "expected macro, serial-reporting, helper, and registration KDP guards"
 
 def extract_block(source, start):
     lines = source.splitlines(keepends=True)
@@ -91,11 +91,20 @@ def extract_block(source, start):
 
 lines = source.splitlines(keepends=True)
 starts = [i for i, line in enumerate(lines) if line.strip() == guard]
-assert len(starts) == 3, "expected macro, helper, and registration KDP guards"
+assert len(starts) == 4, "expected macro, serial-reporting, helper, and registration KDP guards"
 blocks = [extract_block(source, start) for start in starts]
+# These guards follow source order: macro, connection-wait report, helpers, registration.
 (stage / "kdp-macro.c").write_text(blocks[0] + "\nKDP_SERIAL_ENABLED()\n")
-(stage / "kdp-helpers.c").write_text(blocks[1])
-(stage / "kdp-registration.c").write_text(blocks[2])
+(stage / "kdp-helpers.c").write_text(blocks[2])
+(stage / "kdp-registration.c").write_text(blocks[3])
+wait_start = next(i for i, line in enumerate(lines) if line.strip() == "kdp_connection_wait(void)")
+wait_end = next(
+    i for i in range(wait_start + 1, len(lines))
+    if lines[i].strip() == "}" and not lines[i][0].isspace()
+)
+(stage / "kdp-connection-wait.c").write_text(
+    blocks[0] + "\nstatic void\n" + "".join(lines[wait_start:wait_end + 1]),
+)
 init_start = next(i for i, line in enumerate(lines) if line.strip() == "kdp_init(void)")
 init_end = next(
     i for i in range(init_start + 1, len(lines))
@@ -112,7 +121,7 @@ preprocess_kdp() {
   "${CC:-cc}" -E -P -x c -D__x86_64__ -DCONFIG_SERIAL_KDP=1 \
     "${hosted_flag[@]}" "$input" > "$output"
 }
-for block in macro helpers registration init; do
+for block in macro helpers registration connection-wait init; do
   preprocess_kdp hosted "$STAGE/kdp-$block.c" "$STAGE/kdp-$block-hosted.c"
   preprocess_kdp native "$STAGE/kdp-$block.c" "$STAGE/kdp-$block-native.c"
 done
@@ -147,6 +156,12 @@ for symbol in (
 
 hosted_init = (stage / "kdp-init-hosted.c").read_text()
 native_init = (stage / "kdp-init-native.c").read_text()
+hosted_wait = (stage / "kdp-connection-wait-hosted.c").read_text()
+native_wait = (stage / "kdp-connection-wait-native.c").read_text()
+assert "Using serial KDP." not in hosted_wait, hosted_wait
+assert "Using serial KDP." in native_wait, native_wait
+assert "ethernet MAC address" in hosted_wait, hosted_wait
+assert "ethernet MAC address" in native_wait, native_wait
 for function in (hosted_init, native_init):
     assert not re.search(r"(?m)^\treturn;\s*$", function), function
 for symbol in (

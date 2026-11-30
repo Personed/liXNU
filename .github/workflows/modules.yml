@@ -122,6 +122,24 @@ jobs:
           X86_BOUNDARY_FKI_ARTIFACT_DIR="$stage" tests/x86_64/test-boundary-probe-vm.sh "$KDIR"
       - name: Probe the small carveout in a Debian VM
         run: FKI_CONTIG_PROBE=1 tests/x86_64/test-carveout-vm.sh "$KDIR" small
+  x86_64-probe-split-cpuid-header:
+    runs-on: ubuntu-24.04
+    container: debian:forky
+    steps:
+      - name: Install Git for checkout
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git ca-certificates
+      - uses: actions/checkout@v4
+      - name: Install Debian 14 kernel headers and build tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq build-essential binutils linux-headers-amd64
+          kdir=$(find /usr/src -mindepth 1 -maxdepth 1 -type d -name 'linux-headers-*-amd64' | sort -V | tail -1)
+          test -n "$kdir" || { echo 'Debian 14 x86_64 kernel headers were not installed' >&2; exit 1; }
+          echo "KDIR=$kdir" >> "$GITHUB_ENV"
+      - name: Compile all split-header x86 probe sources
+        run: bash tests/x86_64/build-probe-split-cpuid-objects.sh "$KDIR"
   build:
     runs-on: ubuntu-24.04-arm
     steps:

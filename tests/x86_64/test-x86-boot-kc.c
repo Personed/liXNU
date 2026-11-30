@@ -290,6 +290,20 @@ int main(int argc, char **argv)
 				       OUTER_TEXT_VA) == -EOPNOTSUPP);
 	args.arvRootHashStart = 0;
 
+	if (argc == 3 && !strcmp(argv[1], "--check-primary-target")) {
+		xnu_boot_u64 word = strtoull(argv[2], NULL, 0);
+		int result;
+
+		result = xnu_x86_boot_kc_prepare(&prepared, &args, OUTER_PA, OWNED_PA,
+						&layout, &snapshot, &observed_layout, OUTER_TEXT_VA);
+		if (!result)
+			result = xnu_x86_boot_kc_validate_primary_target(&prepared, &layout, &snapshot,
+									   outer, outer_count, sizeof(collection),
+									   word, 1, 0);
+		printf("primary_target_result=%d\n", result);
+		return result ? 1 : 0;
+	}
+
 	if (argc == 3 && !strcmp(argv[1], "--dump-collection")) {
 		FILE *out = fopen(argv[2], "wb");
 

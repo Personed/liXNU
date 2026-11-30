@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: CLI and installer tests
         run: |
-          sudo python3 -m unittest -v tests.host.test_cli
+          sudo python3 -m unittest -v tests.host.test_cli tests.host.test_system_wrapper_trust tests.host.test_rebuild_netinc
           python3 -m unittest -v tests.host.test_xnulinux_doctor
       - name: Test CLI build selection from a checkout with spaces
         shell: bash

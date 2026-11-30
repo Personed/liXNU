@@ -13,6 +13,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CLI = ROOT / "scripts" / "xnulinux"
 INSTALLER = ROOT / "scripts" / "install.sh"
+CHECKOUT_GUARD = ROOT / "scripts" / "verify-global-checkout.py"
 DIRECT_BOOT = ROOT / "scripts" / "xnulinux-boot.sh"
 
 
@@ -44,6 +45,7 @@ class TestCliAndInstaller(unittest.TestCase):
         scripts.mkdir(parents=True)
         fixture_installer = scripts / "install.sh"
         shutil.copy2(INSTALLER, fixture_installer)
+        shutil.copy2(CHECKOUT_GUARD, scripts / "verify-global-checkout.py")
         fixture_cli = scripts / "xnulinux"
         fixture_cli.write_text(
             '#!/bin/sh\nprintf \'root=%s\\narg=%s\\n\' "$XNULINUX_HOME" "${1:-}"\n',
@@ -407,6 +409,7 @@ class TestCliAndInstaller(unittest.TestCase):
             scripts.mkdir(parents=True)
             fixture_installer = scripts / "install.sh"
             shutil.copy2(INSTALLER, fixture_installer)
+            shutil.copy2(CHECKOUT_GUARD, scripts / "verify-global-checkout.py")
             fixture_cli = scripts / "xnulinux"
             fixture_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             fixture_cli.chmod(0o755)
@@ -432,6 +435,7 @@ class TestCliAndInstaller(unittest.TestCase):
             scripts.chmod(0o755)
             fixture_installer = scripts / "install.sh"
             shutil.copy2(INSTALLER, fixture_installer)
+            shutil.copy2(CHECKOUT_GUARD, scripts / "verify-global-checkout.py")
             fixture_cli = scripts / "xnulinux"
             fixture_cli.write_text("#!/bin/sh\nprintf 'fixture-doctor-ok\\n'\n", encoding="utf-8")
             fixture_cli.chmod(0o755)

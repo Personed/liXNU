@@ -12,6 +12,7 @@ on:
       - 'scripts/free-kc/**'
       - 'scripts/vm-xnu-build.sh'
       - 'scripts/vm-xnu-rebuild.sh'
+      - 'scripts/sdk-netinc.sh'
       - 'scripts/xnulinux-boot.sh'
       - 'scripts/puredarwin-root.sh'
       - 'scripts/mk-puredarwin-disk.sh'

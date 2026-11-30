@@ -94,8 +94,12 @@ static int __init carveout_probe_init(void)
 	default:
 		return -EINVAL;
 	}
-	if (!memory)
+	if (!memory) {
+		pr_err("LIXNU_CARVEOUT allocation_failed allocator=%s bytes=%lu error=%d\n",
+		       bytes == SZ_128M ? "alloc_contig_pages" : "alloc_pages_exact",
+		       bytes, -ENOMEM);
 		return -ENOMEM;
+	}
 	base = virt_to_phys(memory);
 	if (!base || !IS_ALIGNED(base, SZ_2M) || base > max_base || base >= SZ_4G ||
 	    bytes > SZ_4G - base) {

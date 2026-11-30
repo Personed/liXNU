@@ -11,6 +11,7 @@ SOURCE="$STAGE/osfmk/i386/i386_init.c"
 PAL="$STAGE/osfmk/i386/pal_routines.c"
 KDP="$STAGE/osfmk/kdp/kdp_udp.c"
 PMAP="$STAGE/osfmk/i386/pmap.h"
+PINNED_PMAP="$STAGE/pmap.pinned.h"
 PHYS="$STAGE/osfmk/i386/phys.c"
 LOOSE="$STAGE/osfmk/x86_64/loose_ends.c"
 COPYIO="$STAGE/osfmk/x86_64/copyio.c"
@@ -86,6 +87,7 @@ else
     "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/osfmk/x86_64/pmap.c" -o "$PMAP_SOURCE"
 fi
 printf '%s  %s\n' '17d2d399da6ae5b67df6a7e93ec09addb9dae040bc8f548a1a1cab6afc6763ca' "$PMAP_SOURCE" | sha256sum -c -
+cp -- "$PMAP" "$PINNED_PMAP"
 git -C "$STAGE" init -q
 git -C "$STAGE" apply --whitespace=error "$PATCH"
 # Check the actual patched vstart call in both configurations.
@@ -205,6 +207,7 @@ assert "ethernet MAC address" in hosted_wait, hosted_wait
 assert "ethernet MAC address" in native_wait, native_wait
 for function in (hosted_init, native_init):
     assert not re.search(r"(?m)^\treturn;\s*$", function), function
+    assert function.count("kdp_core_init();") == 1, function
 for symbol in (
     'kprintf("Initializing serial KDP\\n");',
     "kdp_register_callout(kdp_serial_callout, NULL);",
@@ -663,6 +666,14 @@ for profile in hosted native; do
   "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" -I"$STAGE/osfmk" "$STAGE/debug-text-test.c" -o "$STAGE/debug-text-test"
   "$STAGE/debug-text-test"
 done
+python3 "$REPO/tests/x86_64/extract-xnu-owned-idle-pmap-functions.py" \
+  "$SOURCE" "$PINNED_PMAP" "$STAGE/xnu-owned-idle-pmap-functions.h"
+"${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes \
+  -DXNU_LINUX_HOSTED_PMAP \
+  -I"$STAGE" -I"$STAGE/osfmk" \
+  "$REPO/tests/x86_64/test-xnu-owned-idle-pagetables.c" \
+  -o "$STAGE/test-owned-idle-pagetables"
+"$STAGE/test-owned-idle-pagetables"
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"
 check_source
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -

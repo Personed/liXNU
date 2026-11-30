@@ -7,6 +7,7 @@
 #include <linux/lixnu_boot_reserve.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/random.h>
 #include <linux/sizes.h>
 #include <linux/string.h>
 #include "bootkc_stage.h"
@@ -41,6 +42,27 @@ static char *whole_sha256;
 module_param(whole_sha256, charp, 0400);
 static char *manifest_sha256;
 module_param(manifest_sha256, charp, 0400);
+
+struct seed_draw {
+	unsigned int calls;
+	size_t bytes;
+	u8 sample[XNU_X86_HOSTED_SEED_BYTES];
+};
+
+static struct seed_draw *active_seed_draw;
+
+/* Interposed only in this disposable probe's boot-args object. */
+void lixnu_test_get_random_bytes(void *buf, size_t len);
+void lixnu_test_get_random_bytes(void *buf, size_t len)
+{
+	get_random_bytes(buf, len);
+	if (!active_seed_draw)
+		return;
+	active_seed_draw->calls++;
+	active_seed_draw->bytes = len;
+	if (len == sizeof(active_seed_draw->sample))
+		memcpy(active_seed_draw->sample, buf, len);
+}
 
 
 static int validate_lease(const struct lixnu_boot_lease *lease)
@@ -109,13 +131,24 @@ out:
 static int stage_hosted_seed(void *mapping, const struct lixnu_boot_lease *lease, bool *written)
 {
 	const unsigned long adt_offset = 2 * PAGE_SIZE;
+	const unsigned int seed_offset = XNU_X86_HOSTED_SEED_ADT_BYTES -
+		XNU_X86_HOSTED_SEED_BYTES;
+	struct seed_draw draw = {};
 	u8 *adt = (u8 *)mapping + adt_offset;
+	bool fresh;
 	int err;
 
+	active_seed_draw = &draw;
 	err = xnu_x86_boot_device_tree_prepare_seed(adt, XNU_X86_HOSTED_SEED_ADT_BYTES);
+	active_seed_draw = NULL;
+	fresh = draw.calls == 1 && draw.bytes == sizeof(draw.sample) &&
+		!memcmp(adt + seed_offset, draw.sample, sizeof(draw.sample));
+	memzero_explicit(draw.sample, sizeof(draw.sample));
 	if (err)
 		return err;
 	*written = true;
+	if (!fresh)
+		return -EINVAL;
 	err = xnu_x86_boot_device_tree_validate_seed(adt, XNU_X86_HOSTED_SEED_ADT_BYTES);
 	if (err)
 		return err;
@@ -123,9 +156,9 @@ static int stage_hosted_seed(void *mapping, const struct lixnu_boot_lease *lease
 	    memchr_inv(adt + XNU_X86_HOSTED_SEED_ADT_BYTES, 0,
 		       lease->size - adt_offset - XNU_X86_HOSTED_SEED_ADT_BYTES))
 		return -EIO;
-	pr_info("LIXNU_BOOT_STAGE seed_prepared pa=%#llx generation=%llu bytes=%u\n",
+	pr_info("LIXNU_BOOT_STAGE seed_prepared pa=%#llx generation=%llu bytes=%zu rng_draws=%u\n",
 		(unsigned long long)lease->start, (unsigned long long)lease->generation,
-		XNU_X86_HOSTED_SEED_BYTES);
+		draw.bytes, draw.calls);
 	if (seed_fail_after_write) {
 		/* Rename the seed property without changing the node layout or seed. */
 		const unsigned int key = XNU_X86_HOSTED_SEED_ADT_BYTES -

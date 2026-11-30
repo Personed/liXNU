@@ -273,8 +273,9 @@ def main():
         lease = txn["lease"]
         if (not txn["events"][1][0] < index < txn["events"][2][0]
                 or prepared.get("bytes") != "256"
+                or prepared.get("rng_draws") != "1"
                 or any(prepared.get(key) != lease[key] for key in ("pa", "generation"))):
-            fail("hosted seed preparation is not tied to the active, initialized lease")
+            fail("expected one 256-byte RNG draw on the active, initialized lease")
     for name, count in negative_counts.items():
         if count not in (1, 2):
             fail(f"negative case {name} has unsupported attempt count {count}")

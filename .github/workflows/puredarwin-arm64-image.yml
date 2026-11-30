@@ -211,10 +211,32 @@ jobs:
           path: ${{ runner.temp }}/puredarwin-e2e-inputs
       - name: Install matching ARM64 kernel headers and image tools
         run: |
-          sudo apt-get --snapshot="$KERNEL_APT_SNAPSHOT" update -qq
+          apt_opts=(
+            -o Acquire::Retries=3
+            -o Acquire::http::Timeout=30
+            -o Acquire::https::Timeout=30
+            --snapshot="$KERNEL_APT_SNAPSHOT"
+          )
+          apt_updated=0
+          for attempt in 1 2 3 4; do
+            echo "Updating pinned ARM64 package index (attempt $attempt/4)"
+            if sudo apt-get "${apt_opts[@]}" update -qq; then
+              apt_updated=1
+              break
+            fi
+            if [ "$attempt" -lt 4 ]; then
+              delay=$((attempt * 15))
+              echo "Snapshot service failed; retrying in ${delay}s" >&2
+              sleep "$delay"
+            fi
+          done
+          test "$apt_updated" -eq 1 || {
+            echo "Unable to update from Ubuntu snapshot $KERNEL_APT_SNAPSHOT after 4 attempts" >&2
+            exit 1
+          }
           headers="linux-headers-$KERNEL_RELEASE"
           common_headers="linux-hwe-7.0-headers-$KERNEL_ABI"
-          sudo apt-get --snapshot="$KERNEL_APT_SNAPSHOT" install -y -qq \
+          sudo apt-get "${apt_opts[@]}" install -y -qq \
             "$headers=$KERNEL_PACKAGE_VERSION" \
             "$common_headers=$KERNEL_PACKAGE_VERSION" \
             busybox-static cpio kmod xz-utils zstd

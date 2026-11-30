@@ -47,6 +47,34 @@ class RealChainToolTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("preflight failed: -95", result.stderr)
 
+            # Exercise a full-scale walk without downloading an OTA. Keep the
+            # first two DATA pages intact because they contain the kernel header.
+            page_count = 1002
+            record_size = 22 + 2 * page_count
+            payload = bytearray(28 + 20 + record_size)
+            struct.pack_into("<7I", payload, 0, 0, 28, 0x8caa, 0x8caa, 0, 1, 0)
+            struct.pack_into("<5I", payload, 28, 4, 0, 0, 20, 0)
+            struct.pack_into("<IHHQI", payload, 48, record_size, 4096, 11, 0xe8000, 0)
+            struct.pack_into("<H", payload, 68, page_count)
+            struct.pack_into("<" + "H" * page_count, payload, 70,
+                             0xffff, 0xffff, *([0] * 1000))
+            chain_page = struct.pack("<Q", (8 << 51) | 0x30) * 399
+            chain_page += struct.pack("<Q", 0x30)
+            with collection.open("r+b") as f:
+                f.seek(0x0406b928)
+                f.write(payload)
+                for page in range(2, page_count):
+                    f.seek(0xe8000 + page * 4096)
+                    f.write(chain_page)
+            result = subprocess.run(cmd, text=True, capture_output=True, timeout=180)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            with collection.open("r+b") as f:
+                f.seek(0xe8000 + (page_count - 1) * 4096 + 399 * 8)
+                f.write(struct.pack("<Q", 1 << 63))
+            result = subprocess.run(cmd, text=True, capture_output=True, timeout=180)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("preflight failed: -95", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

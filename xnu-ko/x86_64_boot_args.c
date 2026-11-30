@@ -4,6 +4,7 @@
 
 #ifdef __KERNEL__
 #include <linux/errno.h>
+#include <linux/random.h>
 #include <linux/string.h>
 #else
 #include <errno.h>
@@ -179,46 +180,81 @@ int xnu_x86_boot_device_tree_validate(const struct xnu_x86_boot_args *args,
 	return offset == tree_size ? 0 : -ENOEXEC;
 }
 
-int xnu_x86_boot_device_tree_build_seed(void *tree, unsigned long tree_size,
-				       const void *seed, unsigned long seed_size)
+/* Fixed XNU flat-tree layout, including four-byte property padding. */
+static const struct {
+	xnu_boot_u32 root_properties, root_children;
+	char root_key[XNU_X86_ADT_PROP_NAME];
+	xnu_boot_u32 root_size;
+	char root_name[4];
+	xnu_boot_u32 chosen_properties, chosen_children;
+	char chosen_key[XNU_X86_ADT_PROP_NAME];
+	xnu_boot_u32 chosen_size;
+	char chosen_name[8];
+	char seed_key[XNU_X86_ADT_PROP_NAME];
+	xnu_boot_u32 seed_size;
+} hosted_seed_prefix = {
+	.root_properties = 1, .root_children = 1,
+	.root_key = "name", .root_size = sizeof("/"), .root_name = "/",
+	.chosen_properties = 2,
+	.chosen_key = "name", .chosen_size = sizeof("chosen"), .chosen_name = "chosen",
+	.seed_key = "random-seed", .seed_size = XNU_X86_HOSTED_SEED_BYTES,
+};
+
+_Static_assert(sizeof(hosted_seed_prefix) + XNU_X86_HOSTED_SEED_BYTES == XNU_X86_HOSTED_SEED_ADT_BYTES,
+	       "hosted ADT wire size");
+
+static int hosted_seed_present(const unsigned char *seed)
 {
-	/* Fixed XNU flat-tree layout, including four-byte property padding. */
-	static const struct {
-		xnu_boot_u32 root_properties, root_children;
-		char root_key[XNU_X86_ADT_PROP_NAME];
-		xnu_boot_u32 root_size;
-		char root_name[4];
-		xnu_boot_u32 chosen_properties, chosen_children;
-		char chosen_key[XNU_X86_ADT_PROP_NAME];
-		xnu_boot_u32 chosen_size;
-		char chosen_name[8];
-		char seed_key[XNU_X86_ADT_PROP_NAME];
-		xnu_boot_u32 seed_size;
-	} prefix = {
-		.root_properties = 1, .root_children = 1,
-		.root_key = "name", .root_size = sizeof("/"), .root_name = "/",
-		.chosen_properties = 2,
-		.chosen_key = "name", .chosen_size = sizeof("chosen"), .chosen_name = "chosen",
-		.seed_key = "random-seed", .seed_size = XNU_X86_HOSTED_SEED_BYTES,
-	};
-	const unsigned char *seed_bytes = seed;
 	unsigned char nonzero = 0;
 	unsigned long i;
 
-	_Static_assert(sizeof(prefix) + XNU_X86_HOSTED_SEED_BYTES == XNU_X86_HOSTED_SEED_ADT_BYTES,
-		       "hosted ADT wire size");
+	for (i = 0; i < XNU_X86_HOSTED_SEED_BYTES; i++)
+		nonzero |= seed[i];
+	return nonzero != 0;
+}
+
+int xnu_x86_boot_device_tree_build_seed(void *tree, unsigned long tree_size,
+				       const void *seed, unsigned long seed_size)
+{
 	if (!tree || !seed || tree_size != XNU_X86_HOSTED_SEED_ADT_BYTES ||
-	    seed_size != XNU_X86_HOSTED_SEED_BYTES)
-		return -EINVAL;
-	for (i = 0; i < seed_size; i++)
-		nonzero |= seed_bytes[i];
-	if (!nonzero)
+	    seed_size != XNU_X86_HOSTED_SEED_BYTES || !hosted_seed_present(seed))
 		return -EINVAL;
 
-	memmove((unsigned char *)tree + sizeof(prefix), seed, seed_size);
-	memcpy(tree, &prefix, sizeof(prefix));
+	memmove((unsigned char *)tree + sizeof(hosted_seed_prefix), seed, seed_size);
+	memcpy(tree, &hosted_seed_prefix, sizeof(hosted_seed_prefix));
 	return 0;
 }
+
+int xnu_x86_boot_device_tree_validate_seed(const void *tree, unsigned long tree_size)
+{
+	const unsigned char *bytes = tree;
+
+	if (!tree || tree_size != XNU_X86_HOSTED_SEED_ADT_BYTES)
+		return -EINVAL;
+	if (memcmp(bytes, &hosted_seed_prefix, sizeof(hosted_seed_prefix)) ||
+	    !hosted_seed_present(bytes + sizeof(hosted_seed_prefix)))
+		return -ENOEXEC;
+	return 0;
+}
+
+#ifdef __KERNEL__
+int xnu_x86_boot_device_tree_prepare_seed(void *tree, unsigned long tree_size)
+{
+	u8 seed[XNU_X86_HOSTED_SEED_BYTES];
+	int err;
+
+	if (!tree || tree_size != XNU_X86_HOSTED_SEED_ADT_BYTES)
+		return -EINVAL;
+	err = wait_for_random_bytes();
+	if (err)
+		return err;
+
+	get_random_bytes(seed, sizeof(seed));
+	err = xnu_x86_boot_device_tree_build_seed(tree, tree_size, seed, sizeof(seed));
+	memzero_explicit(seed, sizeof(seed));
+	return err;
+}
+#endif
 
 int xnu_x86_boot_args_build_core(struct xnu_x86_boot_args *out,
 				 const struct xnu_x86_boot_args_core *in)

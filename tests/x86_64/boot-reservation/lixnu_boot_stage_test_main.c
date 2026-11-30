@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Disposable-VM lease-backed BootKC staging validation. */
+/* Disposable-VM lease-backed BootKC and boot metadata staging validation. */
 #include <linux/errno.h>
 #include <linux/gfp.h>
 #include <linux/firmware.h>
@@ -12,6 +12,7 @@
 #include "bootkc_stage.h"
 #include "bootkc_manifest.h"
 #include "bootkc_pte.h"
+#include "x86_64_boot_args.h"
 
 #define RESERVE_BYTES SZ_128M
 #define RESERVE_LIMIT 0x3e800000ULL
@@ -32,6 +33,10 @@ static bool pte_fail_after_write;
 module_param(pte_fail_after_write, bool, 0400);
 static bool pte_fail_scrub;
 module_param(pte_fail_scrub, bool, 0400);
+static bool stage_seed;
+module_param(stage_seed, bool, 0400);
+static bool seed_fail_after_write;
+module_param(seed_fail_after_write, bool, 0400);
 static char *whole_sha256;
 module_param(whole_sha256, charp, 0400);
 static char *manifest_sha256;
@@ -101,10 +106,43 @@ out:
 	return 0;
 }
 
+static int stage_hosted_seed(void *mapping, const struct lixnu_boot_lease *lease, bool *written)
+{
+	const unsigned long adt_offset = 2 * PAGE_SIZE;
+	u8 *adt = (u8 *)mapping + adt_offset;
+	int err;
+
+	err = xnu_x86_boot_device_tree_prepare_seed(adt, XNU_X86_HOSTED_SEED_ADT_BYTES);
+	if (err)
+		return err;
+	*written = true;
+	err = xnu_x86_boot_device_tree_validate_seed(adt, XNU_X86_HOSTED_SEED_ADT_BYTES);
+	if (err)
+		return err;
+	if (memchr_inv(mapping, 0, adt_offset) ||
+	    memchr_inv(adt + XNU_X86_HOSTED_SEED_ADT_BYTES, 0,
+		       lease->size - adt_offset - XNU_X86_HOSTED_SEED_ADT_BYTES))
+		return -EIO;
+	pr_info("LIXNU_BOOT_STAGE seed_prepared pa=%#llx generation=%llu bytes=%u\n",
+		(unsigned long long)lease->start, (unsigned long long)lease->generation,
+		XNU_X86_HOSTED_SEED_BYTES);
+	if (seed_fail_after_write) {
+		/* Rename the seed property without changing the node layout or seed. */
+		const unsigned int key = XNU_X86_HOSTED_SEED_ADT_BYTES -
+			XNU_X86_HOSTED_SEED_BYTES - sizeof(u32) - 32;
+
+		adt[key] ^= 1;
+		if (xnu_x86_boot_device_tree_validate_seed(adt, XNU_X86_HOSTED_SEED_ADT_BYTES) != -ENOEXEC)
+			return -EINVAL;
+		return -EIO;
+	}
+	return 0;
+}
+
 static int staging_init(void)
 {
 	struct lixnu_boot_lease lease, concurrent, stale;
-	const char *mode = stage_whole ? "whole" : stage_pte ? "pte" : "manifest";
+	const char *mode;
 	const char *quarantine_reason = NULL;
 	bool written = false, refusal_dirty = false;
 	u32 entries = 0;
@@ -136,7 +174,7 @@ static int staging_init(void)
 		pr_info("LIXNU_BOOT_PTE stale_generation pa=%#llx generation=%llu result=refused\n",
 			(unsigned long long)lease.start, (unsigned long long)lease.generation);
 	err = validate_lease(&lease);
-	if (!err)
+	if (!err && !stage_seed)
 		err = bootkc_validate_pinned_layout(lease.start, lease.size);
 	if (err) {
 		pr_info("LIXNU_BOOT_STAGE validation_failed pa=%#llx generation=%llu error=%d\n",
@@ -172,14 +210,20 @@ static int staging_init(void)
 		(unsigned long long)lease.start, (unsigned long long)lease.generation);
 
 	if (stage_whole) {
+		mode = "whole";
 		err = test_stage_bootkc_digest(mapping, lease.start, lease.size, &written,
 						   whole_sha256);
 	} else if (stage_pte) {
+		mode = "pte";
 		written = true;
 		err = test_validate_bootkc_ptes(mapping, lease.start, lease.size,
 					      lease.generation, whole_sha256,
 					      pte_fail_after_write);
+	} else if (stage_seed) {
+		mode = "seed";
+		err = stage_hosted_seed(mapping, &lease, &written);
 	} else {
+		mode = "manifest";
 		err = test_stage_bootkc_manifest(mapping, lease.start, lease.size, &written,
 						 manifest_sha256, &entries);
 	}
@@ -206,7 +250,7 @@ static int staging_init(void)
 			(unsigned long long)lease.start, (unsigned long long)lease.generation,
 			refusal_dirty ? "dirty" : "unchanged");
 	if (written || refusal_dirty) {
-		memset(mapping, 0, lease.size);
+		memzero_explicit(mapping, lease.size);
 		if (pte_fail_scrub)
 			((u8 *)mapping)[lease.size - 1] = 1;
 		scrub_err = memchr_inv(mapping, 0, lease.size) ? -EIO : 0;
@@ -245,9 +289,10 @@ release:
 
 static int __init lixnu_boot_stage_test_init(void)
 {
-	unsigned int modes = small_control + stage_whole + stage_manifest + stage_pte;
+	unsigned int modes = small_control + stage_whole + stage_manifest + stage_pte + stage_seed;
 
 	if (modes != 1 || ((pte_fail_after_write || pte_fail_scrub) && !stage_pte) ||
+	    (seed_fail_after_write && !stage_seed) ||
 	    (zero_init_fail && !stage_whole) ||
 	    (manifest_fail_dirty && !stage_manifest) ||
 	    (stage_manifest && !manifest_sha256) ||

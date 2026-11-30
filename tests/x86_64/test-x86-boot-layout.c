@@ -61,7 +61,7 @@ static void test_placement(void)
 	assert(xnu_x86_boot_layout_validate(&args, &layout) == -ERANGE);
 	args.deviceTreeP = args.kaddr - 4; /* Crosses into the image. */
 	assert(xnu_x86_boot_layout_validate(&args, &layout) == -ERANGE);
-	args.deviceTreeP = 0x400080; /* In the same page as the image tail. */
+	args.deviceTreeP = 0x600080; /* In the same page as the image tail. */
 	assert(xnu_x86_boot_layout_validate(&args, &layout) == -ERANGE);
 	args.deviceTreeP = 0xff000; /* Outside the owned reservation. */
 	assert(xnu_x86_boot_layout_validate(&args, &layout) == -ERANGE);

@@ -56,6 +56,7 @@ trap 'rm -rf -- "$STAGE"' EXIT
 BUILD="$STAGE/build/nmi-boundary"
 mkdir -p "$BUILD"
 cp -a "$REPO/tests/x86_64/nmi-boundary/." "$BUILD/"
+cp "$REPO/fki-ko/"{fki.h,fki_x86_64_cr3.h} "$BUILD/"
 make -C "$KDIR" ARCH=x86_64 M="$BUILD" CONFIG_DEBUG_INFO_BTF_MODULES= modules
 gcc -O2 -Wall -Wextra -Werror -static \
 	-I"$REPO/tests/x86_64/nmi-boundary" \
@@ -100,8 +101,16 @@ failure_cleanup() {
 }
 trap failure_cleanup EXIT
 
-insmod /x86-nmi-boundary.ko
-/nmi-boundary-test
+case " $(cat /proc/cmdline) " in
+	*" lixnu.nmi_private_root=1 "*)
+		insmod /x86-nmi-boundary.ko private_root=1
+		/nmi-boundary-test --private-root
+		;;
+	*)
+		insmod /x86-nmi-boundary.ko
+		/nmi-boundary-test
+		;;
+esac
 rmmod x86_nmi_boundary
 test ! -e /sys/module/x86_nmi_boundary
 trap - EXIT
@@ -127,10 +136,17 @@ INITRD="$STAGE/nmi-boundary-initramfs.cpio.gz"
 	find . -print0 | sort -z | cpio --null --create --format=newc --owner=0:0 2>/dev/null
 ) | gzip -n -9 > "$INITRD"
 
-python3 "$REPO/tests/x86_64/nmi-boundary/qmp_inject_nmi.py" \
-	--qemu "$(command -v qemu-system-x86_64)" \
-	--kernel "$KERNEL" \
-	--initrd "$INITRD" \
-	--qmp-socket "$STAGE/qmp.sock" \
-	--serial-log "$STAGE/serial.log" \
-	--debug-log "$STAGE/debugcon.log"
+for profile in linux-root private-root; do
+	profile_args=()
+	if [ "$profile" = private-root ]; then
+		profile_args=(--private-root)
+	fi
+	python3 "$REPO/tests/x86_64/nmi-boundary/qmp_inject_nmi.py" \
+		--qemu "$(command -v qemu-system-x86_64)" \
+		--kernel "$KERNEL" \
+		--initrd "$INITRD" \
+		--qmp-socket "$STAGE/qmp.sock" \
+		--serial-log "$STAGE/$profile.log" \
+		--debug-log "$STAGE/$profile.debugcon" \
+		"${profile_args[@]}"
+done

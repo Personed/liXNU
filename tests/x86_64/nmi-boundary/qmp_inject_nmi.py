@@ -65,6 +65,9 @@ def run(args):
         except FileNotFoundError:
             pass
 
+    kernel_args = "console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 nmi_watchdog=0 nowatchdog"
+    if args.private_root:
+        kernel_args += " no5lvl nopcid nopti lixnu.nmi_private_root=1"
     qemu_cmd = [
         args.qemu,
         "-machine", "q35",
@@ -74,7 +77,7 @@ def run(args):
         "-m", "1024",
         "-kernel", args.kernel,
         "-initrd", args.initrd,
-        "-append", "console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 nmi_watchdog=0 nowatchdog",
+        "-append", kernel_args,
         "-display", "none",
         "-serial", "stdio",
         "-monitor", "none",
@@ -83,7 +86,8 @@ def run(args):
         "-global", "isa-debugcon.iobase=0xe9",
         "-no-reboot",
     ]
-    print("Starting disposable QEMU TCG guest with one vCPU")
+    profile = "private CR3" if args.private_root else "Linux CR3"
+    print(f"Starting disposable QEMU TCG guest with one vCPU ({profile})")
     process = None
     serial_file = None
     qmp_socket = None
@@ -167,6 +171,8 @@ def run(args):
             raise ProbeFailure("the userspace success marker did not appear exactly once")
         if serial_text.count("X86_NMI_BOUNDARY_VM_PASS") != 1:
             raise ProbeFailure("the VM success marker did not appear exactly once")
+        if serial_text.count("X86_NMI_PRIVATE_CR3_PASS") != int(args.private_root):
+            fail_with_log("guest did not verify the requested CR3 profile", serial_path)
         if debug_data != READY_BYTE:
             raise ProbeFailure(f"debugcon handshake was not exactly one byte: {debug_data!r}")
         lower = serial_text.lower()
@@ -203,6 +209,7 @@ def main():
     parser.add_argument("--qmp-socket", required=True)
     parser.add_argument("--serial-log", required=True)
     parser.add_argument("--debug-log", required=True)
+    parser.add_argument("--private-root", action="store_true")
     args = parser.parse_args()
     try:
         run(args)

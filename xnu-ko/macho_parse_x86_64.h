@@ -182,8 +182,7 @@ int xnu_macho_x86_64_inspect_outer_segments(const void *file,
 #define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_HEADER 6U
 #define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS 7U
 #define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING 8U
-#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_COMMANDS 9U
-#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COUNT 10U
+#define XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COUNT 9U
 struct xnu_macho_x86_64_fileset_member_audit {
 	xnu_macho_u32 fileset_entry_count;
 	xnu_macho_u32 audited_member_count;

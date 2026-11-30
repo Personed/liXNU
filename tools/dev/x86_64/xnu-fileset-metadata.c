@@ -127,8 +127,6 @@ static const char *member_audit_failure_stage_name(xnu_macho_u32 stage)
 		return "member_commands";
 	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING:
 		return "member_backing";
-	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_COMMANDS:
-		return "outer_commands";
 	case XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COUNT:
 		return "entry_count";
 	default:

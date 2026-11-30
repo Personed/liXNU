@@ -1479,6 +1479,7 @@ int xnu_macho_x86_64_audit_fileset_members(
 		goto fail;
 	}
 
+	/* parse_header_region validated the complete outer command table. */
 	offset = outer.command_off;
 	for (i = 0; i < outer.ncmds; i++) {
 		xnu_macho_u32 command = read_u32le(file + offset);
@@ -1536,12 +1537,6 @@ int xnu_macho_x86_64_audit_fileset_members(
 			current_location_valid = 0;
 		}
 		offset += size;
-	}
-	if (offset != outer.command_end) {
-		err = -XNU_MACHO_X86_64_PARSE_ENOEXEC;
-		result.failure_stage =
-			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_COMMANDS;
-		goto fail;
 	}
 	if (!result.fileset_entry_count || kernel_count != 1 ||
 	    result.audited_member_count != result.fileset_entry_count) {

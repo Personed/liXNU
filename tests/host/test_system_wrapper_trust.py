@@ -154,6 +154,18 @@ class SystemWrapperTrustTests(unittest.TestCase):
         self.assertIn("writable by group or others", result.stderr)
         self.assertFalse(self.wrapper.exists())
 
+    def test_double_slash_prefix_cannot_hide_sticky_writable_bin(self):
+        self.wrapper.parent.mkdir(parents=True)
+        self.wrapper.parent.chmod(0o1777)
+        prefix = "//" + str(self.prefix).lstrip("/")
+        result = subprocess.run(
+            [str(self.scripts / "install.sh"), "--prefix", prefix],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("multiple leading slashes", result.stderr)
+        self.assertFalse(self.wrapper.exists())
+
     def test_existing_wrapper_symlink_is_not_followed(self):
         self.wrapper.parent.mkdir(parents=True)
         target = self.parent / "target"

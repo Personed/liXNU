@@ -17,6 +17,8 @@ def fail(path, reason):
 
 def check_chain(path, create=False):
     """Check each directory as traversed; reject aliases and parent components."""
+    if path.startswith("//"):
+        fail(path, "multiple leading slashes are not allowed")
     if ".." in path.split(os.sep):
         fail(path, "parent components are not allowed")
     start = os.path.abspath(path)

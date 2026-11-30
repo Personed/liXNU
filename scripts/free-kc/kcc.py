@@ -16,11 +16,11 @@ configuration from it (HFS, IOStorageFamily's virtual methods); the code is the 
 Objects (named after their path below the current directory) and OUTDIR/objects.json, the list scripts/kclink/kclink.py
 --native reads.
 """
-import argparse, json, os, subprocess, sys
+import argparse, json, os, subprocess, sys, tempfile
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 DVM = Path(os.environ.get('DVM', Path.home() / 'w/dvm'))
-NETINC = Path(os.environ.get('NETINC', Path(__file__).resolve().parents[2] / 'build/netinc'))   # TargetConditionals.h (vm-xnu-rebuild.sh)
+NETINC = Path(os.environ['NETINC']) if os.environ.get('NETINC') else None
 KF = Path(os.environ.get('KERNEL_FRAMEWORK', DVM / 'out/x12377/build/xnu/k27h-dst/System/Library/Frameworks/Kernel.framework/Versions/A'))
 tree = DVM / 'out/x12377/build/xnu/k27-obj/DEVELOPMENT_ARM64_BCM2837'
 p = argparse.ArgumentParser()
@@ -32,6 +32,13 @@ p.add_argument('--c-recipe', default='bsd/DEVELOPMENT/bsd_init.o.json')
 p.add_argument('--drop-def', action='append', default=[], help='a -D of the kernel recipe to leave out')
 p.add_argument('--kext-view', action='store_true', help='drop the kernel-internal macros (XNU/MACH/BSD_KERNEL_PRIVATE...): headers as a kext sees them')
 a = p.parse_args()
+# Direct kcc invocations also need an SDK overlay; build.sh supplies its own.
+_netinc_temp = None
+if a.kext_view and NETINC is None:
+    _netinc_temp = tempfile.TemporaryDirectory(prefix='xnulinux-netinc.', dir='/tmp')
+    NETINC = Path(_netinc_temp.name)
+    subprocess.run(['bash', str(Path(__file__).resolve().parents[1] / 'sdk-netinc.sh'),
+                    str(DVM), str(NETINC)], check=True)
 INTERNAL = {'XNU_KERNEL_PRIVATE', 'MACH_KERNEL_PRIVATE', 'BSD_KERNEL_PRIVATE', 'IOKIT_KERNEL_PRIVATE', 'LIBKERN_KERNEL_PRIVATE', 'XNU_KERN_EVENT_DATA_IS_VLA'}
 rec = {k: json.JSONDecoder().raw_decode((tree / n).read_text())[0] for k, n in (('cpp', 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'), ('c', a.c_recipe))}
 out = Path(a.out).resolve(); out.mkdir(parents=True, exist_ok=True)

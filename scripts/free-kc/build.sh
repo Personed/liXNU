@@ -26,7 +26,12 @@ PD_URL=https://github.com/AFK-surf/PureDarwin PD_REV=b3b4b2812fdd1c5c251dc3089b5
 MBEDTLS_URL=https://github.com/Mbed-TLS/mbedtls
 MBEDTLS_REV=$(sed -n 's/^MBEDTLS_REV=//p' "$POC/kexts/free/corecrypto/mbedtls.rev")
 export DVM
-NETINC="${NETINC:-$POC/build/netinc}"
+if [ -z "${NETINC:-}" ]; then
+  NETINC=$(mktemp -d /tmp/xnulinux-netinc.XXXXXX)
+  trap 'rm -rf -- "$NETINC"' EXIT
+  . "$POC/scripts/sdk-netinc.sh"
+  xnulinux_prepare_sdk_links "$DVM" "$NETINC"
+fi
 export NETINC
 O="$W/obj"; S="$W/src"; F="$POC/kexts/free"
 

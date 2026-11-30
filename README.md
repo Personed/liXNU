@@ -140,12 +140,13 @@ the system volume, AMFI is patched and SIP relaxed, and memory access is slower 
 The CLI wrapper can be installed for the current user with `scripts/install.sh`; the default destination is
 `~/.local/bin/xnulinux`. A system-wide installation requires `/usr/bin/python3`, a root-owned checkout whose files
 and directories are not writable by other users, and a protected wrapper directory. Directory paths used for the
-system wrapper must not contain symlinks or `..`; links in the checkout must be relative and stay within it at every
+system wrapper must not contain symlinks or `..` or start with `//`; links in the checkout must be relative and stay within it at every
 resolution step. The system wrapper rechecks the checkout before running as root, so changes to ownership or
 permissions after installation can require an administrator to fix the checkout before retrying. After updating an
 existing system installation, rerun `sudo scripts/install.sh` with the original prefix to replace its wrapper and
 enable the current guard.
-The ARM64 rebuild now uses a temporary directory for its SDK links. If an older rebuild left
+The ARM64 rebuild and PureDarwin collection build now prepare temporary directories for their SDK links; a supplied
+`NETINC` remains under the caller's control. If an older rebuild left
 `build/netinc` in the checkout, remove that generated directory before installing or using the system wrapper.
 These checks cover the checkout and wrapper directory; external configuration, toolchains and kernel headers used
 by privileged commands also need trusted sources.

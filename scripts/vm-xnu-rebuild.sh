@@ -80,7 +80,9 @@ NATIVE=()
 NETINC=$(mktemp -d /tmp/xnulinux-netinc.XXXXXX)
 trap 'rm -rf -- "$NETINC"' EXIT
 NETSRC="$POC/build/IONetworkingFamily-188"
-mkdir -p "$NETINC/IOKit"
+# Shared with the separate PureDarwin collection build.
+. "$POC/scripts/sdk-netinc.sh"
+xnulinux_prepare_sdk_links "$DVM" "$NETINC" "$have_apple_kc"
 if "$have_apple_kc"; then
   KEXTS=("$POC"/kexts/*/*.json)
   # XnuEthernet uses private SPI declarations from Apple's open-source IONetworkingFamily.
@@ -89,21 +91,6 @@ if "$have_apple_kc"; then
 else
   KEXTS=("$POC/kexts/XnuCPU/XnuCPU.json" "$POC/kexts/XnuDisk/XnuDisk.json" "$POC/kexts/XnuDrm/XnuDrm.json")
 fi
-
-# XnuDisk needs IOStorageFamily headers; the macOS collection also uses HID headers.
-for sdk in "$PWD"/toolchains/sdks/*.sdk; do
-  headers="$sdk/System/Library/Frameworks/Kernel.framework/Headers"
-  [ -f "$headers/IOKit/storage/IOBlockStorageDevice.h" ] || continue
-  if "$have_apple_kc" && [ ! -f "$headers/IOKit/hid/IOHIDDevice.h" ]; then
-    continue
-  fi
-  for family in storage hid hidsystem graphics; do
-    ln -sfn "$headers/IOKit/$family" "$NETINC/IOKit/$family"
-  done
-  ln -sfn "$sdk/usr/include/TargetConditionals.h" "$NETINC/TargetConditionals.h"
-  ln -sfn "$headers/HIDDriverKit" "$NETINC/HIDDriverKit"
-  break
-done
 
 for j in "${KEXTS[@]}"; do
   n=$(basename "$j" .json)

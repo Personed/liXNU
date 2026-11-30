@@ -134,10 +134,11 @@ int xnu_x86_boot_kc_verify_staged(
 	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity)
 {
 	const unsigned char *source = collection, *staged = image;
+	static const unsigned char text_name[16] = "__TEXT";
 	struct xnu_x86_expected_mapping mapping;
 	unsigned long scratch_bytes;
 	xnu_boot_u64 header_bytes;
-	unsigned int count, i, j, header_count = 0;
+	unsigned int count, i, j, header_count = 0, text_count = 0;
 	int err;
 
 	if (!args || !source || !staged || !scratch || !capacity ||
@@ -170,7 +171,10 @@ int xnu_x86_boot_kc_verify_staged(
 	for (i = 0; i < count; i++) {
 		const struct xnu_macho_x86_64_segment *seg = &scratch[i];
 		xnu_boot_u64 offset, k;
+		int is_text = !memcmp(seg->name, text_name, sizeof(text_name));
 
+		if (is_text)
+			text_count++;
 		if (seg->filesize > seg->vmsize)
 			return -EOPNOTSUPP;
 		if (!seg->vmsize)
@@ -178,7 +182,7 @@ int xnu_x86_boot_kc_verify_staged(
 		err = expected_span(&mapping, args, seg->vmaddr, seg->vmsize, 0);
 		if (err)
 			return err;
-		if (!seg->fileoff && seg->filesize >= header_bytes &&
+		if (is_text && !seg->fileoff && seg->filesize >= header_bytes &&
 		    mapping.pa == args->KC_hdrs_vaddr)
 			header_count++;
 		/* Do not accept conflicting source or destination ownership. */
@@ -202,7 +206,7 @@ int xnu_x86_boot_kc_verify_staged(
 			if (staged[(unsigned long)(offset + k)])
 				return -EBADMSG;
 	}
-	return header_count == 1 ? 0 : -ENOEXEC;
+	return header_count == 1 && text_count == 1 ? 0 : -ENOEXEC;
 }
 
 int xnu_x86_boot_kc_prepare(

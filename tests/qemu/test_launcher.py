@@ -5,6 +5,8 @@
 import importlib.util
 import io
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -199,6 +201,21 @@ class QemuLauncherTest(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         command = run.call_args.args[0]
         self.assertEqual(command[command.index("-display") + 1], "none")
+
+    def test_missing_qemu_has_clear_error_with_or_without_graphics(self):
+        missing = Path(self.temp.name) / "qemu-does-not-exist"
+        for extra_args in ([], ["--graphical"]):
+            with self.subTest(graphical=bool(extra_args)):
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), str(self.disk),
+                     "--firmware-code", str(self.firmware_code),
+                     "--firmware-vars", str(self.firmware_vars),
+                     "--qemu", str(missing), *extra_args],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("cannot launch QEMU", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

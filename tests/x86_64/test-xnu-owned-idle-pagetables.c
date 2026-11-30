@@ -99,6 +99,7 @@ enum x86_cpuid_register { eax, ebx, ecx, edx };
 _Static_assert(sizeof(pt_entry_t) == 8, "pinned x86_64 PTE width");
 _Static_assert(NPDPG == PTE_PER_PAGE, "pinned L2 entry count");
 _Static_assert(NPDPTPG == PTE_PER_PAGE, "pinned L3 entry count");
+_Static_assert(K64_MAXMEM == (2ULL << 40), "pinned XNU K64_MAXMEM must be 2 TiB");
 
 static struct linux_hosted_boot_memory linux_hosted_memory;
 static boot_args *kernelBootArgs;
@@ -331,6 +332,8 @@ table_from_entry(pt_entry_t entry, const char *what)
 {
 	uintptr_t address = entry_address(entry);
 	check((entry & INTEL_PTE_VALID) != 0, what);
+	check((entry & INTEL_PTE_PS) == 0,
+	    "page-table link is marked as a large-page leaf");
 	check(address_in_reservation(address, PAGE_SIZE), "page-table link points outside the reservation");
 	return (pt_entry_t *)address;
 }
@@ -531,7 +534,8 @@ static void
 run_physical_memory_limit_refusal(void)
 {
 	reset_case(ARENA_SIZE, arena_start + 8ULL * 1024 * 1024, TEST_HIB_SIZE);
-	kernelBootArgs->PhysicalMemorySize = K64_MAXMEM + PAGE_SIZE;
+	/* Keep this input independent of K64_MAXMEM so the pinned ceiling is tested. */
+	kernelBootArgs->PhysicalMemorySize = (2ULL << 40) + PAGE_SIZE;
 	check(run_idle_expect_panic(), "oversized physical memory was not refused by the development guard");
 	check(strcmp(panic_message, "Installed physical memory exceeds configured maximum.") == 0,
 	    "oversized physical memory hit the wrong fail-closed guard");

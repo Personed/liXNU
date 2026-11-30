@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 set -euo pipefail
+export LC_ALL=C
 
 repo=$(cd "$(dirname "$0")/../.." && pwd -P)
 work=$(mktemp -d)
@@ -33,13 +34,19 @@ int main(void)
 EOF
 
 for profile in old new both; do
-  "${CC:-cc}" -std=c11 -Werror=implicit-function-declaration -fsyntax-only \
+  "${CC:-cc}" -std=c11 -Werror=implicit-function-declaration -fsyntax-only -nostdinc \
     -I "$work/$profile" -I "$repo/xnu-ko" "$work/probe.c"
 done
-if "${CC:-cc}" -std=c11 -Werror=implicit-function-declaration -fsyntax-only \
+if "${CC:-cc}" -std=c11 -Werror=implicit-function-declaration -fsyntax-only -nostdinc \
     -I "$work/missing" -I "$repo/xnu-ko" "$work/probe.c" > "$work/missing.log" 2>&1; then
   echo "CPUID fixture unexpectedly compiled without either declaration" >&2
   exit 1
 fi
-grep -q cpuid "$work/missing.log"
+for symbol in cpuid cpuid_count; do
+  if ! grep -Eq "error: (implicit declaration of function|call to undeclared function).*${symbol}([^[:alnum:]_]|$)" "$work/missing.log"; then
+    cat "$work/missing.log" >&2
+    echo "missing-declaration diagnostic for $symbol was not found" >&2
+    exit 1
+  fi
+done
 echo "old and split Linux CPUID header fixtures passed"

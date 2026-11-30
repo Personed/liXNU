@@ -89,6 +89,8 @@ for cpu in Haswell-v4 EPYC-v4; do
 		grep -Fq "x86-cr3-switch: return verified alias=$alias" "$log"
 		grep -Fq "x86-cr3-switch: abort verified alias=$alias" "$log"
 	done
+	fault_addr=$(printf '0x%x' "$((0xffffff8000000000 + 4096))")
+	test "$(grep -Fc "x86-cr3-switch: private-root #PF return verified alias=0xffffff8000000000 cr2=$fault_addr" "$log")" -eq 1
 done
 run_vm max 2 cr3_probe_reject X86_CR3_SWITCH_VM_REJECT_PASS
 if grep -Eq 'x86-cr3-switch: (switch attempt|(return|abort) verified)' "$stage/qemu-max-2.log"; then

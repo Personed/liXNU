@@ -37,10 +37,17 @@ struct cr3_switch_observation {
 	unsigned long after;
 	u64 first_value;
 	u64 second_value;
+	unsigned long fault_before;
+	unsigned long fault_root;
+	unsigned long fault_cr2;
+	unsigned long fault_after;
+	unsigned long fault_addr;
 };
 
 int x86_cr3_switch_pair(unsigned long first_cr3, unsigned long second_cr3,
 			unsigned long alias, bool abort, struct cr3_switch_observation *out);
+int x86_cr3_fault_private(unsigned long private_cr3, unsigned long fault_addr,
+			  struct cr3_switch_observation *out);
 
 static bool qemu_tcg(void)
 {
@@ -143,6 +150,13 @@ static int find_vacant_linux_pdpt(u64 root_entry, unsigned long alias,
 	return 0;
 }
 
+static bool fault_page_is_absent(struct page **pages, unsigned long fault_addr)
+{
+	const u64 *pt = page_address(pages[PROBE_PT]);
+
+	return READ_ONCE(pt[pte_index(fault_addr)]) == 0;
+}
+
 /*
  * The single possible CPU keeps the copied Linux root stable while the
  * caller disables IRQs and preemption. All original mappings are copied,
@@ -222,6 +236,11 @@ static int run_switch(struct page **first, struct page **second,
 		ret = -EIO;
 		goto out;
 	}
+	if (!fault_page_is_absent(first, alias + PAGE_SIZE) ||
+	    !fault_page_is_absent(second, alias + PAGE_SIZE)) {
+		ret = -EIO;
+		goto out;
+	}
 	pr_info("x86-cr3-switch: switch attempt alias=%#lx\n", alias);
 	ret = x86_cr3_switch_pair(first_raw, second_raw, alias, abort, &obs);
 	/* A live private root must remain owned and must not resume scheduling. */
@@ -235,6 +254,23 @@ static int run_switch(struct page **first, struct page **second,
 	    (linux_pdpt && READ_ONCE(linux_pdpt[pdpt_slot]))) {
 		ret = -EIO;
 		goto out;
+	}
+	if (!abort && alias == CR3_PROBE_KERNEL_ALIAS) {
+		struct cr3_switch_observation fault = {};
+		unsigned long fault_addr = alias + PAGE_SIZE;
+
+		ret = x86_cr3_fault_private(first_raw, fault_addr, &fault);
+		if (ret != -EFAULT || fault.fault_before != saved_raw ||
+		    fault.fault_root != first_raw || fault.fault_cr2 != fault_addr ||
+		    fault.fault_after != saved_raw || fault.fault_addr != fault_addr) {
+			pr_err("x86-cr3-switch: private-root #PF recovery mismatch alias=%#lx status=%d before=%#lx root=%#lx cr2=%#lx after=%#lx expected=%#lx\n",
+			       alias, ret, fault.fault_before, fault.fault_root,
+			       fault.fault_cr2, fault.fault_after, fault_addr);
+			ret = -EIO;
+			goto out;
+		}
+		pr_info("x86-cr3-switch: private-root #PF return verified alias=%#lx cr2=%#lx cr3=%#lx->%#lx\n",
+			alias, fault.fault_cr2, fault.fault_root, fault.fault_after);
 	}
 	ret = 0;
 out:
@@ -258,6 +294,11 @@ static int __init cr3_switch_probe_init(void)
 	static_assert(offsetof(struct cr3_switch_observation, after) == CR3_SWITCH_AFTER);
 	static_assert(offsetof(struct cr3_switch_observation, first_value) == CR3_SWITCH_FIRST_VALUE);
 	static_assert(offsetof(struct cr3_switch_observation, second_value) == CR3_SWITCH_SECOND_VALUE);
+	static_assert(offsetof(struct cr3_switch_observation, fault_before) == CR3_SWITCH_FAULT_BEFORE);
+	static_assert(offsetof(struct cr3_switch_observation, fault_root) == CR3_SWITCH_FAULT_ROOT);
+	static_assert(offsetof(struct cr3_switch_observation, fault_cr2) == CR3_SWITCH_FAULT_CR2);
+	static_assert(offsetof(struct cr3_switch_observation, fault_after) == CR3_SWITCH_FAULT_AFTER);
+	static_assert(offsetof(struct cr3_switch_observation, fault_addr) == CR3_SWITCH_FAULT_ADDR);
 	ret = check_profile();
 	if (ret)
 		return ret;

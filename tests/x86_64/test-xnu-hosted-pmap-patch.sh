@@ -7,6 +7,20 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/osfmk/i386" "$STAGE/osfmk/kdp" "$STAGE/osfmk/x86_64"
 PIN=ac9718fb1af618d5ce8678d0dc6e8a58f252216f
+
+fetch_seed_source() {
+  local file=$1 digest=$2 target="$STAGE/$1"
+  mkdir -p "$(dirname "$target")"
+  if [ -n "${XNU_HOSTED_PMAP_XNU_ROOT:-}" ]; then
+    cp -- "$XNU_HOSTED_PMAP_XNU_ROOT/$file" "$target"
+  else
+    curl --fail --silent --show-error --location --max-time 60 \
+      "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$PIN/$file" -o "$target"
+  fi
+  printf '%s  %s\n' "$digest" "$target" | sha256sum -c -
+}
+
+PRNG_SHA256=584dc0e00b65096c426697b66c029fb0aefe1769e78905d0eafefeb8203a7153
 SOURCE="$STAGE/osfmk/i386/i386_init.c"
 PAL="$STAGE/osfmk/i386/pal_routines.c"
 KDP="$STAGE/osfmk/kdp/kdp_udp.c"
@@ -68,6 +82,7 @@ check_source() {
 }
 
 check_source
+fetch_seed_source osfmk/prng/prng_random.c "$PRNG_SHA256"
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -
 printf '%s  %s\n' 'a26bc6a8911fb64c4e0cec429fcf75b74a2918c5bc1de20fad627565a4152c1c' "$KDP" | sha256sum -c -
 printf '%s  %s\n' 'b20d8f8e277a40962d88b36e08046a3b3ba8fe04c0099fb4d3b79a63cb8e5b26' "$PMAP" | sha256sum -c -
@@ -703,8 +718,43 @@ python3 "$REPO/tests/x86_64/extract-xnu-owned-idle-pmap-functions.py" \
   "$REPO/xnu-ko/x86_64_page_table_audit.c" \
   -o "$STAGE/test-owned-idle-pagetables"
 "$STAGE/test-owned-idle-pagetables"
+
+# Link the pinned ADT parser and seed reader with the patched seed entry points.
+fetch_seed_source pexpert/gen/pe_gen.c 647f11b0602e2bbce2bddf0f5e9249a9530d245833ab0a59884afbb1723efc89
+fetch_seed_source pexpert/gen/device_tree.c 8dccf6192ddaf4c77e504912a44883447a2eae23e3c7f149e0b0997042903614
+fetch_seed_source pexpert/pexpert/device_tree.h 4778156e16addc5cd631be849e6cb72c2eed7c6de6346e3638e5e5756a31e37c
+sed '/^#include /d' "$STAGE/pexpert/pexpert/device_tree.h" > "$STAGE/device-tree.pinned.h"
+sed '/^#include /d' "$STAGE/pexpert/gen/device_tree.c" > "$STAGE/device-tree.pinned.inc"
+python3 - "$STAGE" <<'PY'
+from pathlib import Path
+import sys
+
+stage = Path(sys.argv[1])
+pe = (stage / "pexpert/gen/pe_gen.c").read_text()
+start = pe.index("uint32_t\nPE_get_random_seed(")
+end = pe.index("\n}", start) + len("\n}")
+prng = (stage / "osfmk/prng/prng_random.c").read_text()
+profile = prng[prng.index("#define SEED_SIZE "):prng.index("static uint8_t kprngseed")]
+loader = prng.index("static void\nbootseed_init_bootloader(")
+init = prng.index("static void\nbootseed_init(void)", loader)
+assert "bootseed_init_bootloader(BOOTLOADER_ENTROPY_REQUEST_SIZE, bootloader_rand);" in prng[init:]
+assert "bootseed_init_native(sizeof(native_rand), native_rand);" in prng[init:]
+functions = prng[loader:init].replace("#include <i386/cpuid.h>", "")
+(stage / "boot-seed.pinned.inc").write_text(pe[start:end] + "\n" + profile + functions)
+PY
+for profile in hosted native; do
+  flags=()
+  if [ "$profile" = hosted ]; then flags=(-DXNU_LINUX_HOSTED_PMAP=1); fi
+  "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes \
+    "${flags[@]}" -I"$STAGE" -I"$REPO/xnu-ko" \
+    "$REPO/tests/x86_64/test-xnu-hosted-boot-seed.c" "$REPO/xnu-ko/x86_64_boot_args.c" \
+    -o "$STAGE/test-hosted-boot-seed"
+  "$STAGE/test-hosted-boot-seed"
+done
+
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"
 check_source
+printf '%s  %s\n' "$PRNG_SHA256" "$STAGE/osfmk/prng/prng_random.c" | sha256sum -c -
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -
 printf '%s  %s\n' 'a26bc6a8911fb64c4e0cec429fcf75b74a2918c5bc1de20fad627565a4152c1c' "$KDP" | sha256sum -c -
 printf '%s  %s\n' 'b20d8f8e277a40962d88b36e08046a3b3ba8fe04c0099fb4d3b79a63cb8e5b26' "$PMAP" | sha256sum -c -

@@ -717,12 +717,8 @@ run_valid_case(void)
 	const uintptr_t hib_pa = image_pa + NBPD;
 	const uintptr_t text_pa = image_pa + NBPD / 2;
 	unsigned char *const hib_image = (unsigned char *)hib_pa;
-	const struct {
-		uint32_t properties, children;
-		char key[32];
-		uint32_t value_size;
-		char value[4];
-	} adt = { .properties = 1, .key = "name", .value_size = 2, .value = "/" };
+	unsigned char adt[XNU_X86_HOSTED_SEED_ADT_BYTES];
+	unsigned char seed[XNU_X86_HOSTED_SEED_BYTES];
 	const struct xnu_x86_boot_layout layout = {
 		.carveout_pa = arena_start,
 		.carveout_size = ARENA_SIZE,
@@ -757,7 +753,8 @@ run_valid_case(void)
 		    XNU_X86_PAGE_WRITE, XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER },
 		{ high + layout.boot_args_pa, layout.boot_args_pa, sizeof(args), 0, XNU_X86_PAGE_USER },
 		{ high + input.memory_map_pa, input.memory_map_pa, input.memory_map_size, 0, XNU_X86_PAGE_USER },
-		{ high + input.device_tree_pa, input.device_tree_pa, input.device_tree_size, 0, XNU_X86_PAGE_USER },
+		{ high + input.device_tree_pa, input.device_tree_pa, input.device_tree_size,
+		    XNU_X86_PAGE_WRITE, XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER },
 	};
 	const size_t startup_count = sizeof(startup) / sizeof(startup[0]);
 
@@ -769,11 +766,14 @@ run_valid_case(void)
 	    "rev0 boot args do not describe the planned ADT span");
 	check(xnu_x86_boot_memory_map_build_owned(&args, &layout, map, sizeof(map)) == 0,
 	    "could not build the EFI map for the same reservation");
-	check(xnu_x86_boot_device_tree_validate(&args, &adt, sizeof(adt)) == 0, "invalid fixture ADT");
+	memset(seed, 0xa5, sizeof(seed));
+	check(xnu_x86_boot_device_tree_build_seed(adt, sizeof(adt), seed, sizeof(seed)) == 0,
+	    "could not build the fixture ADT");
+	check(xnu_x86_boot_device_tree_validate(&args, adt, sizeof(adt)) == 0, "invalid fixture ADT");
 	memcpy(&pinned_args, &args, sizeof(pinned_args));
 	memcpy(kernelBootArgs, &pinned_args, sizeof(pinned_args));
 	memcpy((void *)(uintptr_t)args.MemoryMap, map, sizeof(map));
-	memcpy((void *)(uintptr_t)args.deviceTreeP, &adt, sizeof(adt));
+	memcpy((void *)(uintptr_t)args.deviceTreeP, adt, sizeof(adt));
 	memset(hib_image, 0xa5, TEST_HIB_SIZE);
 	const struct xnu_x86_page_table_snapshot boot = verify_bootstrap_tables(&layout, &args);
 	verify_startup_mappings(&boot, startup, startup_count);
@@ -801,7 +801,7 @@ run_valid_case(void)
 	    "generated table allocations do not end at the first conventional EFI page");
 	check(memcmp(kernelBootArgs, &pinned_args, sizeof(pinned_args)) == 0, "boot args were overwritten");
 	check(memcmp((void *)(uintptr_t)args.MemoryMap, map, sizeof(map)) == 0, "EFI map was overwritten");
-	check(memcmp((void *)(uintptr_t)args.deviceTreeP, &adt, sizeof(adt)) == 0, "ADT was overwritten");
+	check(memcmp((void *)(uintptr_t)args.deviceTreeP, adt, sizeof(adt)) == 0, "ADT was overwritten");
 	for (size_t i = 0; i < TEST_HIB_SIZE; i++) {
 		check(hib_image[i] == 0xa5, "__HIB bytes were overwritten");
 	}

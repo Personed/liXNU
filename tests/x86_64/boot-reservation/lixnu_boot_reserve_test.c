@@ -3,6 +3,7 @@
 #include <linux/errno.h>
 #include <linux/completion.h>
 #include <linux/io.h>
+#include <linux/jiffies.h>
 #include <linux/kthread.h>
 #include <linux/lixnu_boot_reserve.h>
 #include <linux/mm.h>
@@ -63,6 +64,121 @@ static int test_concurrent_leases(void)
 	for (i = 0; i < count; i++)
 		if (!attempts[i].result && lixnu_boot_reserve_release(&attempts[i].lease))
 			ret = -EINVAL;
+	return ret;
+}
+
+static int count_guarded_operation(void *context)
+{
+	unsigned int *count = context;
+
+	(*count)++;
+	return 0;
+}
+
+static int fail_guarded_operation(void *context)
+{
+	unsigned int *count = context;
+
+	(*count)++;
+	return -EIO;
+}
+
+struct guarded_race {
+	struct completion start, entered, done;
+	struct lixnu_boot_lease lease;
+	int result;
+	bool finished_early;
+};
+
+static int guarded_race_thread(void *context)
+{
+	struct guarded_race *race = context;
+
+	wait_for_completion(&race->start);
+	complete(&race->entered);
+	race->result = lixnu_boot_reserve_acquire(&race->lease);
+	kthread_complete_and_exit(&race->done, 0);
+}
+
+static int guarded_race_cleanup(void *context)
+{
+	struct guarded_race *race = context;
+
+	complete(&race->start);
+	wait_for_completion(&race->entered);
+	if (wait_for_completion_timeout(&race->done, msecs_to_jiffies(50))) {
+		race->finished_early = true;
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static int test_guarded_finish_race(void)
+{
+	struct guarded_race race = {};
+	struct lixnu_boot_lease lease;
+	struct task_struct *task;
+	int ret;
+
+	init_completion(&race.start);
+	init_completion(&race.entered);
+	init_completion(&race.done);
+	ret = lixnu_boot_reserve_acquire(&lease);
+	if (ret)
+		return ret;
+	task = kthread_run(guarded_race_thread, &race, "lixnu-finish-race");
+	if (IS_ERR(task)) {
+		lixnu_boot_reserve_release(&lease);
+		return PTR_ERR(task);
+	}
+	ret = lixnu_boot_reserve_finish(&lease, guarded_race_cleanup, &race);
+	/* Also unblock the worker if a regression skips the callback entirely. */
+	complete_all(&race.start);
+	if (!race.finished_early)
+		wait_for_completion(&race.done);
+	if (!race.result)
+		lixnu_boot_reserve_release(&race.lease);
+	if (ret)
+		lixnu_boot_reserve_release(&lease);
+	return ret || race.finished_early || race.result ? -EINVAL : 0;
+}
+
+static int test_guarded_operations(void)
+{
+	struct lixnu_boot_lease lease, stale, probe;
+	unsigned int calls = 0;
+	int ret;
+
+	ret = lixnu_boot_reserve_acquire(&lease);
+	if (ret)
+		return ret;
+	stale = lease;
+	stale.generation++;
+	if (lixnu_boot_reserve_run(&lease, NULL, NULL) != -EINVAL ||
+	    lixnu_boot_reserve_run(&stale, count_guarded_operation, &calls) != -ESTALE ||
+	    lixnu_boot_reserve_finish(&stale, count_guarded_operation, &calls) != -ESTALE ||
+	    calls || lixnu_boot_reserve_acquire(&probe) != -EBUSY) {
+		ret = -EINVAL;
+		goto release;
+	}
+	if (lixnu_boot_reserve_run(&lease, count_guarded_operation, &calls) ||
+	    calls != 1 || lixnu_boot_reserve_acquire(&probe) != -EBUSY ||
+	    lixnu_boot_reserve_finish(&lease, fail_guarded_operation, &calls) != -EIO ||
+	    calls != 2 || lixnu_boot_reserve_acquire(&probe) != -EBUSY) {
+		ret = -EINVAL;
+		goto release;
+	}
+	ret = lixnu_boot_reserve_finish(&lease, count_guarded_operation, &calls);
+	if (ret || calls != 3 ||
+	    lixnu_boot_reserve_finish(&lease, count_guarded_operation, &calls) != -ESTALE ||
+	    calls != 3)
+		return -EINVAL;
+	ret = lixnu_boot_reserve_acquire(&probe);
+	if (ret)
+		return ret;
+	return lixnu_boot_reserve_release(&probe);
+release:
+	lixnu_boot_reserve_release(&lease);
 	return ret;
 }
 
@@ -159,6 +275,13 @@ static int __init lixnu_reserve_test_init(void)
 	ret = test_concurrent_leases();
 	if (ret)
 		return ret;
+	ret = test_guarded_operations();
+	if (ret)
+		return ret;
+	ret = test_guarded_finish_race();
+	if (ret)
+		return ret;
+	pr_info("LIXNU_BOOT_RESERVE_GUARDED_PASS stale=refused failed=retained finish=released race=verified\n");
 	pr_info("LIXNU_BOOT_RESERVE_PASS base=%#llx bytes=%llu pages=%lu exclusive=verified concurrent=verified stale=refused\n",
 		(unsigned long long)first.start, (unsigned long long)first.size,
 		(unsigned long)(first.size >> PAGE_SHIFT));

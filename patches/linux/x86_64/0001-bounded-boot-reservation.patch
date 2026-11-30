@@ -12,10 +12,10 @@ index f791898..7199729 100644
  obj-y			+= bootflag.o e820.o
 diff --git a/arch/x86/kernel/lixnu_boot_reserve.c b/arch/x86/kernel/lixnu_boot_reserve.c
 new file mode 100644
-index 0000000..85d0f84
+index 0000000..22912c6
 --- /dev/null
 +++ b/arch/x86/kernel/lixnu_boot_reserve.c
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,171 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Experimental bounded early reservation for the liXNU x86 bootstrap. */
 +#include <linux/errno.h>
@@ -143,7 +143,9 @@ index 0000000..85d0f84
 +}
 +EXPORT_SYMBOL_GPL(lixnu_boot_reserve_acquire);
 +
-+int lixnu_boot_reserve_release(const struct lixnu_boot_lease *lease)
++static int lixnu_boot_reserve_apply(const struct lixnu_boot_lease *lease,
++				    int (*operation)(void *), void *context,
++				    bool finish)
 +{
 +	int ret = 0;
 +
@@ -154,18 +156,43 @@ index 0000000..85d0f84
 +	    lease->size != lixnu_reserve_size ||
 +	    lease->generation != lixnu_reserve_generation)
 +		ret = -ESTALE;
-+	else
-+		lixnu_reserve_held = false;
++	else {
++		if (operation)
++			ret = operation(context);
++		if (!ret && finish)
++			lixnu_reserve_held = false;
++	}
 +	mutex_unlock(&lixnu_reserve_lock);
 +	return ret;
++}
++
++int lixnu_boot_reserve_run(const struct lixnu_boot_lease *lease,
++			   int (*operation)(void *), void *context)
++{
++	if (!operation)
++		return -EINVAL;
++	return lixnu_boot_reserve_apply(lease, operation, context, false);
++}
++EXPORT_SYMBOL_GPL(lixnu_boot_reserve_run);
++
++int lixnu_boot_reserve_finish(const struct lixnu_boot_lease *lease,
++			      int (*cleanup)(void *), void *context)
++{
++	return lixnu_boot_reserve_apply(lease, cleanup, context, true);
++}
++EXPORT_SYMBOL_GPL(lixnu_boot_reserve_finish);
++
++int lixnu_boot_reserve_release(const struct lixnu_boot_lease *lease)
++{
++	return lixnu_boot_reserve_finish(lease, NULL, NULL);
 +}
 +EXPORT_SYMBOL_GPL(lixnu_boot_reserve_release);
 diff --git a/include/linux/lixnu_boot_reserve.h b/include/linux/lixnu_boot_reserve.h
 new file mode 100644
-index 0000000..78ca3cb
+index 0000000..e1a5a72
 --- /dev/null
 +++ b/include/linux/lixnu_boot_reserve.h
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,22 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _LINUX_LIXNU_BOOT_RESERVE_H
 +#define _LINUX_LIXNU_BOOT_RESERVE_H
@@ -180,6 +207,11 @@ index 0000000..78ca3cb
 +};
 +
 +int lixnu_boot_reserve_acquire(struct lixnu_boot_lease *lease);
++/* Operations run under the provider mutex; they must not reenter this API. */
++int lixnu_boot_reserve_run(const struct lixnu_boot_lease *lease,
++			   int (*operation)(void *), void *context);
++int lixnu_boot_reserve_finish(const struct lixnu_boot_lease *lease,
++			      int (*cleanup)(void *), void *context);
 +int lixnu_boot_reserve_release(const struct lixnu_boot_lease *lease);
 +
 +#endif

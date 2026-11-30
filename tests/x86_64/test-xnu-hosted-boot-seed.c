@@ -98,14 +98,13 @@ cchmac(const struct ccdigest_info *info, size_t key_size, const void *key,
 #define CPUID_FEATURE_RDRAND (1ULL << 62)
 #define cpu_pause() ((void)0)
 
-static const uint64_t rdrand_sample = UINT64_C(0x0123456789abcdef);
+static const uint64_t rdrand_first = UINT64_C(0x0123456789abcdef);
 static size_t rdrand_calls;
 
 static uint64_t
 test_rdrand(void)
 {
-	rdrand_calls++;
-	return rdrand_sample;
+	return rdrand_first + rdrand_calls++;
 }
 
 static uint64_t
@@ -173,13 +172,17 @@ main(void)
 	}
 #else
 	const unsigned char zero_block[SEED_SIZE] = { 0 };
+	const size_t samples_per_block = SEED_SIZE / sizeof(rdrand_first);
 
 	assert(cpuid_calls == 2);
-	assert(rdrand_calls == 3 * SEED_SIZE / sizeof(rdrand_sample) * 512);
+	assert(rdrand_calls == 3 * samples_per_block * 512);
 	for (size_t i = 0; i < mixer_calls; i++) {
 		assert(memcmp(mixer_inputs[i], zero_block, SEED_SIZE) == 0);
-		for (size_t j = SEED_SIZE; j < sizeof(mixer_inputs[i]); j += sizeof(rdrand_sample)) {
-			assert(memcmp(&mixer_inputs[i][j], &rdrand_sample, sizeof(rdrand_sample)) == 0);
+		for (size_t j = 0; j < samples_per_block; j++) {
+			uint64_t sample = rdrand_first + (i * samples_per_block + j) * 512;
+			size_t offset = SEED_SIZE + j * sizeof(sample);
+
+			assert(memcmp(&mixer_inputs[i][offset], &sample, sizeof(sample)) == 0);
 		}
 	}
 	assert(memcmp(stored + SEED_SIZE, seed + SEED_SIZE, sizeof(seed) - SEED_SIZE) == 0);

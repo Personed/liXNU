@@ -327,11 +327,13 @@ def inspect_thread_entry(data, image):
             raise AuditError("thread RIP section name is malformed") from error
         result["section_mapping_status"] = "mapped"
     elif len(section_candidates) > 1:
+        result["mapping_status"] = "ambiguous_section"
         result["section_mapping_status"] = "ambiguous"
-        section_file_end = file_offset + segment["filesize"] - delta
+        return result
     else:
+        result["mapping_status"] = "not_in_section"
         result["section_mapping_status"] = "not_in_section"
-        section_file_end = file_offset + segment["filesize"] - delta
+        return result
 
     segment_file_end = segment["fileoff"] + segment["filesize"]
     window_end = min(segment_file_end, section_file_end, len(data))

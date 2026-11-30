@@ -19,16 +19,18 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "boot.pinned.h"
+#include "x86_64_boot_layout.h"
+#include "x86_64_boot_memory_map.h"
+#include "x86_64_boot_ptd.h"
+#include "x86_64_page_table_audit.h"
+
 typedef uint64_t pt_entry_t;
 typedef uint64_t pd_entry_t;
 typedef uint64_t pdpt_entry_t;
 typedef uint64_t pml4_entry_t;
 typedef uint64_t vm_offset_t;
 typedef int boolean_t;
-
-typedef struct {
-	uint64_t PhysicalMemorySize;
-} boot_args;
 
 typedef struct {
 	vm_offset_t vmaddr;
@@ -102,6 +104,27 @@ _Static_assert(sizeof(pt_entry_t) == 8, "pinned x86_64 PTE width");
 _Static_assert(NPDPG == PTE_PER_PAGE, "pinned L2 entry count");
 _Static_assert(NPDPTPG == PTE_PER_PAGE, "pinned L3 entry count");
 _Static_assert(K64_MAXMEM == (2ULL << 40), "pinned XNU K64_MAXMEM must be 2 TiB");
+_Static_assert(sizeof(boot_args) == sizeof(struct xnu_x86_boot_args), "pinned boot_args size");
+_Static_assert(kBootArgsVersion == XNU_X86_BOOT_ARGS_VERSION, "pinned boot_args version");
+_Static_assert(kBootArgsRevision0 == XNU_X86_BOOT_ARGS_REVISION, "pinned boot_args revision");
+_Static_assert(sizeof(EfiMemoryRange) == sizeof(struct xnu_x86_efi_memory_range), "pinned EFI descriptor size");
+#define CHECK_BOOT_OFFSET(field) \
+	_Static_assert(offsetof(boot_args, field) == offsetof(struct xnu_x86_boot_args, field), \
+	    "pinned boot_args offset for " #field)
+CHECK_BOOT_OFFSET(Revision);
+CHECK_BOOT_OFFSET(Version);
+CHECK_BOOT_OFFSET(MemoryMap);
+CHECK_BOOT_OFFSET(MemoryMapSize);
+CHECK_BOOT_OFFSET(MemoryMapDescriptorSize);
+CHECK_BOOT_OFFSET(MemoryMapDescriptorVersion);
+CHECK_BOOT_OFFSET(deviceTreeP);
+CHECK_BOOT_OFFSET(deviceTreeLength);
+CHECK_BOOT_OFFSET(kaddr);
+CHECK_BOOT_OFFSET(ksize);
+CHECK_BOOT_OFFSET(bootMemStart);
+CHECK_BOOT_OFFSET(bootMemSize);
+CHECK_BOOT_OFFSET(PhysicalMemorySize);
+CHECK_BOOT_OFFSET(KC_hdrs_vaddr);
 
 static struct linux_hosted_boot_memory linux_hosted_memory;
 static boot_args *kernelBootArgs;
@@ -152,6 +175,8 @@ void doublemap_init(uint8_t randL3);
 #define TEST_HIB_SIZE (5ULL * 1024 * 1024)
 #define TEST_HIB_TEXT_OFFSET (1ULL * 1024 * 1024)
 #define TEST_HIB_TEXT_SIZE (1ULL * 1024 * 1024)
+/* 506 fixed, 6 physmap, and 5 __HIB table pages in the composed profile. */
+#define REV0_BOOTSTRAP_BYTES (517ULL * PAGE_SIZE)
 /* ceil((2 TiB + 4 GiB MMIO + 3 GiB test offset) / 512 GiB per PML4). */
 #define TEST_MAX_PHYS_PML4_ENTRIES 5
 
@@ -554,17 +579,177 @@ verify_valid_materialization(void)
 }
 
 static void
+verify_bootstrap_tables(const struct xnu_x86_boot_layout *layout,
+    const struct xnu_x86_boot_args *args)
+{
+	const uint64_t high = KVADDR(KERNEL_PML4_INDEX, 0, 0, 0);
+	xnu_boot_u64 *tables = (xnu_boot_u64 *)(uintptr_t)args->kaddr;
+	const struct xnu_x86_page_table_snapshot snapshot = {
+		.entries = tables,
+		.size = (2 + NPGPTD) * PAGE_SIZE,
+		.pa = args->kaddr,
+		.root_pa = args->kaddr,
+		.physical_bits = 32,
+	};
+	const struct xnu_x86_expected_mapping objects[] = {
+		{ layout->boot_args_pa, layout->boot_args_pa, sizeof(*args), 0, XNU_X86_PAGE_USER },
+		{ high + args->MemoryMap, args->MemoryMap, args->MemoryMapSize, 0, XNU_X86_PAGE_USER },
+		{ high + args->deviceTreeP, args->deviceTreeP, args->deviceTreeLength, 0, XNU_X86_PAGE_USER },
+	};
+
+	/* Model the initial table addresses after rebasing, without running start.s. */
+	tables[0] = (args->kaddr + PAGE_SIZE) | INTEL_PTE_VALID | INTEL_PTE_WRITE;
+	tables[KERNEL_PML4_INDEX] = tables[0];
+	for (unsigned int i = 0; i < NPGPTD; i++) {
+		tables[PTE_PER_PAGE + i] = (args->kaddr + (2 + i) * PAGE_SIZE) |
+		    INTEL_PTE_VALID | INTEL_PTE_WRITE;
+	}
+	check(xnu_x86_boot_ptd_build(tables + 2 * PTE_PER_PAGE, XNU_X86_BOOT_PTD_ENTRIES,
+	    layout->carveout_pa, layout->carveout_size) == 0, "could not build the owned BootPTD");
+	check(xnu_x86_page_table_audit(&snapshot, layout->carveout_pa, layout->carveout_size) == 0,
+	    "bootstrap table snapshot failed the strict ownership audit");
+	for (size_t i = 0; i < sizeof(objects) / sizeof(objects[0]); i++) {
+		check(xnu_x86_page_table_check_mapping(&snapshot, layout->carveout_pa,
+		    layout->carveout_size, &objects[i]) == 0, "a bootstrap object is missing or mis-mapped");
+	}
+}
+
+static void
+verify_idle_ranges(uintptr_t first_free, uintptr_t hib_pa)
+{
+	const uint64_t kernel = KVADDR(KERNEL_PML4_INDEX, 0, 0, 0);
+	/* Independent expectations for this fixture's PhysicalMemorySize and entropy. */
+	const uint64_t physmap = KVADDR(KERNEL_KEXTS_INDEX - 1, 3, 0, 0);
+	const uint64_t hib = KVADDR(KERNEL_DBLMAP_PML4_INDEX, 5, 0, 0);
+	const uintptr_t alias_end = first_free + (NKPT + NPGPTD + 2) * PAGE_SIZE;
+	const struct xnu_x86_page_table_snapshot snapshot = {
+		.entries = (const xnu_boot_u64 *)first_free,
+		.size = (uintptr_t)physfree - first_free,
+		.pa = first_free,
+		.root_pa = captured_cr3,
+		.physical_bits = 32,
+	};
+	const struct xnu_x86_page_table_range ranges[] = {
+		{ hib, hib_pa, TEST_HIB_TEXT_OFFSET, PAGE_SIZE, XNU_X86_PAGE_WRITE },
+		{ hib + TEST_HIB_TEXT_OFFSET, hib_pa + TEST_HIB_TEXT_OFFSET,
+		  TEST_HIB_TEXT_SIZE, PAGE_SIZE, XNU_X86_PAGE_EXEC },
+		{ hib + TEST_HIB_TEXT_OFFSET + TEST_HIB_TEXT_SIZE,
+		  hib_pa + TEST_HIB_TEXT_OFFSET + TEST_HIB_TEXT_SIZE,
+		  TEST_HIB_SIZE - TEST_HIB_TEXT_OFFSET - TEST_HIB_TEXT_SIZE, PAGE_SIZE, XNU_X86_PAGE_WRITE },
+		{ physmap + arena_start, arena_start, ARENA_SIZE, NBPD, XNU_X86_PAGE_WRITE },
+		{ kernel + arena_start, arena_start, alias_end - arena_start,
+		  PAGE_SIZE, XNU_X86_PAGE_WRITE | XNU_X86_PAGE_EXEC },
+	};
+	const size_t count = sizeof(ranges) / sizeof(ranges[0]);
+
+	check(xnu_x86_page_table_audit_ranges(&snapshot, arena_start, ARENA_SIZE, ranges, count) == 0,
+	    "generated IdlePML4 does not match the declared kernel, physmap and __HIB ranges");
+	IdlePML4[0] = IdlePML4[KERNEL_PML4_INDEX];
+	check(xnu_x86_page_table_audit_ranges(&snapshot, arena_start, ARENA_SIZE, ranges, count) == -ENOEXEC,
+	    "the idle range audit accepted an undeclared low alias");
+	IdlePML4[0] = 0;
+}
+
+static void
+verify_rev1_refusal(uintptr_t args_pa)
+{
+	kernelBootArgs->Revision = kBootArgsRevision1;
+	kernelBootArgs->KC_hdrs_vaddr = kernelBootArgs->kaddr;
+	panic_armed = true;
+	if (setjmp(panic_target) == 0) {
+		linux_hosted_validate_boot_memory(kernelBootArgs, args_pa);
+		panic_armed = false;
+		fail("hosted boot guard accepted revision 1 with a KC header");
+	}
+	panic_armed = false;
+	check(strcmp(panic_message, "invalid hosted XNU boot memory") == 0, "unexpected revision refusal");
+	check(zero_calls == 0 && idt_remap_calls == 0 && cr3_load_calls == 0,
+	    "revision refusal reached a table allocation or the transition stubs");
+	kernelBootArgs->Revision = kBootArgsRevision0;
+	kernelBootArgs->KC_hdrs_vaddr = 0;
+	panic_message[0] = '\0';
+}
+
+static void
 run_valid_case(void)
 {
-	reset_case(ARENA_SIZE, arena_start + 8ULL * 1024 * 1024, TEST_HIB_SIZE);
+	const uintptr_t image_pa = arena_start + NBPD;
+	const uintptr_t hib_pa = image_pa + NBPD;
+	unsigned char *const hib_image = (unsigned char *)hib_pa;
+	const struct {
+		uint32_t properties, children;
+		char key[32];
+		uint32_t value_size;
+		char value[4];
+	} adt = { .properties = 1, .key = "name", .value_size = 2, .value = "/" };
+	const struct xnu_x86_boot_layout layout = {
+		.carveout_pa = arena_start,
+		.carveout_size = ARENA_SIZE,
+		.boot_args_pa = arena_start + PAGE_SIZE,
+		.bootstrap_bytes = REV0_BOOTSTRAP_BYTES,
+		.hib_bytes = TEST_HIB_SIZE,
+		.idle_kernel_pt_pages = NKPT,
+	};
+	struct xnu_x86_efi_memory_range map[XNU_X86_OWNED_EFI_MAP_ENTRIES];
+	const struct xnu_x86_boot_args_core input = {
+		.command_line = "",
+		.memory_map_pa = arena_start + 2 * PAGE_SIZE,
+		.memory_map_size = sizeof(map),
+		.memory_map_descriptor_size = sizeof(map[0]),
+		.memory_map_descriptor_version = XNU_X86_EFI_DESCRIPTOR_VERSION,
+		.device_tree_pa = arena_start + 3 * PAGE_SIZE,
+		.device_tree_size = sizeof(adt),
+		.kernel_pa = image_pa,
+		.kernel_size = NBPD + TEST_HIB_SIZE + 1,
+		.boot_mem_start = layout.carveout_pa,
+		.boot_mem_size = layout.carveout_size,
+		.physical_memory_size = layout.carveout_size,
+	};
+	struct xnu_x86_boot_args args;
+	boot_args pinned_args;
+
+	reset_case(ARENA_SIZE, hib_pa, TEST_HIB_SIZE);
+	check(xnu_x86_boot_args_build_core(&args, &input) == 0, "could not build rev0 boot args");
+	check(xnu_x86_boot_memory_map_build_owned(&args, &layout, map, sizeof(map)) == 0,
+	    "could not build the EFI map for the same reservation");
+	check(xnu_x86_boot_device_tree_validate(&args, &adt, sizeof(adt)) == 0, "invalid fixture ADT");
+	memcpy(&pinned_args, &args, sizeof(pinned_args));
+	memcpy(kernelBootArgs, &pinned_args, sizeof(pinned_args));
+	memcpy((void *)(uintptr_t)args.MemoryMap, map, sizeof(map));
+	memcpy((void *)(uintptr_t)args.deviceTreeP, &adt, sizeof(adt));
+	memset(hib_image, 0xa5, TEST_HIB_SIZE);
+	verify_bootstrap_tables(&layout, &args);
+
+	const uintptr_t first_free = round_page_64(kernelBootArgs->kaddr + kernelBootArgs->ksize);
+	physfree = (char *)first_free;
+	memset(&linux_hosted_memory, 0, sizeof(linux_hosted_memory));
+	verify_rev1_refusal(layout.boot_args_pa);
 	panic_armed = true;
 	if (setjmp(panic_target) != 0) {
 		panic_armed = false;
-		fail("valid pinned Idle_PTs_init unexpectedly panicked");
+		fprintf(stderr, "valid rev0 composition panicked: %s\n", panic_message);
+		exit(1);
 	}
+	linux_hosted_validate_boot_memory(kernelBootArgs, layout.boot_args_pa);
+	check(linux_hosted_memory.start == layout.carveout_pa &&
+	    linux_hosted_memory.end == layout.carveout_pa + layout.carveout_size,
+	    "XNU did not bind the layout's reservation");
 	Idle_PTs_init();
 	panic_armed = false;
+
+	check((uintptr_t)physfree == first_free + layout.bootstrap_bytes &&
+	    map[1].PhysicalStart == (uintptr_t)physfree &&
+	    map[1].Type == kEfiConventionalMemory,
+	    "generated table allocations do not end at the first conventional EFI page");
+	check(memcmp(kernelBootArgs, &pinned_args, sizeof(pinned_args)) == 0, "boot args were overwritten");
+	check(memcmp((void *)(uintptr_t)args.MemoryMap, map, sizeof(map)) == 0, "EFI map was overwritten");
+	check(memcmp((void *)(uintptr_t)args.deviceTreeP, &adt, sizeof(adt)) == 0, "ADT was overwritten");
+	for (size_t i = 0; i < TEST_HIB_SIZE; i++) {
+		check(hib_image[i] == 0xa5, "__HIB bytes were overwritten");
+	}
 	verify_valid_materialization();
+	verify_idle_ranges(first_free, hib_pa);
+	puts("pinned rev0 boot args, EFI budget, BootPTD and generated IdlePML4 compose in userspace");
 }
 
 static void

@@ -9,6 +9,11 @@ on:
       - tests/x86_64/test-xnu-owned-idle-pagetables.c
       - tests/x86_64/test-xnu-hosted-pmap-patch.sh
       - tests/x86_64/test-xnu-hosted-boot-memory.c
+      - xnu-ko/x86_64_boot_args.*
+      - xnu-ko/x86_64_boot_layout.*
+      - xnu-ko/x86_64_boot_memory_map.*
+      - xnu-ko/x86_64_boot_ptd.*
+      - xnu-ko/x86_64_page_table_audit.*
   push:
     branches: [main]
     paths:
@@ -18,6 +23,11 @@ on:
       - tests/x86_64/test-xnu-owned-idle-pagetables.c
       - tests/x86_64/test-xnu-hosted-pmap-patch.sh
       - tests/x86_64/test-xnu-hosted-boot-memory.c
+      - xnu-ko/x86_64_boot_args.*
+      - xnu-ko/x86_64_boot_layout.*
+      - xnu-ko/x86_64_boot_memory_map.*
+      - xnu-ko/x86_64_boot_ptd.*
+      - xnu-ko/x86_64_page_table_audit.*
 
 permissions:
   contents: read

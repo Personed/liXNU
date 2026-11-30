@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: APSL-2.0
 #include "x86_64_boot_memory_map.h"
+#include "x86_64_boot_layout.h"
 
 #ifdef __KERNEL__
 #include <linux/errno.h>
@@ -12,11 +13,53 @@
 /* Pinned XNU boot.h, efi.h, i386_lowmem.h and pmap.h. */
 #define EFI_RESERVED_MEMORY 0U
 #define EFI_CONVENTIONAL_MEMORY 7U
-#define EFI_DESCRIPTOR_VERSION 1U
 #define EFI_PAGE_SHIFT 12U
 #define EFI_PAGE_SIZE (1U << EFI_PAGE_SHIFT)
 #define EFI_XNU_LOWMEM_PAGES 3U
 #define EFI_XNU_MAX_DESCRIPTORS 128U
+
+int xnu_x86_boot_memory_map_build_owned(const struct xnu_x86_boot_args *args,
+					const struct xnu_x86_boot_layout *layout,
+					void *map, unsigned long map_size)
+{
+	struct xnu_x86_efi_memory_range ranges[XNU_X86_OWNED_EFI_MAP_ENTRIES];
+	xnu_boot_u64 owned_end, image_end, first_usable;
+	int err;
+
+	if (!map || map_size != sizeof(ranges))
+		return -EINVAL;
+	err = xnu_x86_boot_layout_validate(args, layout);
+	if (err)
+		return err;
+	if (args->MemoryMapSize != sizeof(ranges) ||
+	    args->MemoryMapDescriptorSize != sizeof(ranges[0]))
+		return -ENOEXEC;
+
+	/* Layout validation bounds both additions and aligns the budget. */
+	owned_end = layout->carveout_pa + layout->carveout_size;
+	image_end = (xnu_boot_u64)args->kaddr + args->ksize;
+	first_usable = (image_end + EFI_PAGE_SIZE - 1) & ~(xnu_boot_u64)(EFI_PAGE_SIZE - 1);
+	first_usable += layout->bootstrap_bytes;
+	if (first_usable >= owned_end)
+		return -ERANGE;
+
+	ranges[0] = (struct xnu_x86_efi_memory_range) {
+		.Type = EFI_RESERVED_MEMORY,
+		.PhysicalStart = layout->carveout_pa,
+		.NumberOfPages = (first_usable - layout->carveout_pa) >> EFI_PAGE_SHIFT,
+	};
+	ranges[1] = (struct xnu_x86_efi_memory_range) {
+		.Type = EFI_CONVENTIONAL_MEMORY,
+		.PhysicalStart = first_usable,
+		.NumberOfPages = (owned_end - first_usable) >> EFI_PAGE_SHIFT,
+	};
+	err = xnu_x86_boot_memory_map_validate_owned(args, ranges, sizeof(ranges),
+						    layout->carveout_pa, owned_end, first_usable);
+	if (err)
+		return err;
+	memcpy(map, ranges, sizeof(ranges));
+	return 0;
+}
 
 int xnu_x86_boot_memory_map_validate_owned(const struct xnu_x86_boot_args *args,
 					   const void *map, unsigned long map_size,
@@ -40,7 +83,7 @@ int xnu_x86_boot_memory_map_validate_owned(const struct xnu_x86_boot_args *args,
 	err = xnu_x86_boot_memory_map_validate(args, map, map_size);
 	if (err)
 		return err;
-	if (args->MemoryMapDescriptorVersion != EFI_DESCRIPTOR_VERSION)
+	if (args->MemoryMapDescriptorVersion != XNU_X86_EFI_DESCRIPTOR_VERSION)
 		return -EOPNOTSUPP;
 
 	for (offset = 0; offset < map_size; offset += args->MemoryMapDescriptorSize) {

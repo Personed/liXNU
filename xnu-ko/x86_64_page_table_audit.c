@@ -29,6 +29,13 @@ struct leaf_span {
 	xnu_boot_u64 size;
 };
 
+struct range_walk {
+	const struct xnu_x86_page_table_range *ranges;
+	size_t count;
+	size_t index;
+	xnu_boot_u64 offset;
+};
+
 struct audit {
 	const struct xnu_x86_page_table_snapshot *snapshot;
 	xnu_boot_u64 owned_pa;
@@ -39,6 +46,7 @@ struct audit {
 	struct leaf_span *leaves;
 	size_t leaf_count;
 	size_t leaf_capacity;
+	struct range_walk *layout;
 };
 
 static void *audit_calloc(size_t count, size_t size)
@@ -84,6 +92,33 @@ static int record_leaf(struct audit *audit, xnu_boot_u64 pa, xnu_boot_u64 size)
 	audit->leaves[audit->leaf_count].pa = pa;
 	audit->leaves[audit->leaf_count].size = size;
 	audit->leaf_count++;
+	return 0;
+}
+
+static int match_leaf(struct range_walk *layout, xnu_boot_u64 va,
+		      xnu_boot_u64 pa, xnu_boot_u64 size, unsigned int permissions)
+{
+	const struct xnu_x86_page_table_range *range;
+	xnu_boot_u64 expected_va;
+
+	if (layout->index == layout->count)
+		return -ENOEXEC;
+	range = &layout->ranges[layout->index];
+	expected_va = range->va + layout->offset;
+	if (va > expected_va)
+		return -ENOENT;
+	if (va < expected_va || size != range->leaf_size)
+		return -ENOEXEC;
+	if (pa != range->pa + layout->offset)
+		return -ERANGE;
+	if (permissions != range->permissions)
+		return -EPERM;
+
+	layout->offset += size;
+	if (layout->offset == range->size) {
+		layout->index++;
+		layout->offset = 0;
+	}
 	return 0;
 }
 
@@ -134,10 +169,23 @@ static int decode_entry(const struct audit *audit, xnu_boot_u64 entry,
 	return 0;
 }
 
-static int walk(struct audit *audit, xnu_boot_u64 table_pa, unsigned int level,
-		xnu_boot_u64 *path, unsigned int depth)
+static unsigned int restrict_permissions(unsigned int permissions, xnu_boot_u64 entry)
+{
+	if (!(entry & PTE_WRITE))
+		permissions &= ~XNU_X86_PAGE_WRITE;
+	if (entry & PTE_NX)
+		permissions &= ~XNU_X86_PAGE_EXEC;
+	if (!(entry & PTE_USER))
+		permissions &= ~XNU_X86_PAGE_USER;
+	return permissions;
+}
+
+static int walk(struct audit *audit, xnu_boot_u64 table_pa, xnu_boot_u64 *path,
+		unsigned int depth, xnu_boot_u64 table_va, unsigned int permissions)
 {
 	const xnu_boot_u64 *table;
+	const unsigned int level = 4 - depth;
+	const unsigned int shift = 12 + 9 * (level - 1);
 	unsigned int i;
 	int err;
 
@@ -152,19 +200,28 @@ static int walk(struct audit *audit, xnu_boot_u64 table_pa, unsigned int level,
 
 	for (i = 0; i < PT_ENTRIES; i++) {
 		xnu_boot_u64 entry = table[i];
-		xnu_boot_u64 pa, size;
+		xnu_boot_u64 va, pa, size;
+		unsigned int effective;
 
 		if (!entry)
 			continue;
 		err = decode_entry(audit, entry, level, &pa, &size);
 		if (err)
 			return err;
+		va = table_va | ((xnu_boot_u64)i << shift);
+		/* Sign extend bit 47 at the top level, before descending. */
+		if (!depth && i >= PT_ENTRIES / 2)
+			va |= 0xffffULL << 48;
+		effective = restrict_permissions(permissions, entry);
 		if (!size) {
-			err = walk(audit, pa, level - 1, path, depth + 1);
+			err = walk(audit, pa, path, depth + 1, va, effective);
 			if (err)
 				return err;
 		} else {
-			err = record_leaf(audit, pa, size);
+			if (audit->layout)
+				err = match_leaf(audit->layout, va, pa, size, effective);
+			else
+				err = record_leaf(audit, pa, size);
 			if (err)
 				return err;
 			audit->mapped = true;
@@ -219,7 +276,7 @@ int xnu_x86_page_table_audit(const struct xnu_x86_page_table_snapshot *snapshot,
 	err = init_audit(&audit, snapshot, owned_pa, owned_bytes, 1);
 	if (err)
 		return err;
-	err = walk(&audit, snapshot->root_pa, 4, path, 0);
+	err = walk(&audit, snapshot->root_pa, path, 0, 0, ALL_PERMISSIONS);
 	if (!err)
 		err = audit.mapped ? 0 : -ENOEXEC;
 	audit_free(audit.leaves);
@@ -248,12 +305,7 @@ static int lookup(struct audit *audit, xnu_boot_u64 va, xnu_boot_u64 *pa,
 		err = decode_entry(audit, entry, level, &table_pa, &size);
 		if (err)
 			return err;
-		if (!(entry & PTE_WRITE))
-			*permissions &= ~XNU_X86_PAGE_WRITE;
-		if (entry & PTE_NX)
-			*permissions &= ~XNU_X86_PAGE_EXEC;
-		if (!(entry & PTE_USER))
-			*permissions &= ~XNU_X86_PAGE_USER;
+		*permissions = restrict_permissions(*permissions, entry);
 		if (size) {
 			xnu_boot_u64 offset = va & (size - 1);
 
@@ -272,6 +324,44 @@ static bool canonical_span(xnu_boot_u64 va, xnu_boot_u64 size)
 	return size && size - 1 <= ~(xnu_boot_u64)0 - va &&
 	       (half == 0 || half == 0x1ffff) &&
 	       (va + (size - 1)) >> 47 == half;
+}
+
+int xnu_x86_page_table_audit_ranges(
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	xnu_boot_u64 owned_pa, xnu_boot_u64 owned_bytes,
+	const struct xnu_x86_page_table_range *ranges, size_t range_count)
+{
+	struct range_walk layout = { .ranges = ranges, .count = range_count };
+	xnu_boot_u64 path[4];
+	struct audit audit;
+	size_t i;
+	int err;
+
+	if (!ranges || !range_count)
+		return -EINVAL;
+	err = init_audit(&audit, snapshot, owned_pa, owned_bytes, 0);
+	if (err)
+		return err;
+	for (i = 0; i < range_count; i++) {
+		const struct xnu_x86_page_table_range *range = &ranges[i];
+
+		if ((range->leaf_size != PT_BYTES && range->leaf_size != PT_LARGE_BYTES) ||
+		    !canonical_span(range->va, range->size) ||
+		    ((range->va | range->pa | range->size) & (range->leaf_size - 1)) ||
+		    (range->permissions & ~ALL_PERMISSIONS))
+			return -EINVAL;
+		if (i && (range->va < ranges[i - 1].va ||
+			  range->va - ranges[i - 1].va < ranges[i - 1].size))
+			return -EINVAL;
+		if (!span_contains(owned_pa, owned_bytes, range->pa, range->size))
+			return -ERANGE;
+	}
+
+	audit.layout = &layout;
+	err = walk(&audit, snapshot->root_pa, path, 0, 0, ALL_PERMISSIONS);
+	if (err)
+		return err;
+	return layout.index == layout.count ? 0 : -ENOENT;
 }
 
 int xnu_x86_page_table_check_mapping(

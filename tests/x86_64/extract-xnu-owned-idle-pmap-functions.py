@@ -10,6 +10,7 @@ from pathlib import Path
 
 
 FUNCTIONS = (
+    ("linux_hosted_validate_boot_memory", r"static\s+void\s+linux_hosted_validate_boot_memory\s*\(\s*const\s+boot_args\s*\*\s*args\s*,\s*uintptr_t\s+args_pa\s*\)\s*\{"),
     ("ALLOCPAGES", r"static\s+void\s*\*\s*ALLOCPAGES\s*\(\s*int\s+npages\s*\)\s*\{"),
     ("fillkpt", r"static\s+void\s+fillkpt\s*\(\s*pt_entry_t\s*\*\s*base\s*,\s*int\s+prot\s*,\s*uintptr_t\s+src\s*,\s*int\s+index\s*,\s*int\s+count\s*\)\s*\{"),
     ("physmap_init_L2", r"static\s+int\s+physmap_init_L2\s*\(\s*uint64_t\s*\*\s*physStart\s*,\s*pt_entry_t\s*\*\s*\*\s*l2ptep\s*\)\s*\{"),
@@ -121,6 +122,14 @@ def main() -> int:
     source = source_path.read_text()
     patched_pmap = patched_pmap_path.read_text()
     verify_pinned_pmap(pinned_pmap_path)
+    vstart = extract_function(
+        source, "vstart", r"void\s+vstart\s*\(\s*vm_offset_t\s+boot_args_start\s*\)\s*\{"
+    )
+    guard = vstart.find("linux_hosted_validate_boot_memory(")
+    rebase = vstart.find("i386_slide_and_rebase_image(")
+    idle = vstart.find("Idle_PTs_init();")
+    if not 0 <= guard < rebase < idle:
+        raise ValueError("vstart must validate hosted boot memory before rebase and idle table construction")
     source_functions = [extract_function(source, name, signature) for name, signature in FUNCTIONS]
     pmap_functions = [
         extract_function(patched_pmap, name, signature)
@@ -129,6 +138,7 @@ def main() -> int:
     extracted = source_functions + pmap_functions
     by_name = dict(zip((name for name, _ in FUNCTIONS), source_functions, strict=True))
     required_guards = {
+        "linux_hosted_validate_boot_memory": "linux_hosted_boot_memory_init",
         "ALLOCPAGES": "linux_hosted_boot_allocate",
         "physmap_init_L2": "linux_hosted_boot_contains",
         "doublemap_init": "linux_hosted_boot_contains",

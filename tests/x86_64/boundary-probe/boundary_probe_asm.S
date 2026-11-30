@@ -132,6 +132,7 @@ SYM_FUNC_START(x86_boundary_probe_inner)
 	jnz x86_boundary_probe_abort_stop
 	.globl x86_boundary_probe_normal_stop
 x86_boundary_probe_normal_stop:
+	ENDBR
 	movq %rsp, BP_OFF_STOP_RSP(%rdi)
 	leaq x86_boundary_probe_normal_stop(%rip), %r11
 	movq %r11, BP_OFF_STOP_RIP(%rdi)
@@ -171,6 +172,7 @@ x86_boundary_probe_normal_stop:
 	jmp .Lreturn_with_changed_flags
 	.globl x86_boundary_probe_shutdown_halt_stop
 x86_boundary_probe_shutdown_halt_stop:
+	ENDBR
 	movq %rsp, BP_OFF_STOP_RSP(%rdi)
 	leaq x86_boundary_probe_shutdown_halt_stop(%rip), %r11
 	movq %r11, BP_OFF_STOP_RIP(%rdi)
@@ -178,6 +180,7 @@ x86_boundary_probe_shutdown_halt_stop:
 	jmp .Lreturn_with_changed_flags
 	.globl x86_boundary_probe_shutdown_restart_stop
 x86_boundary_probe_shutdown_restart_stop:
+	ENDBR
 	movq %rsp, BP_OFF_STOP_RSP(%rdi)
 	leaq x86_boundary_probe_shutdown_restart_stop(%rip), %r11
 	movq %r11, BP_OFF_STOP_RIP(%rdi)
@@ -185,6 +188,7 @@ x86_boundary_probe_shutdown_restart_stop:
 	jmp .Lreturn_with_changed_flags
 	.globl x86_boundary_probe_abort_stop
 x86_boundary_probe_abort_stop:
+	ENDBR
 	movq %rsp, BP_OFF_STOP_RSP(%rdi)
 	leaq x86_boundary_probe_abort_stop(%rip), %r11
 	movq %r11, BP_OFF_STOP_RIP(%rdi)

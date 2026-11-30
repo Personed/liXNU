@@ -1,10 +1,12 @@
-name: Tahoe Intel OTA inventory
+name: Tahoe OTA and AMD compatibility inventory
 
 on:
   pull_request:
     paths:
       - ".github/workflows/x86_64-tahoe-ota-audit.yml"
       - "scripts/x86_64/audit-tahoe-ota.py"
+      - "tests/x86_64/test-audit-amd-vanilla.py"
+      - "docs/x86_64-amd-vanilla-compatibility-audit.md"
       - "scripts/x86_64/audit-tahoe-system-volume.py"
       - "scripts/x86_64/inspect_bootkc_fixups.py"
       - "tests/x86_64/test-audit-tahoe-ota.py"
@@ -43,6 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/x86_64/test-audit-tahoe-ota.py
+      - run: python3 tests/x86_64/test-audit-amd-vanilla.py
       - run: tests/x86_64/test-fileset-member-audit.sh
       - run: python3 tests/x86_64/test-inspect-bootkc-fixups.py
       - run: python3 tests/x86_64/test-plan-bootkc-stage.py
@@ -54,6 +57,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the pinned AMD_Vanilla patch inventory
+        run: |
+          set -euo pipefail
+          patches="$RUNNER_TEMP/amd-vanilla-patches.plist"
+          curl -fsSL --retry 3 \
+            https://raw.githubusercontent.com/AMD-OSX/AMD_Vanilla/eaf52ef292abf4ebec899df6d48626569ba50cc6/patches.plist \
+            -o "$patches"
+          printf '%s  %s\n' \
+            4bc820109b3d020c3c547fa23c49e0098e4f4a2c625ed6184dd54e390e84e1ab \
+            "$patches" | shasum -a 256 --check --status
       - name: Build the read-only fileset inspector
         run: |
           cc -std=c11 -Wall -Wextra -Werror \
@@ -71,6 +84,7 @@ jobs:
             --require-entry-window \
             --audit-fileset-members \
             --require-pinned-fileset-nlist-counts \
+            --amd-vanilla-patches "$RUNNER_TEMP/amd-vanilla-patches.plist" \
             --rehearse-staging \
             --base-system-root / \
             | tee "$RUNNER_TEMP/tahoe-intel-ota.json"

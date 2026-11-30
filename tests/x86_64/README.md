@@ -110,13 +110,14 @@ The boundary probe builds a separate test module and boots it only in a disposab
 assembly call on each requested online CPU via `work_on_cpu`, switches to a temporary stack with low/high canaries,
 deliberately clobbers callee-saved GPRs and RFLAGS, and checks normal and software-abort returns. Kernel snapshots
 compare task/CPU identity, task stack bounds/RSP, CR3 root plus PCID, FS/GS/KERNEL_GS bases, preemption/IRQ state and
-XCR0. The preemption-count check is nonzero only when the kernel is built with `CONFIG_PREEMPT_COUNT`; all builds still
-compare its before/after value. The shim entry uses the SysV 16-byte stack rule; the Linux kernel call frame is checked
+XCR0. They also compare EFER, STAR, LSTAR and FMASK. The probe compares SYSENTER CS, EIP and ESP on CPUs advertising
+SEP and records the availability for each CPU. The preemption-count check is nonzero only when the kernel is built
+with `CONFIG_PREEMPT_COUNT`. All builds compare its before/after value. The shim entry uses the SysV 16-byte stack rule; the Linux kernel call frame is checked
 for bounds and restoration without imposing that user ABI on internal kernel calls. Userspace captures and compares
 the full standard XSAVE image for all XCR0-enabled user components around the raw ioctl syscall. The probe deliberately
 seeds and overwrites x87 ST(0), the x87 control word, MXCSR, and YMM0–YMM7. Other enabled user components have passive
 before/after comparison. The test also checks Linux syscalls before and after each ioctl. The VM must unload both modules and
-power off cleanly. TCG runs on every CI attempt; the script adds a KVM run when
+power off cleanly. CI runs TCG with SEP enabled and masked to exercise both SYSENTER paths. The script adds a KVM run when
 `/dev/kvm` and host XSAVE/AVX are available. On a local host whose QEMU is older than 8.2,
 setting `X86_BOUNDARY_ALLOW_KVM_ONLY=1` skips the unsupported TCG profile and instead requires
 the KVM/host run. That explicit fallback is complementary local validation only; it is not a

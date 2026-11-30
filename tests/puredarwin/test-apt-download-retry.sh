@@ -18,7 +18,12 @@ fi
 count=$((count + 1))
 printf '%s\n' "$count" > "$APT_CALLS_FILE"
 printf '%s\n' "$@" > "$APT_LAST_ARGS_FILE"
+if [ "$count" -gt 1 ] && [ -e downloaded-package.deb ]; then
+  echo "previously downloaded package was not cleared before retry" >&2
+  exit 99
+fi
 if [ "$count" -le "$APT_FAIL_COUNT" ]; then
+  : > downloaded-package.deb
   : > "partial-$count.deb.partial"
   exit 100
 fi

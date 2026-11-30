@@ -171,6 +171,16 @@ class TahoeHibSectionPairTests(unittest.TestCase):
         self.assertNotIn("window_sha256", entry)
         self.assertEqual(report["entry_comparison"]["common_prefix_bytes"], 0)
 
+    def test_does_not_fingerprint_segment_bytes_outside_a_section(self):
+        image = make_bootkc(outer_bytes=b"O" * 64, outer_rip=0xFFFFFF8000100020)
+        parsed = AUDIT.parse_macho(image, 0, AUDIT.MH_FILESET)
+        parsed["segments"][0]["sections"][0]["size"] = 16
+        entry = AUDIT.inspect_thread_entry(image, parsed)
+        self.assertEqual(entry["mapping_status"], "not_in_section")
+        self.assertEqual(entry["section_mapping_status"], "not_in_section")
+        self.assertNotIn("file_offset", entry)
+        self.assertNotIn("window_sha256", entry)
+
     def test_reports_unsupported_malformed_and_duplicate_thread_state(self):
         cases = [
             ([_thread_command(0, flavor=99)], "unsupported"),

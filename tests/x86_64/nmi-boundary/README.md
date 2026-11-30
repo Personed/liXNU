@@ -18,8 +18,9 @@ The runner boots a Linux-root control and a separate private-root profile. The p
 one possible CPU, four-level paging and a plain physical CR3 without PCID, PTI, LAM or memory encryption. It copies
 the active Linux PML4 into one owned page with IRQs and preemption disabled. All mappings, including the Linux
 NMI handler and its stack, remain identical. The module checks for the copied root in the callback and after
-the shim returns from IRET. It reports the CR3 read at that point, then restores and reads back the original
-Linux CR3 before releasing the page.
+the shim returns from IRET. The log's `cr3=` tuple is ordered `before/callback/return/after`: the root before the
+NMI window, inside the callback, after the return shim, and after restoring Linux's root. The module restores and
+reads back the original Linux CR3 before releasing the page.
 
 The test leaves Linux's IDT installed. It compares the IDTR base and limit before, inside, and after the callback; checks
 the callback's Linux NMI type, CPU, RIP window, saved GPRs, RSP and RFLAGS; checks the shim's post-`iretq` GPRs, RSP and

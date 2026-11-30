@@ -543,7 +543,11 @@ if (( index == 0 )); then
   exit 1
 fi
 if [[ -n ${BOOTKC_STAGED_IMAGE:-} || -n $manifest_profile ]]; then
-  expected_errors=(-2 -22)
+  expected_errors=()
+  if [[ $skip_real_generic_negative_cases != 1 ]]; then
+    expected_errors+=(-2)
+  fi
+  expected_errors+=(-22)
   if [[ $manifest_profile == real ]]; then
     expected_errors+=(-5)
   fi

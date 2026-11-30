@@ -190,6 +190,8 @@ int main(int argc, char **argv)
 		.device_tree_size = 48,
 		.kernel_pa = IMAGE_PA,
 		.kernel_size = IMAGE_BYTES,
+		.boot_mem_start = OWNED_PA,
+		.boot_mem_size = OWNED_BYTES,
 		.physical_memory_size = OWNED_BYTES,
 	};
 	struct xnu_macho_x86_64_info observed_layout, changed;

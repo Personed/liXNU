@@ -9,7 +9,7 @@
 #include "x86_64_boot_memory_map.h"
 
 #define PAGE_SIZE 4096ULL
-#define OWNED_START 0x100000ULL
+#define OWNED_START 0x200000ULL
 #define FIRST_USABLE (OWNED_START + 4 * PAGE_SIZE)
 #define OWNED_END (FIRST_USABLE + 260 * PAGE_SIZE)
 #define MAP_STRIDE (sizeof(struct xnu_x86_efi_memory_range) + 8)
@@ -129,10 +129,12 @@ static void test_region_capacity(void)
 static void test_build_owned(void)
 {
 	const uint64_t bootstrap_bytes = 0x210000;
+	const uint64_t owned_bytes = 0x400000;
 	const uint64_t conventional_pa = OWNED_START + 5 * PAGE_SIZE + bootstrap_bytes;
 	const struct xnu_x86_efi_memory_range expected[] = {
 		descriptor(0, OWNED_START, (conventional_pa - OWNED_START) / PAGE_SIZE),
-		descriptor(7, conventional_pa, 1),
+		descriptor(7, conventional_pa,
+			   (OWNED_START + owned_bytes - conventional_pa) / PAGE_SIZE),
 	};
 	const struct xnu_x86_boot_args_core core = {
 		.command_line = "",
@@ -144,11 +146,13 @@ static void test_build_owned(void)
 		.device_tree_size = PAGE_SIZE,
 		.kernel_pa = OWNED_START + 3 * PAGE_SIZE,
 		.kernel_size = PAGE_SIZE + 1,
-		.physical_memory_size = conventional_pa - OWNED_START + PAGE_SIZE,
+		.boot_mem_start = OWNED_START,
+		.boot_mem_size = owned_bytes,
+		.physical_memory_size = owned_bytes,
 	};
 	struct xnu_x86_boot_layout layout = {
 		.carveout_pa = OWNED_START,
-		.carveout_size = core.physical_memory_size,
+		.carveout_size = core.boot_mem_size,
 		.boot_args_pa = OWNED_START,
 		.bootstrap_bytes = bootstrap_bytes,
 		.hib_bytes = PAGE_SIZE,
@@ -165,17 +169,17 @@ static void test_build_owned(void)
 	assert(memcmp(map + 1, expected, sizeof(expected)) == 0);
 	assert(map[0] == 0xa5 && map[sizeof(map) - 1] == 0xa5);
 	assert(xnu_x86_boot_memory_map_validate_owned(&args, map + 1, sizeof(expected),
-						     OWNED_START, conventional_pa + PAGE_SIZE,
+						     OWNED_START, OWNED_START + owned_bytes,
 						     conventional_pa) == 0);
 
 	memset(map + 1, 0x5a, sizeof(expected));
 	memcpy(original, map, sizeof(map));
 	assert(xnu_x86_boot_memory_map_build_owned(&args, &layout, map + 1,
 						   sizeof(expected) - 1) == -EINVAL);
-	layout.carveout_size -= PAGE_SIZE;
+	layout.bootstrap_bytes = 0x3fb000; /* Leaves no conventional pages in the 4 MiB reservation. */
 	assert(xnu_x86_boot_memory_map_build_owned(&args, &layout, map + 1,
 						   sizeof(expected)) == -ERANGE);
-	layout.carveout_size += PAGE_SIZE;
+	layout.bootstrap_bytes = bootstrap_bytes;
 	args.MemoryMapSize = sizeof(expected[0]);
 	assert(xnu_x86_boot_memory_map_build_owned(&args, &layout, map + 1,
 						   sizeof(expected)) == -ENOEXEC);

@@ -88,11 +88,9 @@ def parse_macho(data, header_offset, expected_filetype):
             expected_size = SEGMENT_COMMAND_64_BYTES + nsects * SECTION_64_BYTES
             if expected_size != command_size:
                 raise AuditError("LC_SEGMENT_64 section array does not fill cmdsize")
-            # Other segments are parsed for command structure only. Some fileset
-            # members share the collection's file-offset space, so artifact
-            # bounds are checked later for the selected __HIB,__text range.
-            if filesize > vmsize:
-                raise AuditError("LC_SEGMENT_64 file-backed extent exceeds its virtual extent")
+            # Segment extents outside the selected __HIB,__text section are not
+            # part of this byte-comparison evidence. find_hib_text() validates
+            # that section against its own virtual, file-backed, and artifact ranges.
             sections = []
             section_cursor = cursor + SEGMENT_COMMAND_64_BYTES
             for _section_index in range(nsects):

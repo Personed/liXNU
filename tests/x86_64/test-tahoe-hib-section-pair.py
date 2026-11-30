@@ -57,10 +57,11 @@ def _macho(filetype, commands, total_size):
 
 
 def make_kdk(section_bytes=b"K" * 16, section_offset=0x400,
-             segment_fileoff=0x400, flags=None, initprot=3):
+             segment_fileoff=0x400, flags=None, initprot=3,
+             segment_vmsize=0x1000):
     vmaddr = 0xFFFFFF8000100000
     command = _segment(
-        "__HIB", vmaddr, 0x1000, segment_fileoff, len(section_bytes),
+        "__HIB", vmaddr, segment_vmsize, segment_fileoff, len(section_bytes),
         [_section("__HIB", vmaddr, len(section_bytes), section_offset, flags)],
         initprot=initprot,
     )
@@ -83,7 +84,7 @@ def make_bootkc(outer_bytes=b"O" * 16, member_bytes=b"K" * 16,
     entry = _fileset_entry(entry_id, 0x1000)
     commands = [outer_segment]
     if unrelated_segment:
-        commands.append(_segment("__LINKEDIT", 0x1000, 0x2000, 0x3000, 0x1000, []))
+        commands.append(_segment("__LINKEDIT", 0x1000, 0x800, 0x3000, 0x1000, []))
     commands.append(entry)
     outer = bytearray(_macho(AUDIT.MH_FILESET, commands, 0x2000))
     nested_segment = _segment(
@@ -147,6 +148,10 @@ class TahoeHibSectionPairTests(unittest.TestCase):
             report["artifacts"]["ota_bootkc_release"]["outer_hib_text"]["size_bytes"],
             16,
         )
+
+    def test_rejects_hib_section_outside_its_virtual_segment(self):
+        with self.assertRaisesRegex(AUDIT.AuditError, "virtual range exceeds its segment"):
+            self.inspect(kdk=make_kdk(segment_vmsize=8))
 
     def test_rejects_missing_com_apple_kernel_member(self):
         with self.assertRaisesRegex(AUDIT.AuditError, "exactly one com.apple.kernel"):

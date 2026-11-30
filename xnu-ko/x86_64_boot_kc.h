@@ -110,3 +110,19 @@ int xnu_x86_boot_kc_validate_primary_target(
 	unsigned int segment_count, xnu_boot_u64 collection_bytes,
 	xnu_boot_u64 encoded_word, xnu_boot_u64 access_bytes,
 	unsigned int permissions);
+
+#define XNU_X86_BOOT_KC_MAX_CHAIN_PAGES 1000000ULL
+#define XNU_X86_BOOT_KC_MAX_CHAIN_WORDS 1000000ULL
+/* Validate format-11 primary chains and supervisor-writable fixup words and
+ * readable target bytes. The caller binds fileset metadata, all segments and
+ * source bytes to the same immutable collection; verifies staged bytes and
+ * full page-table ownership; and retains all inputs until use. This bounded
+ * read-only preflight neither applies fixups nor establishes entry/recovery. */
+int xnu_x86_boot_kc_validate_primary_chains(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *segments, unsigned int segment_count,
+	const void *collection, unsigned long collection_bytes);

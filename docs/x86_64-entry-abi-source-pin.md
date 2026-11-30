@@ -116,6 +116,16 @@ ownership. The caller must first validate BootKC placement with the same
 arguments, layout and snapshot, bind the word and metadata to the same stable
 image, and audit and retain the snapshot before use.
 
+`xnu_x86_boot_kc_validate_primary_chains()` walks the bounded format-11 starts
+and words before rebasing. It rejects malformed or overlapping records,
+unsupported authenticated/non-primary words, unbacked targets and words that
+lack writable supervisor mappings, including a terminal word split across
+pages. Target mapping covers one byte; later dereferences require their own
+span and protection checks. The preflight caps page entries and words at one
+million each and may be expensive; it is not wired into the native entry path.
+It assumes the caller has bound and retained the source, staged bytes, segment
+list, metadata and full audited page-table snapshot together.
+
 For the Intel 25G342 OTA BootKC, the [CI inventory](https://github.com/Personed/liXNU/actions/runs/46313990442/job/141506537134)
 recorded 621 outer segments and 401,600 format-11 chained words. All were
 unauthenticated level-zero pointers whose targets were file-backed; five

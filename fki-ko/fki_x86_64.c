@@ -68,6 +68,26 @@ static int fki_validate_bootkc_lease(const struct lixnu_boot_lease *lease)
 	return fki_validate_bootkc_layout(lease->start, lease->size);
 }
 
+static int fki_zero_bootkc_lease(void *context)
+{
+	struct fki_x86_contig_allocation *allocation = context;
+
+	memset(allocation->address, 0, allocation->size);
+	return memchr_inv(allocation->address, 0, allocation->size) ? -EIO : 0;
+}
+
+static int fki_scrub_bootkc_lease(void *context)
+{
+	struct fki_x86_contig_allocation *allocation = context;
+	int err = fki_zero_bootkc_lease(context);
+
+	if (err)
+		return err;
+	memunmap(allocation->address);
+	allocation->address = NULL;
+	return 0;
+}
+
 static int fki_bootkc_lease_alloc(struct fki_x86_contig_allocation *allocation,
 					 void **address, phys_addr_t *physical)
 {
@@ -91,14 +111,17 @@ static int fki_bootkc_lease_alloc(struct fki_x86_contig_allocation *allocation,
 		err = -EBUSY;
 		goto release;
 	}
-	memset(mapping, 0, lease.size);
-	if (memchr_inv(mapping, 0, lease.size)) {
-		memunmap(mapping);
-		pr_err("fki: initial lease zero verification failed; lease retained\n");
-		return -EIO;
-	}
 	allocation->lease = lease;
 	allocation->lease_backed = true;
+	allocation->address = mapping;
+	allocation->size = lease.size;
+	err = lixnu_boot_reserve_run(&lease, fki_zero_bootkc_lease, allocation);
+	if (err) {
+		memunmap(mapping);
+		allocation->address = NULL;
+		pr_err("fki: initial lease zero failed (%d); quarantined\n", err);
+		return err;
+	}
 	pr_info("LIXNU_FKI_LEASE acquired pa=%#llx generation=%llu\n",
 		(unsigned long long)lease.start, (unsigned long long)lease.generation);
 	*address = mapping;
@@ -218,23 +241,17 @@ void fki_contig_free(struct fki_region *region)
 	if (allocation->lease_backed) {
 		int release_err;
 
-		memset(allocation->address, 0, allocation->size);
-		if (memchr_inv(allocation->address, 0, allocation->size)) {
-			pr_err("fki: lease-backed scrub verification failed; lease retained\n");
-			kfree(allocation);
-			region->va = NULL;
-			region->pa = 0;
-			region->size = 0;
-			return;
-		}
-		memunmap(allocation->address);
-		release_err = lixnu_boot_reserve_release(&allocation->lease);
-		if (release_err)
-			pr_err("fki: lease release failed: %d\n", release_err);
-		else
+		release_err = lixnu_boot_reserve_finish(&allocation->lease,
+						       fki_scrub_bootkc_lease, allocation);
+		if (release_err) {
+			if (allocation->address)
+				memunmap(allocation->address);
+			pr_err("fki: lease cleanup failed: %d; quarantined\n", release_err);
+		} else {
 			pr_info("LIXNU_FKI_LEASE released pa=%#llx generation=%llu scrub=verified\n",
 				(unsigned long long)allocation->lease.start,
 				(unsigned long long)allocation->lease.generation);
+		}
 		kfree(allocation);
 		region->va = NULL;
 		region->pa = 0;

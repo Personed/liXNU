@@ -474,7 +474,11 @@ def expect_output_write_error(binary):
 
 
 def expect_hib_entry(report):
-    if report["hib_entry"] != {"section": "__HIB,__text", "file_offset": "0x0000000000000310"}:
+    if report["hib_entry"] != {
+        "section": "__HIB,__text",
+        "file_offset": "0x0000000000000310",
+        "section_bytes_remaining": "0x0000000000000010",
+    }:
         raise AssertionError("incorrect __HIB entry file offset")
     if report["entry"]["unslid"] != "0x0000000000001110":
         raise AssertionError("incorrect __HIB RIP")

@@ -3,6 +3,7 @@
 #include <linux/errno.h>
 #include <linux/slab.h>
 #include <linux/sizes.h>
+#include "x86_64_boot_memory_map.h"
 #include "x86_64_bootkc_layout.h"
 #include "x86_64_boot_layout.h"
 
@@ -14,6 +15,7 @@
 int xnu_x86_bootkc_validate_layout(u64 base, u64 bytes)
 {
 	struct xnu_x86_boot_args *args;
+	struct xnu_x86_efi_memory_range map[XNU_X86_OWNED_EFI_MAP_ENTRIES];
 	const struct xnu_x86_boot_layout layout = {
 		.carveout_pa = base, .carveout_size = bytes, .boot_args_pa = base,
 		.bootstrap_bytes = 0x203000, .hib_bytes = SZ_1M,
@@ -31,17 +33,21 @@ int xnu_x86_bootkc_validate_layout(u64 base, u64 bytes)
 	args->Version = 2;
 	args->Revision = 1;
 	args->efiMode = 64;
+	args->bootMemStart = base;
+	args->bootMemSize = bytes;
 	args->kaddr = base + XNU_X86_BOOTKC_IMAGE_OFFSET;
 	args->ksize = XNU_X86_BOOTKC_IMAGE_BYTES;
 	args->kslide = base;
 	args->KC_hdrs_vaddr = base + 2 * SZ_1M;
 	args->MemoryMap = base + SZ_4K;
-	args->MemoryMapSize = sizeof(struct xnu_x86_efi_memory_range);
-	args->MemoryMapDescriptorSize = sizeof(struct xnu_x86_efi_memory_range);
+	args->MemoryMapSize = sizeof(map);
+	args->MemoryMapDescriptorSize = sizeof(map[0]);
+	args->MemoryMapDescriptorVersion = XNU_X86_EFI_DESCRIPTOR_VERSION;
 	args->deviceTreeP = base + 2 * SZ_4K;
 	args->deviceTreeLength = 48;
 	args->PhysicalMemorySize = bytes;
-	err = xnu_x86_boot_layout_validate(args, &layout);
+	/* Exercise the two-descriptor map contract without dereferencing MemoryMap. */
+	err = xnu_x86_boot_memory_map_build_owned(args, &layout, map, sizeof(map));
 	kfree(args);
 	return err;
 }

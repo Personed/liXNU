@@ -350,7 +350,11 @@ def run_case(verifier, name, image, expected_success, mutate_manifest=None,
             raise AssertionError(f"{name}: post-entry sequence verification was not recorded")
         if expect_hib_metadata:
             hib_entry = report["inspection"].get("hib_entry")
-            if hib_entry != {"section": "__HIB,__text", "file_offset": "0x0000000000000500"}:
+            if hib_entry != {
+                "section": "__HIB,__text",
+                "file_offset": "0x0000000000000500",
+                "section_bytes_remaining": "0x0000000000000080",
+            }:
                 raise AssertionError(f"{name}: incorrect hibernation entry metadata {hib_entry!r}")
         elif "hib_entry" in report["inspection"]:
             raise AssertionError(f"{name}: regular inspection used hibernation metadata mode")

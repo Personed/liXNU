@@ -204,7 +204,8 @@ static const char *subtype_name(uint32_t subtype)
 
 static void print_report(const char *path, size_t file_size, uint32_t cpusubtype,
 			 const struct xnu_macho_x86_64_info *parsed,
-			 const xnu_macho_u64 *hib_entry_fileoff)
+			 const xnu_macho_u64 *hib_entry_fileoff,
+			 const xnu_macho_u64 *hib_section_bytes_remaining)
 {
 	uint32_t i;
 	int path_utf8;
@@ -222,9 +223,12 @@ static void print_report(const char *path, size_t file_size, uint32_t cpusubtype
 	printf("  \"cpu_subtype\": \"%s\",\n", subtype_name(cpusubtype));
 	printf("  \"entry\": {\"source\": \"LC_UNIXTHREAD.x86_THREAD_STATE64.RIP\", \"unslid\": \"0x%016" PRIx64 "\"},\n",
 	       (uint64_t)parsed->entry);
-	if (hib_entry_fileoff)
-		printf("  \"hib_entry\": {\"section\": \"__HIB,__text\", \"file_offset\": \"0x%016" PRIx64 "\"},\n",
+	if (hib_entry_fileoff && hib_section_bytes_remaining) {
+		printf("  \"hib_entry\": {\"section\": \"__HIB,__text\", \"file_offset\": \"0x%016" PRIx64 "\", ",
 		       (uint64_t)*hib_entry_fileoff);
+		printf("\"section_bytes_remaining\": \"0x%016" PRIx64 "\"},\n",
+		       (uint64_t)*hib_section_bytes_remaining);
+	}
 	printf("  \"vm_range\": {\"low\": \"0x%016" PRIx64 "\", \"high\": \"0x%016" PRIx64 "\"},\n",
 	       (uint64_t)parsed->vm_low,
 	       (uint64_t)parsed->vm_high);
@@ -288,6 +292,7 @@ static int inspect_file(const char *path, int inspect_hib)
 	unsigned char *file = NULL;
 	size_t file_size = 0;
 	xnu_macho_u64 hib_entry_fileoff;
+	xnu_macho_u64 hib_section_bytes_remaining;
 	struct xnu_macho_x86_64_info parsed;
 	int err, status = 1;
 
@@ -299,7 +304,8 @@ static int inspect_file(const char *path, int inspect_hib)
 		err = -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
 	else if (inspect_hib)
 		err = xnu_macho_x86_64_inspect_hib_entry(file, (unsigned long)file_size,
-						       &parsed, &hib_entry_fileoff);
+						       &parsed, &hib_entry_fileoff,
+						       &hib_section_bytes_remaining);
 	else
 		err = xnu_macho_x86_64_parse(file, (unsigned long)file_size, &parsed);
 	if (err) {
@@ -315,7 +321,8 @@ static int inspect_file(const char *path, int inspect_hib)
 		goto out;
 	}
 	print_report(path, file_size, read_u32le(file + 8), &parsed,
-		     inspect_hib ? &hib_entry_fileoff : NULL);
+		     inspect_hib ? &hib_entry_fileoff : NULL,
+		     inspect_hib ? &hib_section_bytes_remaining : NULL);
 	if (fflush(stdout) == EOF || ferror(stdout)) {
 		fprintf(stderr, "xnu-macho-inspect: failed to write JSON report: %s\n",
 			errno ? strerror(errno) : "I/O error");

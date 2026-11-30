@@ -80,6 +80,8 @@ static int validate_layout(u64 base, u64 bytes)
 	args->MemoryMapDescriptorSize = sizeof(struct xnu_x86_efi_memory_range);
 	args->deviceTreeP = base + 2 * SZ_4K;
 	args->deviceTreeLength = 48;
+	args->bootMemStart = base;
+	args->bootMemSize = bytes;
 	args->PhysicalMemorySize = bytes;
 	err = xnu_x86_boot_layout_validate(args, &layout);
 	kfree(args);

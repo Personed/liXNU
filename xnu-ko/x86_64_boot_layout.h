@@ -18,15 +18,17 @@ struct xnu_x86_boot_layout {
 /*
  * Validate placement for the source-pinned core boot objects. The caller
  * supplies a host-owned contiguous reservation and the bootstrap budget for
- * the selected artifact. This checks address arithmetic, containment and the
- * pinned non-KASAN Idle_PTs_init() allocation bound. Unlike the core
- * boot_args format check, placement requires nonzero PhysicalMemorySize
- * at or below the pinned K64_MAXMEM (2 TiB).
+ * the selected artifact. bootMemStart/bootMemSize must exactly match that
+ * reservation, which must be nonzero, 2 MiB aligned, and end at or below 4 GiB
+ * for the hosted XNU pmap adapter. This checks address arithmetic,
+ * containment, and the pinned non-KASAN Idle_PTs_init() allocation bound.
+ * Unlike the core boot_args format check, placement requires nonzero
+ * PhysicalMemorySize at or below the pinned K64_MAXMEM (2 TiB).
  * It does not verify ownership, EFI/ADT content, optional boot fields,
  * mappings, or that the supplied budget covers all build-specific writes.
  *
- * Returns 0, a core boot_args error, -EINVAL for missing or misaligned
- * layout inputs, or -ERANGE for a collision or insufficient space.
+ * Returns 0, a core boot_args error, -EINVAL for missing, mismatched, or
+ * misaligned layout inputs, or -ERANGE for a collision or insufficient space.
  */
 int xnu_x86_boot_layout_validate(const struct xnu_x86_boot_args *args,
 				 const struct xnu_x86_boot_layout *layout);

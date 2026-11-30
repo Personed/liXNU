@@ -53,6 +53,14 @@ remains a separate requirement. The development text-corruption helper also
 checks both bytes before writing. Other multi-byte callers still need a complete-range
 audit.
 
+After installing `IdlePML4`, hosted `vstart()` skips `cpc_early_init()`.
+The pinned routine uses the Intel CPUID path before it can register the
+native core performance-counter interrupt handler. Skipping it leaves that
+CPC provider disabled on hosted builds. The standard path retains its
+`CONFIG_CPU_COUNTERS` and `-nomt_core` checks. CPU initialization after this
+point still needs descriptor, syscall and timer mediation.
+[`cpc_x86_64.c`](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/x86_64/cpc_x86_64.c#L351-L374)
+
 The remaining integration gate is to build this variant and inspect the
 actual `IdlePML4` tree before loading it. Verify the virtual addresses
 used by entry, boot metadata, stacks, and the return path. Platform work
@@ -76,6 +84,16 @@ preserved. It checks the complete generated `IdlePML4` against the
 declared kernel alias, 2 MiB physmap and `__HIB` mappings, then verifies
 refusal of an undeclared low alias. The harness also exercises the
 reservation and table capacity limits.
+
+The pinned `start.s` uses the `KERNEL_BASE` alias for the startup stack
+and the `vstart` call target. The fixture models the high continuation and the four-page
+non-KASAN startup stack in `__HIB,__data`. It requires executable text,
+a writable stack, and readable boot arguments, EFI map and ADT at the
+same supervisor VAs with the same physical backing. It checks `BootPTD`
+before running `Idle_PTs_init()` and `IdlePML4` after the simulated CR3 load.
+It verifies that a missing, remapped or read-only stack page, or an NX
+text page, fails the check in the generated idle root.
+[`start.s`](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/x86_64/start.s#L222-L232)
 
 The harness uses a low-memory identity adapter, a deterministic entropy
 value, and stubs for CR3 and IDT operations. Real loader input, ownership

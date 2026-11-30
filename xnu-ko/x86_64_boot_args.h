@@ -169,6 +169,8 @@ int xnu_x86_boot_memory_map_validate(const struct xnu_x86_boot_args *args,
  */
 int xnu_x86_boot_device_tree_validate(const struct xnu_x86_boot_args *args,
 				      const void *tree, unsigned long tree_size);
+/* Validate an already bounded ADT buffer before binding it to boot_args. */
+int xnu_x86_boot_device_tree_validate_flat(const void *tree, unsigned long tree_size);
 
 /*
  * Build the minimal hosted ADT with /chosen/random-seed. The caller provides

@@ -55,6 +55,7 @@ def main():
     small = []
     negative_markers = []
     unload_markers = []
+    seed_unloads = []
     pte_events = []
     seed_events = []
     pte_reuse_marker = None
@@ -90,6 +91,8 @@ def main():
             seed_events.append((index, fields(seed.group(1))))
         if "LIXNU_BOOT_STAGE unload_ordered" in line:
             unload_markers.append(index)
+            if "LIXNU_BOOT_STAGE unload_ordered mode=seed" in line:
+                seed_unloads.append(index)
 
     if args.mode == "lease_failed":
         if len(events) not in (1, 2) or any(kind != "lease_failed" or data.get("error") != "-19" for _, kind, data in events):
@@ -169,6 +172,7 @@ def main():
     positive_whole = positive_manifest = positive_pte = positive_seed = 0
     seed_cleanup_failures = 0
     seed_transactions = []
+    seed_release = None
     pte_cleanup_failures = 0
     pte_transaction = None
     pte_cleanup_transactions = []
@@ -219,6 +223,7 @@ def main():
                 positive_seed += 1
                 seed_transactions.append(txn)
                 last_successful_acquire["seed"] = txn["index"]
+                seed_release = txn["events"][-1][0]
             else:
                 fail("unknown positive staging mode")
         elif kinds == ["layout_validated", "zero_init", "stage_failed", "scrubbed", "lease_released"]:
@@ -282,6 +287,8 @@ def main():
         fail("transactions do not use the same reserved extent")
     if len(unload_markers) != 6:
         fail("missing unload ordering markers for six successful module loads")
+    if len(seed_unloads) != 1 or seed_release is None or seed_unloads[0] <= seed_release:
+        fail("seed module unload did not follow the positive lease release")
     if pte_reuse_marker is None or not any(index > pte_reuse_marker for index in busy_lease_failure_indices):
         fail("missing explicit post-quarantine lease reuse refusal")
     pte_ranges = []

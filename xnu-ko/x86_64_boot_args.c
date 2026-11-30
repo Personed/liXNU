@@ -112,22 +112,15 @@ int xnu_x86_boot_memory_map_validate(const struct xnu_x86_boot_args *args,
 }
 
 /* Flattened DeviceTreeNode and DeviceTreeNodeProperty from XNU's device_tree.h. */
-int xnu_x86_boot_device_tree_validate(const struct xnu_x86_boot_args *args,
-				      const void *tree, unsigned long tree_size)
+int xnu_x86_boot_device_tree_validate_flat(const void *tree, unsigned long tree_size)
 {
 	const unsigned char *bytes = tree;
 	xnu_boot_u32 pending[XNU_X86_ADT_MAX_DEPTH] = { 1 };
 	unsigned int depth = 1;
 	unsigned long offset = 0;
-	int err;
 
 	if (!tree)
 		return -EINVAL;
-	err = xnu_x86_boot_args_validate(args);
-	if (err)
-		return err;
-	if (tree_size != args->deviceTreeLength)
-		return -ENOEXEC;
 
 	while (depth) {
 		xnu_boot_u32 node[2];
@@ -178,6 +171,21 @@ int xnu_x86_boot_device_tree_validate(const struct xnu_x86_boot_args *args,
 		}
 	}
 	return offset == tree_size ? 0 : -ENOEXEC;
+}
+
+int xnu_x86_boot_device_tree_validate(const struct xnu_x86_boot_args *args,
+				      const void *tree, unsigned long tree_size)
+{
+	int err;
+
+	if (!tree)
+		return -EINVAL;
+	err = xnu_x86_boot_args_validate(args);
+	if (err)
+		return err;
+	if (tree_size != args->deviceTreeLength)
+		return -ENOEXEC;
+	return xnu_x86_boot_device_tree_validate_flat(tree, tree_size);
 }
 
 int xnu_x86_boot_device_tree_build_seed(void *tree, unsigned long tree_size,

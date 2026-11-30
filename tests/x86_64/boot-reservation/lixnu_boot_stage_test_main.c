@@ -108,7 +108,8 @@ out:
 
 static int stage_hosted_seed(void *mapping, const struct lixnu_boot_lease *lease, bool *written)
 {
-	u8 *adt = (u8 *)mapping + 2 * PAGE_SIZE;
+	const unsigned long adt_offset = 2 * PAGE_SIZE;
+	u8 *adt = (u8 *)mapping + adt_offset;
 	const unsigned int seed_offset = XNU_X86_HOSTED_SEED_ADT_BYTES - XNU_X86_HOSTED_SEED_BYTES;
 	int err;
 
@@ -116,7 +117,12 @@ static int stage_hosted_seed(void *mapping, const struct lixnu_boot_lease *lease
 	if (err)
 		return err;
 	*written = true;
-	if (adt[-1] || adt[XNU_X86_HOSTED_SEED_ADT_BYTES] ||
+	err = xnu_x86_boot_device_tree_validate_flat(adt, XNU_X86_HOSTED_SEED_ADT_BYTES);
+	if (err)
+		return err;
+	if (memchr_inv(mapping, 0, adt_offset) ||
+	    memchr_inv(adt + XNU_X86_HOSTED_SEED_ADT_BYTES, 0,
+		       lease->size - adt_offset - XNU_X86_HOSTED_SEED_ADT_BYTES) ||
 	    !memchr_inv(adt + seed_offset, 0, XNU_X86_HOSTED_SEED_BYTES))
 		return -EIO;
 	pr_info("LIXNU_BOOT_STAGE seed_prepared pa=%#llx generation=%llu bytes=%u\n",

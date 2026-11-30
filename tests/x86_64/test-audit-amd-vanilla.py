@@ -140,14 +140,19 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         self.assertEqual(census["bootkc_sha256"], report["sha256"])
 
     def synthetic_fileset(self, base_name=b"_cpuid_set_info", invalid_prefix_symbol=False,
-                          outer_symtab=False, outer_symtab_empty_strings=False):
+                          outer_symtab=False, outer_symtab_empty_strings=False,
+                          outer_text=True):
         image = bytearray(0x1000)
         header = AUDIT["MACHO_HEADER_64"]
         segment = AUDIT["MACHO_SEGMENT_64"]
         fileset_command = AUDIT["LC_FILESET_ENTRY"]
+        segment_outer_text = segment.pack(
+            AUDIT["LC_SEGMENT_64"], segment.size, b"__TEXT".ljust(16, b"\0"),
+            0xFFFFFF8000000000, 0x100, 0, 0x100, 7, 5, 0, 0,
+        )
         segment_text = segment.pack(
             AUDIT["LC_SEGMENT_64"], segment.size, b"__TEXT_EXEC".ljust(16, b"\0"),
-            0x100000, 0x500, 0x100, 0x500, 7, 5, 0, 0,
+            0x100000, 0x500, 0x200, 0x500, 7, 5, 0, 0,
         )
         segment_linkedit = segment.pack(
             AUDIT["LC_SEGMENT_64"], segment.size, b"__LINKEDIT".ljust(16, b"\0"),
@@ -156,47 +161,48 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         entry_name = b"com.apple.kernel\0"
         entry_size = (32 + len(entry_name) + 7) & ~7
         entry = bytearray(entry_size)
-        struct.pack_into("<IIQQII", entry, 0, fileset_command, entry_size, 0x100000, 0x100, 32, 0)
+        struct.pack_into("<IIQQII", entry, 0, fileset_command, entry_size, 0x100000, 0x200, 32, 0)
         entry[32:32 + len(entry_name)] = entry_name
-        outer_commands = segment_text + segment_linkedit + entry
+        outer_commands = (segment_outer_text if outer_text else b"") + segment_text + segment_linkedit + entry
         outer_strings = b"" if outer_symtab_empty_strings else b"\0" + base_name + b"\0"
         if outer_symtab:
             outer_commands += struct.pack(
                 "<6I", AUDIT["LC_SYMTAB"], 24, 0x860, 1, 0x880, len(outer_strings),
             )
+        outer_command_count = (4 if outer_text else 3) + (1 if outer_symtab else 0)
         header.pack_into(image, 0, 0xFEEDFACF, 0x01000007, 3, AUDIT["MH_FILESET"],
-                         4 if outer_symtab else 3, len(outer_commands), 0, 0)
+                         outer_command_count, len(outer_commands), 0, 0)
         image[header.size:header.size + len(outer_commands)] = outer_commands
         if outer_symtab:
-            struct.pack_into("<IBBHQ", image, 0x860, 1, 0x0F, 1, 0, 0x100200)
+            struct.pack_into("<IBBHQ", image, 0x860, 1, 0x0F, 1, 0, 0x100100)
             image[0x880:0x880 + len(outer_strings)] = outer_strings
 
         strings = b"\0" + base_name + b"\0"
         symbol_count = 2 if invalid_prefix_symbol else 1
         kernel_commands = (
             segment.pack(AUDIT["LC_SEGMENT_64"], segment.size, b"__TEXT".ljust(16, b"\0"),
-                         0x100000, 0x500, 0x100, 0x500, 7, 5, 0, 0)
+                         0x100000, 0x500, 0x200, 0x500, 7, 5, 0, 0)
             + segment.pack(AUDIT["LC_SEGMENT_64"], segment.size, b"__LINKEDIT".ljust(16, b"\0"),
                            0x100800, 0x200, 0x800, 0x200, 7, 1, 0, 0)
             + struct.pack("<6I", AUDIT["LC_SYMTAB"], 24, 0x820, symbol_count, 0x840, len(strings))
         )
-        header.pack_into(image, 0x100, 0xFEEDFACF, 0x01000007, 3, 2, 3, len(kernel_commands), 0, 0)
-        image[0x100 + header.size:0x100 + header.size + len(kernel_commands)] = kernel_commands
+        header.pack_into(image, 0x200, 0xFEEDFACF, 0x01000007, 3, 2, 3, len(kernel_commands), 0, 0)
+        image[0x200 + header.size:0x200 + header.size + len(kernel_commands)] = kernel_commands
         if invalid_prefix_symbol:
             struct.pack_into("<IBBHQ", image, 0x820, len(strings), 0x0F, 1, 0, 0x100080)
             struct.pack_into("<IBBHQ", image, 0x830, 1, 0x0F, 1, 0, 0x100100)
         else:
             struct.pack_into("<IBBHQ", image, 0x820, 1, 0x0F, 1, 0, 0x100100)
         image[0x840:0x840 + len(strings)] = strings
-        image[0x1D0:0x1D4] = b"SIG!"  # before the Base address
-        image[0x210:0x214] = b"SIG!"  # in the Base scan window
+        image[0x2F0:0x2F4] = b"SIG!"  # before the Base address
+        image[0x310:0x314] = b"SIG!"  # in the Base scan window
         fileset = {"kernel": {
-            "fileoff": "0x0000000000000100",
+            "fileoff": "0x0000000000000200",
             "load_command_count": 3,
             "load_command_bytes": len(kernel_commands),
             "segments": [{
                 "name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),
-                "fileoff": "0x0000000000000100",
+                "fileoff": "0x0000000000000200",
                 "filesize": "0x0000000000000500",
             }],
         }}
@@ -212,9 +218,9 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         self.assertEqual(report["status"], "complete")
         self.assertEqual(report["symbol_table_source"], "nested_kernel")
         self.assertEqual(patch["base_resolution"]["status"], "resolved")
-        self.assertEqual(patch["base_resolution"]["file_offset"], "0x0000000000000200")
+        self.assertEqual(patch["base_resolution"]["file_offset"], "0x0000000000000300")
         self.assertEqual(patch["matched_in_opencore_scan_window"], 1)
-        self.assertEqual(patch["effective_scan_bytes"], len(image) - 0x200)
+        self.assertEqual(patch["effective_scan_bytes"], len(image) - 0x300)
 
     def test_opencore_uses_outer_symtab_initialized_before_nested_symtab(self):
         image, fileset = self.synthetic_fileset(outer_symtab=True)
@@ -240,7 +246,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         patch = report["patches"][0]
         self.assertEqual(report["symbol_table_source"], "nested_kernel")
         self.assertEqual(patch["base_resolution"]["status"], "resolved")
-        self.assertEqual(patch["base_resolution"]["file_offset"], "0x0000000000000200")
+        self.assertEqual(patch["base_resolution"]["file_offset"], "0x0000000000000300")
         self.assertEqual(patch["matched_in_opencore_scan_window"], 1)
 
     def test_audit_trims_base_xml_whitespace_like_opencore(self):
@@ -280,11 +286,22 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         self.assertEqual(patch["base_resolution"]["status"], "symbol_not_found")
         self.assertEqual(patch["scan_status"], "base_unresolved")
 
+    def test_opencore_requires_outer_text_before_context(self):
+        image, fileset = self.synthetic_fileset(outer_text=False)
+        with self.assertRaisesRegex(AUDIT["AuditError"], "outer __TEXT"):
+            AUDIT["audit_opencore_scan_windows"](image, fileset, [{
+                "index": 3, "base_symbol": "_cpuid_set_info", "limit": 0,
+                "configured_count": 1, "find": b"SIG!", "mask": b"",
+            }])
+
     def test_opencore_text_exec_member_offset_must_match_kernel_entry(self):
         image, fileset = self.synthetic_fileset()
         image = bytearray(image)
-        # The outer __TEXT_EXEC segment's fileoff is at offset 0x20 + 40.
-        struct.pack_into("<Q", image, AUDIT["MACHO_HEADER_64"].size + 40, 0x101)
+        # The outer __TEXT_EXEC segment follows outer __TEXT in this fixture;
+        # its fileoff is at header + one segment + the field offset.
+        text_exec_fileoff_field = (AUDIT["MACHO_HEADER_64"].size +
+                                   AUDIT["MACHO_SEGMENT_64"].size + 40)
+        struct.pack_into("<Q", image, text_exec_fileoff_field, 0x101)
         with self.assertRaisesRegex(AUDIT["AuditError"], "__TEXT_EXEC offset"):
             AUDIT["audit_opencore_scan_windows"](bytes(image), fileset, [{
                 "index": 3, "base_symbol": "_cpuid_set_info", "limit": 0,

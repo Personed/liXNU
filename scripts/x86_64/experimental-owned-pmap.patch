@@ -120,7 +120,7 @@ index d66e3f8..44ad514 100644
 +	if ((hdescb & PAGE_MASK) || hdesce < hdescb || hdescszr < hdescsz ||
 +	    hdescszr > (uint64_t)PTE_PER_PAGE * NBPD ||
 +	    !linux_hosted_boot_contains(&linux_hosted_memory,
-+	    ID_MAP_VTOP(hdescb), hdescszr)) {
++	    (uintptr_t)ID_MAP_VTOP(hdescb), hdescszr)) {
 +		panic("hosted XNU __HIB double map outside the reservation");
 +	}
 +#endif
@@ -145,30 +145,48 @@ diff --git a/osfmk/i386/pal_routines.c b/osfmk/i386/pal_routines.c
 diff --git a/osfmk/kdp/kdp_udp.c b/osfmk/kdp/kdp_udp.c
 --- a/osfmk/kdp/kdp_udp.c
 +++ b/osfmk/kdp/kdp_udp.c
-@@ -2185,6 +2185,11 @@ kdp_serial_setmode(boolean_t active)
- 		return TRUE;
- 	}
+@@ -259,7 +259,7 @@
+ static kdp_link_t    kdp_en_linkstatus;
+ static kdp_mode_t    kdp_en_setmode;
  
-+#if defined(XNU_LINUX_HOSTED_PMAP)
-+	/* There is no host-owned serial KDP transport yet. */
-+	return FALSE;
+-#if CONFIG_SERIAL_KDP
++#if CONFIG_SERIAL_KDP && !defined(XNU_LINUX_HOSTED_PMAP)
+ static void kdp_serial_send(void *rpkt, unsigned int rpkt_len);
+ #define KDP_SERIAL_ENABLED()  (kdp_en_send_pkt == kdp_serial_send)
+ #else
+@@ -1209,10 +1209,13 @@
+ 	 * the panic.log
+ 	 */
+ 
++#if CONFIG_SERIAL_KDP && !defined(XNU_LINUX_HOSTED_PMAP)
+ 	if (KDP_SERIAL_ENABLED()) {
+ 		printf("Using serial KDP.\n");
+ 		kprintf("Using serial KDP.\n");
+-	} else {
++	} else
 +#endif
-+
- 	if (!needs_serial_init) {
- 		return TRUE;
- 	}
-@@ -2294,6 +2299,11 @@ kdp_init(void)
- 	}
- #endif /* defined(__arm64__) */
++	{
+ 		printf("ethernet MAC address: %02x:%02x:%02x:%02x:%02x:%02x\n",
+ 		    kdp_mac_addr.ether_addr_octet[0] & 0xff,
+ 		    kdp_mac_addr.ether_addr_octet[1] & 0xff,
+@@ -2144,7 +2144,7 @@
+ 	panic_block = 0;
+ }
  
-+#if defined(XNU_LINUX_HOSTED_PMAP)
-+	/* Do not register a serial transport without a host-owned UART. */
-+	return;
-+#endif
-+
- 	kprintf("Initializing serial KDP\n");
+-#if CONFIG_SERIAL_KDP
++#if CONFIG_SERIAL_KDP && !defined(XNU_LINUX_HOSTED_PMAP)
  
- 	kdp_register_callout(kdp_serial_callout, NULL);
+ static boolean_t needs_serial_init = TRUE;
+ 
+@@ -2266,7 +2266,7 @@
+ 	sk_core_init();
+ #endif /* EXCLAVES_COREDUMP */
+ 
+-#if CONFIG_SERIAL_KDP
++#if CONFIG_SERIAL_KDP && !defined(XNU_LINUX_HOSTED_PMAP)
+ 	char kdpname[80];
+ 	struct kdp_in_addr ipaddr;
+ 	struct kdp_ether_addr macaddr;
 diff --git a/osfmk/i386/linux_hosted_boot_memory.h b/osfmk/i386/linux_hosted_boot_memory.h
 new file mode 100644
 index 0000000..7609246

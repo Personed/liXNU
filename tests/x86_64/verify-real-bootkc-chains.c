@@ -60,7 +60,7 @@ int main(int argc, char **argv)
 	};
 	struct xnu_macho_x86_64_info *fileset = NULL;
 	struct xnu_macho_x86_64_segment *segments = NULL;
-	xnu_boot_u64 *tables = NULL, text_vm = 0;
+	xnu_boot_u64 *tables = NULL, text_vm = 0, validated_words = 0;
 	uint64_t header, slide, base, size;
 	unsigned int count = 0, i, text_count = 0, hib_count = 0;
 	struct stat st;
@@ -129,8 +129,9 @@ int main(int argc, char **argv)
 				       &snapshot, fileset, text_vm);
 	if (err)
 		goto out;
-	err = xnu_x86_boot_kc_validate_primary_chains(&candidate, &layout, &snapshot, fileset,
-						      text_vm, segments, count, source, (unsigned long)st.st_size);
+	err = xnu_x86_boot_kc_validate_primary_chains_count(&candidate, &layout, &snapshot, fileset,
+						      text_vm, segments, count, source, (unsigned long)st.st_size,
+						      &validated_words);
 out:
 	free(tables);
 	free(segments);
@@ -143,6 +144,7 @@ out:
 		fprintf(stderr, "BootKC chain preflight failed: %d\n", err);
 		return 1;
 	}
-	puts("BOOTKC_PRIMARY_CHAINS_VALIDATED_SYNTHETIC_ROOT");
+	printf("BOOTKC_PRIMARY_CHAINS_VALIDATED_SYNTHETIC_ROOT=%llu\n",
+	       (unsigned long long)validated_words);
 	return 0;
 }

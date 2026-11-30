@@ -172,8 +172,17 @@ jobs:
             xnu-ko/x86_64_boot_args.c xnu-ko/x86_64_boot_layout.c \
             xnu-ko/x86_64_boot_kc.c xnu-ko/x86_64_boot_ptd.c \
             xnu-ko/x86_64_page_table_audit.c -o "$work/verify-bootkc-chains"
-          timeout 180 "$work/verify-bootkc-chains" "$work/BootKernelExtensions.kc" \
-            "${boot_fields[@]}"
+          chain_report=$(timeout 180 "$work/verify-bootkc-chains" "$work/BootKernelExtensions.kc" \
+            "${boot_fields[@]}")
+          python3 - "$audit_report" "$chain_report" <<'PY'
+          import json
+          import sys
+          expected = json.load(open(sys.argv[1]))['ota_boot_collection']['outer_chained_fixups']['chain_words']
+          marker = 'BOOTKC_PRIMARY_CHAINS_VALIDATED_SYNTHETIC_ROOT='
+          assert type(expected) is int and expected > 0
+          assert sys.argv[2] == marker + str(expected), (sys.argv[2], expected)
+          print(sys.argv[2])
+          PY
           cp -- "$work/staged.bin" "$work/staged-corrupt.bin"
           python3 - "$work/staging-plan.json" "$work/staged-corrupt.bin" <<'PY'
           import json

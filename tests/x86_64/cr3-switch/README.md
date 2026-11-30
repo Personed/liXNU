@@ -1,35 +1,31 @@
 # Disposable Linux CR3 switch probe
 
-The probe exercises a real CR3 change and exact restoration inside QEMU TCG.
-The positive guest has one possible CPU, four-level paging, NX and plain
-physical addresses. PCID is disabled, so a CR3 load invalidates non-global
-translations on this CPU. The module checks the profile before allocating
-pages or entering the assembly routine. Kernel
-page-table isolation is also disabled to avoid relying on the paired roots of
-its entry code.
+The probe switches through two private CR3 values and restores the Linux
+value inside QEMU TCG. The positive guests use `Haswell-v4` and `EPYC-v4`
+with one possible CPU each, four-level paging, NX and plain physical
+addresses. A CR3 load invalidates non-global translations with PCID
+disabled. The module checks these prerequisites and disabled kernel
+page-table isolation before allocating pages or entering the assembly routine.
 
-The module copies the active Linux PML4 into a page it owns while preemption
-and maskable interrupts are disabled. It leaves the original Linux tree and
-all existing mappings intact. An unused lower-half PML4 slot leads to three
-test-owned table pages and a read-only, supervisor-only, non-global NX
-sentinel page. Linux enables CR4.PGE during early boot. The copied root
-preserves identical translations for every Linux global mapping.
+The module copies the active Linux PML4 into two owned pages while preemption
+and maskable interrupts are disabled. It uses a vacant lower-half slot in
+each copy to map the same virtual address to different owned pages. Both
+sentinel mappings are supervisor-only, read-only, non-global and NX. The
+copies retain all Linux mappings, including the mappings used by an NMI
+handler. The VM disables the NMI watchdog and runs without event injection.
+Linux enables CR4.PGE during early boot.
 [Linux early CR4 setup](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/head_64.S#L192-L223)
-All code and data needed by Linux, including an NMI handler if an unexpected
-NMI arrives, retain the same mappings. The VM disables the NMI watchdog and
-has no injected asynchronous event during this test.
 
-The assembly invalidates any local translation for the alias with
-`INVLPG`, which also invalidates a global entry for that address. It then
-loads and reads back the private CR3, reads the sentinel through that root,
-and restores CR3 before touching the result buffer or returning.
-The module checks the original CR3 both in the result and live after each
-of the normal-return and cooperative-abort paths. The VM checks that a
-Linux syscall still works, the module unloads, and the guest powers off.
-A second guest with two possible CPUs must refuse before the switch.
-Each invocation logs an attempt immediately before calling the assembly.
-The harness requires two attempts in the positive guest and zero in the
-rejection guest.
+The assembly invalidates the alias with `INVLPG` before the first switch,
+then reads the first sentinel through the private root. It loads the second
+root and reads the same VA without another `INVLPG`. The second sentinel
+must come from the new backing page. The assembly restores Linux CR3 before
+writing any observations to memory. The module checks both root readbacks,
+both sentinels, the restored live CR3 and the still-vacant slot in the Linux
+root for normal return and cooperative abort. Both guests verify a Linux
+syscall, module unload and power-off. A third guest with two possible CPUs
+must refuse before the switch. The harness requires two attempts per
+positive guest and zero in the rejection guest.
 
 Run with matching x86_64 Linux headers, an unsigned or local Linux kernel
 image and a static BusyBox:

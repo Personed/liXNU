@@ -543,30 +543,37 @@ for profile in hosted native; do
   "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/cache-flush-test.c" -o "$STAGE/cache-flush-test"
   "$STAGE/cache-flush-test"
 done
-python3 - "$PMAP_SOURCE" "$STAGE/ro-zone-test.c" <<'PY'
+python3 - "$PMAP_SOURCE" "$SOURCE" "$STAGE/ro-zone-test.c" <<'PY'
 import re
 import sys
 from pathlib import Path
 src = Path(sys.argv[1]).read_text()
+init = Path(sys.argv[2]).read_text()
 functions = []
 for ret, name in (("void", "pmap_ro_zone_memcpy"), ("uint64_t", "pmap_ro_zone_atomic_op"), ("void", "pmap_ro_zone_bzero")):
     match = re.search(r'\b' + ret + r'\n' + name + r'\(.*?\n\}', src, re.S)
     assert match
     functions.append(match.group(0))
+range_start = init.index("boolean_t\nlinux_hosted_phys_contains(uint64_t pa, uint64_t bytes)")
+range_end = init.index("\n}", range_start) + len("\n}")
+range_function = init[range_start:range_end]
 fixture = r'''
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <setjmp.h>
+#include <i386/linux_hosted_boot_memory.h>
+typedef int boolean_t;
 typedef uint64_t vm_offset_t;
 typedef uint64_t vm_size_t;
 typedef uint64_t pmap_paddr_t;
 typedef unsigned int zone_id_t;
 typedef unsigned int zro_atomic_op_t;
+static struct linux_hosted_boot_memory linux_hosted_memory;
 static int writes;
 static jmp_buf failure;
 #define panic(...) longjmp(failure, 1)
-static int linux_hosted_phys_contains(uint64_t p, uint64_t n) { return p >= 0x400000 && p < 0x800000 && n && n <= 0x800000 - p; }
 static uint64_t kvtophys(uint64_t va) { return va; }
 static uint64_t phystokv(uint64_t pa) { return pa; }
 static void pmap_ro_zone_validate_element(zone_id_t z, vm_offset_t v, vm_offset_t o, vm_offset_t d, vm_size_t n) { (void)z; (void)v; (void)o; (void)d; (void)n; }
@@ -577,26 +584,29 @@ static void test_bzero(void *d, vm_size_t n) { (void)d; (void)n; writes++; }
 #define bzero(d, n) test_bzero(d, n)
 static uint64_t __zalloc_ro_mut_atomic(uint64_t p, zro_atomic_op_t op, uint64_t v) { (void)p; (void)op; writes++; return v; }
 '''
+fixture += range_function
 fixture += '\n'.join(functions)
 fixture += r'''
 int main(void) {
-  pmap_ro_zone_memcpy(1, 0x7ffff8, 0, 1, 8);
-  assert(pmap_ro_zone_atomic_op(1, 0x7ffff8, 0, 0x18, 123) == 123);
-  pmap_ro_zone_bzero(1, 0x7ffff8, 0, 8);
+  assert(linux_hosted_boot_memory_init(&linux_hosted_memory, 0xffe00000, 0x200000));
+  pmap_ro_zone_memcpy(1, 0xfffffff8, 0, 1, 8);
+  assert(pmap_ro_zone_atomic_op(1, 0xfffffff8, 0, 0x18, 123) == 123);
+  pmap_ro_zone_bzero(1, 0xfffffff8, 0, 8);
   assert(writes == 3);
 #ifdef XNU_LINUX_HOSTED_PMAP
-  if (!setjmp(failure)) { pmap_ro_zone_memcpy(1, 0x7ffff8, 0, 1, 9); assert(0); }
-  if (!setjmp(failure)) { pmap_ro_zone_atomic_op(1, 0x7ffff9, 0, 0x18, 123); assert(0); }
-  if (!setjmp(failure)) { pmap_ro_zone_bzero(1, 0x7ffff8, 0, 9); assert(0); }
+  if (!setjmp(failure)) { pmap_ro_zone_memcpy(1, 0xfffffff8, 0, 1, 9); assert(0); }
+  if (!setjmp(failure)) { pmap_ro_zone_atomic_op(1, 0xfffffff9, 0, 0x18, 123); assert(0); }
+  if (!setjmp(failure)) { pmap_ro_zone_bzero(1, 0xfffffff8, 0, 9); assert(0); }
   if (!setjmp(failure)) { pmap_ro_zone_bzero(1, UINT64_MAX, 0, 2); assert(0); }
   if (!setjmp(failure)) {
-    pmap_ro_zone_bzero(1, 0x7ffff8, 0, UINT64_MAX - 0x7ffff0);
+    /* Low 32 bits narrow to a valid 8-byte span, while pa + size wraps to zero. */
+    pmap_ro_zone_bzero(1, 0xfffffff8, 0, UINT64_MAX - UINT64_C(0xfffffff7));
     assert(0);
   }
   assert(writes == 3);
   pmap_ro_zone_memcpy(1, 0, 0, 1, 0);
   assert(writes == 3);
-  pmap_ro_zone_bzero(1, 0x400000, 0, 0);
+  pmap_ro_zone_bzero(1, 0xfffffff0, 0, 0);
   assert(writes == 4);
 #else
   (void)failure;
@@ -607,12 +617,12 @@ int main(void) {
   return 0;
 }
 '''
-Path(sys.argv[2]).write_text(fixture)
+Path(sys.argv[3]).write_text(fixture)
 PY
 for profile in hosted native; do
   flags=()
   if [ "$profile" = hosted ]; then flags=(-DXNU_LINUX_HOSTED_PMAP=1); fi
-  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/ro-zone-test.c" -o "$STAGE/ro-zone-test"
+  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" -I"$STAGE/osfmk" "$STAGE/ro-zone-test.c" -o "$STAGE/ro-zone-test"
   "$STAGE/ro-zone-test"
 done
 python3 - "$PMAP_SOURCE" "$SOURCE" "$STAGE/debug-text-test.c" <<'PY'

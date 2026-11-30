@@ -50,6 +50,8 @@ DELTA_HEADER = struct.Struct("<8sQQQQ20sQ20s")
 PREREQUISITE_BUILD = "25G76"
 XNU_RELEASE_PATTERN = re.compile(rb"xnu-([0-9]+(?:\.[0-9]+){2,}(?:~[0-9]+)?)/RELEASE_X86_64\b")
 TARGET_XNU_RELEASE = "12377.161.15.701.48~2"
+AMD_VANILLA_COMMIT = "eaf52ef292abf4ebec899df6d48626569ba50cc6"
+AMD_VANILLA_PATCHES_SHA256 = "4bc820109b3d020c3c547fa23c49e0098e4f4a2c625ed6184dd54e390e84e1ab"
 # config/version.c.template defines the two NUL-terminated Darwin banners.
 KERNEL_BANNER = re.compile(
     rb"Darwin Kernel Version ([0-9]+\.[0-9]+\.[0-9]+):[^;\x00\r\n]{1,240};[ \t]+"
@@ -381,10 +383,201 @@ def validate_pinned_bootkc_nlist_counts(fileset):
         )
 
 
+def parse_kernel_version(value, label):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
+        raise AuditError(f"invalid {label} kernel version")
+    return tuple(int(component) for component in value.split("."))
+
+
+def masked_pattern_count(data, find, mask):
+    """Count overlapping masked Find matches without applying Replace bytes."""
+    if not isinstance(find, bytes) or not find:
+        raise AuditError("AMD patch Find must be non-empty data")
+    if not isinstance(mask, bytes):
+        raise AuditError("AMD patch Mask must be data")
+    # OpenCore represents an omitted mask in some plist entries as empty Data;
+    # this means every Find byte is compared exactly.
+    if not mask:
+        mask = b"\xff" * len(find)
+    if len(mask) != len(find):
+        raise AuditError("AMD patch Mask must match Find length")
+    if not isinstance(data, bytes):
+        raise AuditError("AMD patch scan input must be bytes")
+
+    # Anchor candidates on the longest fully specified run, then check every
+    # byte with OpenCore's bit-mask comparison. This keeps the scan bounded and
+    # handles partial masks without treating them as wildcards.
+    runs = []
+    start = None
+    for index, value in enumerate(mask + b"\0"):
+        if value == 0xff and start is None:
+            start = index
+        elif value != 0xff and start is not None:
+            runs.append((start, index))
+            start = None
+    if not runs:
+        raise AuditError("AMD patch Mask has no fully specified byte to anchor the scan")
+    anchor_start, anchor_end = max(runs, key=lambda run: run[1] - run[0])
+    anchor = find[anchor_start:anchor_end]
+    count = 0
+    offset = 0
+    while True:
+        found = data.find(anchor, offset)
+        if found < 0:
+            return count
+        candidate = found - anchor_start
+        offset = found + 1
+        if candidate < 0 or candidate + len(find) > len(data):
+            continue
+        if all((data[candidate + index] & mask[index]) == (find[index] & mask[index])
+               for index in range(len(find))):
+            count += 1
+
+
+def audit_amd_vanilla_patch_signatures(collection, fileset, kernel_identity,
+                                       patches_plist, verified_bootkc_sha256):
+    """Census AMD_Vanilla Find signatures in the pinned kernel's __TEXT bytes.
+
+    This intentionally does not resolve OpenCore Base symbols or apply any
+    patches. It is a source-pattern compatibility observation, not a loader,
+    kernel patcher, AMD execution, or boot check.
+    """
+    patch_path = Path(patches_plist)
+    if not patch_path.is_file() or not stat.S_ISREG(patch_path.stat().st_mode):
+        raise AuditError("AMD_Vanilla patches.plist must be a regular file")
+    patch_data = patch_path.read_bytes()
+    patch_digest = hashlib.sha256(patch_data).hexdigest()
+    if patch_digest != AMD_VANILLA_PATCHES_SHA256:
+        raise AuditError("AMD_Vanilla patches.plist does not match its pinned SHA-256")
+    actual_bootkc_sha256 = sha256_file(collection)
+    if actual_bootkc_sha256 != verified_bootkc_sha256:
+        raise AuditError("BootKC changed after its pinned OTA digest was recorded")
+
+    if not isinstance(kernel_identity, dict):
+        raise AuditError("AMD_Vanilla audit requires the embedded kernel identity")
+    darwin_release = kernel_identity.get("darwin_release")
+    xnu_release = kernel_identity.get("xnu_release")
+    target = parse_kernel_version(darwin_release, "Darwin release")
+    if xnu_release != TARGET_XNU_RELEASE:
+        raise AuditError("AMD_Vanilla audit requires the pinned 25G342 XNU release")
+
+    try:
+        document = plistlib.loads(patch_data)
+    except (plistlib.InvalidFileException, ValueError, TypeError) as error:
+        raise AuditError("unable to parse AMD_Vanilla patches.plist") from error
+    kernel_config = document.get("Kernel") if isinstance(document, dict) else None
+    entries = kernel_config.get("Patch") if isinstance(kernel_config, dict) else None
+    if not isinstance(entries, list):
+        raise AuditError("AMD_Vanilla patch list is missing")
+
+    kernel = fileset.get("kernel") if isinstance(fileset, dict) else None
+    segments = kernel.get("segments") if isinstance(kernel, dict) else None
+    if not isinstance(segments, list):
+        raise AuditError("BootKC inspector returned no embedded kernel segments")
+    text_segments = []
+    for segment in segments:
+        if not isinstance(segment, dict):
+            raise AuditError("embedded kernel segment metadata is malformed")
+        try:
+            name = bytes.fromhex(segment["name_bytes_hex"]).split(b"\0", 1)[0]
+            fileoff_text, filesize_text = segment["fileoff"], segment["filesize"]
+            if any(not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{16}", value)
+                   for value in (fileoff_text, filesize_text)):
+                raise ValueError("segment file range is not 64-bit hexadecimal")
+            fileoff, filesize = int(fileoff_text, 16), int(filesize_text, 16)
+        except (KeyError, TypeError, ValueError) as error:
+            raise AuditError("invalid embedded kernel segment metadata") from error
+        if name != b"__TEXT":
+            continue
+        collection_size = Path(collection).stat().st_size
+        if fileoff > collection_size or filesize > collection_size - fileoff:
+            raise AuditError("embedded kernel __TEXT exceeds the BootKC")
+        text_segments.append((fileoff, filesize))
+    if len(text_segments) != 1 or text_segments[0][1] == 0:
+        raise AuditError("BootKC must contain exactly one file-backed embedded kernel __TEXT")
+    text_offset, text_size = text_segments[0]
+    with Path(collection).open("rb") as source:
+        source.seek(text_offset)
+        text = source.read(text_size)
+    if len(text) != text_size:
+        raise AuditError("embedded kernel __TEXT changed during AMD patch scan")
+
+    matches = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise AuditError("AMD_Vanilla patch entry is malformed")
+        if (entry.get("Enabled") is not True or entry.get("Identifier") != "kernel"
+                or entry.get("Arch") != "x86_64"):
+            continue
+        try:
+            minimum = parse_kernel_version(entry.get("MinKernel"), "AMD patch minimum")
+            maximum = parse_kernel_version(entry.get("MaxKernel"), "AMD patch maximum")
+        except AuditError:
+            raise
+        if minimum > maximum:
+            raise AuditError("AMD_Vanilla patch has an inverted kernel range")
+        if not minimum <= target <= maximum:
+            continue
+
+        find = entry.get("Find")
+        replace = entry.get("Replace")
+        mask = entry.get("Mask")
+        replace_mask = entry.get("ReplaceMask")
+        count_limit = entry.get("Count")
+        if (not isinstance(find, bytes) or not isinstance(replace, bytes)
+                or not isinstance(mask, bytes) or not isinstance(replace_mask, bytes)
+                or len(find) != len(replace) or len(mask) not in (0, len(find))
+                or len(replace_mask) not in (0, len(find)) or type(count_limit) is not int
+                or count_limit < 0):
+            raise AuditError(f"invalid AMD_Vanilla patch fields at index {index}")
+        comment = entry.get("Comment", "")
+        base_symbol = entry.get("Base", "")
+        if not isinstance(comment, str) or not isinstance(base_symbol, str):
+            raise AuditError(f"invalid AMD_Vanilla patch labels at index {index}")
+        matches.append({
+            "index": index,
+            "comment": comment,
+            "base_symbol": base_symbol,
+            "find_bytes": len(find),
+            "configured_count": count_limit,
+            "matched_in_kernel_text": masked_pattern_count(text, find, mask),
+        })
+    if not matches:
+        raise AuditError("AMD_Vanilla has no enabled x86_64 kernel patches for this Darwin release")
+
+    missing = [entry["index"] for entry in matches if entry["matched_in_kernel_text"] == 0]
+    return {
+        "status": "all_signatures_present" if not missing else "signatures_missing",
+        "source_repository": "AMD-OSX/AMD_Vanilla",
+        "source_commit": AMD_VANILLA_COMMIT,
+        "patches_plist_sha256": patch_digest,
+        "darwin_release": darwin_release,
+        "xnu_release": xnu_release,
+        "bootkc_sha256": actual_bootkc_sha256,
+        "kernel_text_fileoff": f"0x{text_offset:016x}",
+        "kernel_text_bytes": text_size,
+        "patch_application_verified": False,
+        "opencore_base_symbols_resolved": False,
+        "provide_current_cpu_info_implemented": False,
+        "execution_attempted": False,
+        "boot_verified": False,
+        "missing_signature_indices": missing,
+        "patches": matches,
+    }
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBER_BYTES,
                             audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
                             audit_kernel_entry=False, audit_fileset_members=False,
-                            require_pinned_nlist_counts=False):
+                            require_pinned_nlist_counts=False, amd_vanilla_patches=None):
     """Copy and inspect the exact OTA boot member, never a patch for the installed System."""
     matches = [entry for entry in archive.infolist() if entry.filename == BOOT_MEMBER]
     if len(matches) != 1:
@@ -459,7 +652,15 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
                 report["pinned_25g342_nlist_counts_verified"] = True
         if audit_kernel_identity:
             with collection.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                report["embedded_kernel_identity"] = inspect_kernel_identity(data, fileset["kernel"])
+                kernel_identity = inspect_kernel_identity(data, fileset["kernel"])
+                report["embedded_kernel_identity"] = kernel_identity
+        else:
+            kernel_identity = None
+        if amd_vanilla_patches is not None:
+            census = audit_amd_vanilla_patch_signatures(
+                collection, fileset, kernel_identity, amd_vanilla_patches, report["sha256"],
+            )
+            report["amd_vanilla_patch_signature_census"] = census
         if audit_kernel_entry:
             outer_entry = inspect_fileset_entry(fileset)
             report["fileset_thread_entry_mapping"] = outer_entry
@@ -563,7 +764,7 @@ def compare_declared_delta_result(boot, delta):
 def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, inspector=None,
             base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
             audit_kernel_entry=False, require_entry_window=False, audit_fileset_members=False,
-            require_pinned_nlist_counts=False):
+            require_pinned_nlist_counts=False, amd_vanilla_patches=None):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         # Verify the pinned object before asking zipfile to read its directory.
@@ -597,7 +798,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
                                             audit_kernel_identity=audit_kernel_identity,
                                             audit_kernel_entry=audit_kernel_entry,
                                             audit_fileset_members=audit_fileset_members,
-                                            require_pinned_nlist_counts=require_pinned_nlist_counts)
+                                            require_pinned_nlist_counts=require_pinned_nlist_counts,
+                                            amd_vanilla_patches=amd_vanilla_patches)
                 except (AuditError, OSError, subprocess.SubprocessError, ValueError, zipfile.BadZipFile) as error:
                     message = str(error) if isinstance(error, AuditError) else "unable to inspect the OTA boot member"
                     result["ota_boot_collection"]["error"] = message
@@ -654,6 +856,8 @@ def main():
                         help="require every fileset member header and command table to be backed by an outer segment")
     parser.add_argument("--require-pinned-fileset-nlist-counts", action="store_true",
                         help="require the recorded member and nlist totals for the pinned 25G342 BootKC")
+    parser.add_argument("--amd-vanilla-patches", type=Path,
+                        help="census pinned AMD_Vanilla Find signatures in the 25G342 embedded kernel __TEXT")
     parser.add_argument("--rehearse-staging", action="store_true",
                         help="copy the BootKC into a private userspace buffer for readback checks")
     parser.add_argument("--base-system-root", type=Path,
@@ -672,6 +876,8 @@ def main():
         parser.error("--audit-fileset-members requires --fileset-inspector")
     if args.require_pinned_fileset_nlist_counts and not args.audit_fileset_members:
         parser.error("--require-pinned-fileset-nlist-counts requires --audit-fileset-members")
+    if args.amd_vanilla_patches is not None and not args.audit_kernel_identity:
+        parser.error("--amd-vanilla-patches requires --audit-kernel-identity")
     if args.rehearse_staging and inspector is None:
         parser.error("--rehearse-staging requires --fileset-inspector")
 
@@ -691,7 +897,8 @@ def main():
                     audit_kernel_entry=args.audit_kernel_entry,
                     require_entry_window=args.require_entry_window,
                     audit_fileset_members=args.audit_fileset_members,
-                    require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts)
+                    require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts,
+                    amd_vanilla_patches=args.amd_vanilla_patches)
         else:
             with tempfile.TemporaryDirectory(prefix="lixnu-tahoe-ota-") as directory:
                 archive = Path(directory) / "intel-ota.zip"
@@ -700,9 +907,10 @@ def main():
                         audit_fixups=args.audit_fixups, stage_copy=args.rehearse_staging,
                         audit_kernel_identity=args.audit_kernel_identity,
                         audit_kernel_entry=args.audit_kernel_entry,
-                    require_entry_window=args.require_entry_window,
-                    audit_fileset_members=args.audit_fileset_members,
-                    require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts)
+                        require_entry_window=args.require_entry_window,
+                        audit_fileset_members=args.audit_fileset_members,
+                        require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts,
+                        amd_vanilla_patches=args.amd_vanilla_patches)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

@@ -36,7 +36,7 @@ int main(void)
 EOF
 
 reports_undeclared_symbol() {
-  grep -Eq "error: (implicit declaration of function|call to undeclared function).*${1}([^[:alnum:]_]|$)" "$2"
+  grep -Eq "error: (implicit declaration of function|call to undeclared function)[[:space:]]+[^[:alnum:]_]*${1}([^[:alnum:]_]|$)" "$2"
 }
 
 for profile in old new both; do
@@ -51,6 +51,11 @@ fi
 printf '%s\n' "fatal error: x86_64_linux_cpuid.h: No such file or directory" > "$work/unrelated.log"
 if reports_undeclared_symbol cpuid "$work/unrelated.log"; then
   echo "negative CPUID diagnostic matcher accepted an unrelated include error" >&2
+  exit 1
+fi
+printf '%s\n' "error: implicit declaration of function 'helper_cpuid'" > "$work/similar.log"
+if reports_undeclared_symbol cpuid "$work/similar.log"; then
+  echo "negative CPUID diagnostic matcher accepted a similarly named function" >&2
   exit 1
 fi
 for symbol in cpuid cpuid_count; do

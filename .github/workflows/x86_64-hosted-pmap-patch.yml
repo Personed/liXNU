@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/x86_64-hosted-pmap-patch.yml
       - scripts/x86_64/experimental-owned-pmap.patch
+      - tests/x86_64/extract-xnu-owned-idle-pmap-functions.py
+      - tests/x86_64/test-xnu-owned-idle-pagetables.c
       - tests/x86_64/test-xnu-hosted-pmap-patch.sh
       - tests/x86_64/test-xnu-hosted-boot-memory.c
   push:
@@ -12,6 +14,8 @@ on:
     paths:
       - .github/workflows/x86_64-hosted-pmap-patch.yml
       - scripts/x86_64/experimental-owned-pmap.patch
+      - tests/x86_64/extract-xnu-owned-idle-pmap-functions.py
+      - tests/x86_64/test-xnu-owned-idle-pagetables.c
       - tests/x86_64/test-xnu-hosted-pmap-patch.sh
       - tests/x86_64/test-xnu-hosted-boot-memory.c
 

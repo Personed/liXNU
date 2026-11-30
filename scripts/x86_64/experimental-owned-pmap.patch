@@ -499,3 +499,13 @@ diff --git a/osfmk/x86_64/pmap.c b/osfmk/x86_64/pmap.c
 +#endif
  	bzero((void*)phystokv(pa), size);
  }
+@@ -3480,4 +3495,9 @@
+ 	}
+ 
++#if defined(XNU_LINUX_HOSTED_PMAP)
++	if (!linux_hosted_phys_contains(pa, 2)) {
++		return KERN_FAILURE;
++	}
++#endif
+ 	va = (uint8_t *)PHYSMAP_PTOV(pa);
+ 	va[0] = 0x0f; /* opcode for UD2 */

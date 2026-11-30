@@ -667,7 +667,7 @@ for profile in hosted native; do
   "$STAGE/debug-text-test"
 done
 python3 "$REPO/tests/x86_64/extract-xnu-owned-idle-pmap-functions.py" \
-  "$SOURCE" "$PINNED_PMAP" "$STAGE/xnu-owned-idle-pmap-functions.h"
+  "$SOURCE" "$PINNED_PMAP" "$PMAP" "$STAGE/xnu-owned-idle-pmap-functions.h"
 "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes \
   -DXNU_LINUX_HOSTED_PMAP \
   -I"$STAGE" -I"$STAGE/osfmk" \

@@ -24,6 +24,7 @@ typedef uint64_t pd_entry_t;
 typedef uint64_t pdpt_entry_t;
 typedef uint64_t pml4_entry_t;
 typedef uint64_t vm_offset_t;
+typedef int boolean_t;
 
 typedef struct {
 	uint64_t PhysicalMemorySize;
@@ -51,6 +52,7 @@ enum x86_cpuid_register { eax, ebx, ecx, edx };
 #define PAGE_SIZE 4096ULL
 #define PAGE_SHIFT 12ULL
 #define PAGE_MASK (PAGE_SIZE - 1)
+#define __improbable(condition) (condition)
 #define PTE_PER_PAGE 512
 #define NKPT 500
 #define NPGPTD 4ULL
@@ -112,6 +114,9 @@ static int kernPhysPML4Index;
 static int kernPhysPML4EntryCount;
 static uint64_t physmap_base;
 static uint64_t physmap_max;
+static bool ptov_probe_enabled;
+static uint64_t ptov_probe_start;
+static uint64_t ptov_probe_end;
 
 static kernel_segment_command_t test_hib_segment;
 static kernel_section_t test_hib_text;
@@ -135,6 +140,7 @@ static void idt64_remap(void);
 static void set_cr3_raw(uintptr_t value);
 static kernel_segment_command_t *getsegbynamefromheader(void *header, const char *name);
 static kernel_section_t *getsectbynamefromheader(void *header, const char *segment, const char *section);
+static boolean_t linux_hosted_phys_contains(uint64_t pa, uint64_t bytes);
 void doublemap_init(uint8_t randL3);
 
 #include "xnu-owned-idle-pmap-functions.h"
@@ -160,6 +166,17 @@ static uint64_t random_value;
 static jmp_buf panic_target;
 static bool panic_armed;
 static char panic_message[256];
+
+static boolean_t
+linux_hosted_phys_contains(uint64_t pa, uint64_t bytes)
+{
+	if (linux_hosted_boot_contains(&linux_hosted_memory, pa, bytes)) {
+		return true;
+	}
+	/* Isolate the generated physmap_max guard at its boundary in this fixture. */
+	return ptov_probe_enabled && bytes && pa >= ptov_probe_start && pa < ptov_probe_end &&
+	       bytes <= ptov_probe_end - pa;
+}
 
 static void
 fail(const char *message)
@@ -296,6 +313,9 @@ reset_case(uint64_t reservation_size, uint64_t hib_address, uint64_t hib_size)
 	cr3_load_calls = 0;
 	captured_cr3 = 0;
 	panic_message[0] = '\0';
+	ptov_probe_enabled = false;
+	ptov_probe_start = 0;
+	ptov_probe_end = 0;
 	random_value = 0x0503ULL; /* physmap L3 entropy 3; __HIB L3 index 5 */
 	hdescseg = NULL;
 	dblmapL3 = NULL;
@@ -371,17 +391,57 @@ verify_kernel_alias(void)
 		pt_entry_t *ptd = table_from_entry(pdpt[i], "kernel PDPT entry is absent");
 		check(ptd == IdlePTD + i * PTE_PER_PAGE, "kernel PDPT entry points at the wrong PTD page");
 	}
+	for (size_t i = NPGPTD; i < PTE_PER_PAGE; i++) {
+		check(pdpt[i] == 0, "kernel PDPT contains an unexpected unused link");
+	}
 	for (size_t i = 0; i < NKPT; i++) {
 		pt_entry_t *kpt = table_from_entry(IdlePTD[i], "kernel PTD entry is absent");
 		check(kpt == KPTphys + i * PTE_PER_PAGE, "kernel PTD entry points at the wrong KPT page");
 	}
+	for (size_t i = NKPT; i < NPGPTD * PTE_PER_PAGE; i++) {
+		check(IdlePTD[i] == 0, "kernel PTD contains an unexpected unused link");
+	}
+}
+
+static void
+verify_generated_physmap_bounds(void)
+{
+	uint64_t highest_phys = kernelBootArgs->PhysicalMemorySize + 4 * GB;
+	check(highest_phys <= UINT64_MAX - (GB - 1), "physical-map size rounding overflowed");
+	uint64_t expected_span = (highest_phys + GB - 1) & ~(GB - 1);
+	check(physmap_max > physmap_base, "pinned physmap has an empty or reversed virtual range");
+	uint64_t generated_span = physmap_max - physmap_base;
+	check(generated_span == expected_span,
+	    "pinned physmap_max differs from the source-derived rounded physical-memory limit");
+
+	/* Probe the extracted, patched conversion helper at the actual generated limit. */
+	ptov_probe_enabled = true;
+	ptov_probe_start = generated_span - 1;
+	ptov_probe_end = generated_span;
+	check((uintptr_t)PHYSMAP_PTOV_check((void *)(uintptr_t)(generated_span - 1)) == physmap_max - 1,
+	    "PHYSMAP_PTOV rejected the last address below the generated physmap_max");
+	ptov_probe_start = generated_span;
+	ptov_probe_end = generated_span + 1;
+	panic_message[0] = '\0';
+	panic_armed = true;
+	if (setjmp(panic_target) == 0) {
+		(void)PHYSMAP_PTOV_check((void *)(uintptr_t)generated_span);
+		panic_armed = false;
+		fail("PHYSMAP_PTOV accepted the generated physmap_max boundary");
+	}
+	panic_armed = false;
+	check(strstr(panic_message, "PHYSMAP_PTOV bounds exceeded") != NULL,
+	    "generated physmap_max boundary hit an unexpected guard");
+	ptov_probe_enabled = false;
 }
 
 static void
 verify_physmap(void)
 {
 	size_t leaves = 0;
-	check(kernPhysPML4EntryCount == 1, "test profile unexpectedly needs more than one physmap PML4");
+	check(kernPhysPML4EntryCount > 0 &&
+	    kernPhysPML4EntryCount <= KERNEL_PHYSMAP_PML4_COUNT_MAX,
+	    "test profile generated an invalid physmap PML4 count");
 	for (int i = kernPhysPML4Index; i < kernPhysPML4Index + kernPhysPML4EntryCount; i++) {
 		pt_entry_t *l3 = table_from_entry(IdlePML4[i], "physmap PML4 entry is absent");
 		for (size_t l3_index = 0; l3_index < NPDPTPG; l3_index++) {
@@ -406,6 +466,7 @@ verify_physmap(void)
 		}
 	}
 	check(leaves == ARENA_SIZE / NBPD, "physmap did not materialize exactly the owned 2 MiB leaves");
+	verify_generated_physmap_bounds();
 }
 
 static void
@@ -579,6 +640,8 @@ run_physical_memory_limit_acceptance(void)
 	check(table_from_entry(IdlePML4[KERNEL_DBLMAP_PML4_INDEX],
 	    "maximum physical memory double-map root is absent") == dblmapL3,
 	    "maximum physical memory double-map root points at an unexpected L3 table");
+	verify_kernel_alias();
+	verify_physmap();
 	size_t roots = 0;
 	for (size_t i = 0; i < PTE_PER_PAGE; i++) {
 		if (IdlePML4[i] == 0) {

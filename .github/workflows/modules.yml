@@ -18,6 +18,18 @@ jobs:
         run: |
           sudo python3 -m unittest -v tests.host.test_cli
           python3 -m unittest -v tests.host.test_xnulinux_doctor
+      - name: Test CLI build selection from a checkout with spaces
+        shell: bash
+        run: |
+          work=$(mktemp -d /tmp/lixnu-cli-tests.XXXXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          checkout="$work/checkout with spaces"
+          mkdir -p "$checkout/scripts" "$checkout/tests/host"
+          cp scripts/xnulinux "$checkout/scripts/"
+          cp tests/host/test_cli.py "$checkout/tests/host/"
+          python3 "$checkout/tests/host/test_cli.py" \
+            TestCliAndInstaller.test_build_modules_uses_the_selected_headers_architecture \
+            TestCliAndInstaller.test_build_modules_handles_special_checkout_paths_and_cleans_up
   build-x86_64-fki:
     runs-on: ubuntu-24.04
     steps:
@@ -32,6 +44,22 @@ jobs:
           echo "KDIR=/usr/src/$pkg" >> "$GITHUB_ENV"
       - name: Build x86_64 FKI host backend
         run: tests/x86_64/build-fki.sh "$KDIR"
+      - name: Build x86_64 modules from a checkout with spaces
+        shell: bash
+        run: |
+          work=$(mktemp -d /tmp/lixnu-cli-space.XXXXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          checkout="$work/checkout with spaces"
+          mkdir -p "$checkout/scripts"
+          cp -a fki-ko xnu-ko xnu-patches "$checkout/"
+          cp scripts/xnulinux "$checkout/scripts/"
+          MAKEFLAGS=CONFIG_DEBUG_INFO_BTF_MODULES= \
+            XNULINUX_HOME="$checkout" ARCH=arm64 KDIR="$KDIR" \
+            "$checkout/scripts/xnulinux" build-modules
+          for module in fki xnu; do
+            readelf -h "$checkout/$module-ko/$module.ko" | grep -q 'Advanced Micro Devices X86-64'
+            test "$(modinfo -F vermagic "$checkout/$module-ko/$module.ko" | cut -d' ' -f1)" = "$(cat "$KDIR/include/config/kernel.release")"
+          done
       - name: Reject an FKI module for another architecture
         run: bash tests/x86_64/test-build-fki-arch.sh
       - name: Probe the full BootKC carveout in an Ubuntu VM
@@ -104,6 +132,34 @@ jobs:
             done
             sha256sum fki.ko xnu.ko fki.Module.symvers > SHA256SUMS
           ) > "$stage/build-manifest.txt"
+      - name: Build modules through the CLI from a checkout with spaces
+        shell: bash
+        run: |
+          work=$(mktemp -d /tmp/lixnu-cli-space.XXXXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          checkout="$work/checkout with spaces"
+          mkdir -p "$checkout/scripts"
+          cp -a fki-ko xnu-ko xnu-patches "$checkout/"
+          cp scripts/xnulinux "$checkout/scripts/"
+          # Match build-debian-x86-module-pair.sh: FKI has BTF disabled; XNU uses the kernel default.
+          mkdir -p "$work/make-shim"
+          cat > "$work/make-shim/make" <<'SHIM'
+          #!/bin/sh
+          for arg in "$@"; do
+            case "$arg" in M=*/fki-ko) exec /usr/bin/make "$@" CONFIG_DEBUG_INFO_BTF_MODULES= ;; esac
+          done
+          exec /usr/bin/make "$@"
+          SHIM
+          chmod +x "$work/make-shim/make"
+          PATH="$work/make-shim:$PATH" KCFLAGS= KAFLAGS= \
+            XNULINUX_HOME="$checkout" ARCH=arm64 KDIR="$KDIR" \
+            "$checkout/scripts/xnulinux" build-modules
+          for module in fki xnu; do
+            cmp "$checkout/$module-ko/$module.ko" \
+              "$RUNNER_TEMP/debian13-x86_64-module-build/$module.ko"
+          done
+          cmp "$checkout/fki-ko/Module.symvers" \
+            "$RUNNER_TEMP/debian13-x86_64-module-build/fki.Module.symvers"
       - uses: actions/upload-artifact@v4
         # Keep the build outputs for diagnosis if a later VM check fails.
         with:
@@ -156,6 +212,21 @@ jobs:
           echo "release=${pkg#linux-headers-}" >> "$GITHUB_OUTPUT"
       - name: Build ARM64 modules through the CLI
         run: ARCH=x86_64 scripts/xnulinux build-modules
+      - name: Build ARM64 modules from a checkout with spaces
+        shell: bash
+        run: |
+          work=$(mktemp -d /tmp/lixnu-cli-space.XXXXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          checkout="$work/checkout with spaces"
+          mkdir -p "$checkout/scripts"
+          cp -a fki-ko xnu-ko xnu-patches "$checkout/"
+          cp scripts/xnulinux "$checkout/scripts/"
+          XNULINUX_HOME="$checkout" ARCH=x86_64 KDIR="$KDIR" \
+            "$checkout/scripts/xnulinux" build-modules
+          for module in fki xnu; do
+            readelf -h "$checkout/$module-ko/$module.ko" | grep -q 'AArch64'
+            test "$(modinfo -F vermagic "$checkout/$module-ko/$module.ko" | cut -d' ' -f1)" = "$(cat "$KDIR/include/config/kernel.release")"
+          done
       - name: FKI carve-out probe
         run: make -C "$KDIR" M="$PWD/tests/qemu" KBUILD_EXTRA_SYMBOLS="$PWD/fki-ko/Module.symvers" modules
       - name: Module licenses

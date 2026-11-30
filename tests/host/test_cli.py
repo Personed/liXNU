@@ -3,6 +3,7 @@
 """Tests for the unified xnulinux CLI and install.sh."""
 
 import os
+import json
 import pathlib
 import shutil
 import subprocess
@@ -57,10 +58,12 @@ class TestCliAndInstaller(unittest.TestCase):
             self.assertTrue(res.stdout.strip())
 
     def test_build_modules_uses_the_selected_headers_architecture(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             headers = pathlib.Path(tmp) / "kernel headers"
             config = headers / "include" / "config" / "auto.conf"
             config.parent.mkdir(parents=True)
+            checkout = (pathlib.Path(tmp) / "checkout").resolve()
+            (checkout / "scripts").mkdir(parents=True)
             make = pathlib.Path(tmp) / "make"
             make.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
             make.chmod(0o755)
@@ -77,7 +80,7 @@ class TestCliAndInstaller(unittest.TestCase):
                         "PATH": f"{tmp}{os.pathsep}{os.environ.get('PATH', '')}",
                         "KDIR": str(headers),
                         "ARCH": inherited,
-                        "XNULINUX_HOME": str(ROOT),
+                        "XNULINUX_HOME": str(checkout),
                     }
                     result = subprocess.run(
                         [str(CLI), "build-modules"], env=env, capture_output=True, text=True, check=True
@@ -86,11 +89,101 @@ class TestCliAndInstaller(unittest.TestCase):
                     self.assertEqual(
                         result.stdout.splitlines()[:-1],
                         [
-                            *make_args, f"M={ROOT / 'fki-ko'}", "modules",
-                            *make_args, f"M={ROOT / 'xnu-ko'}",
-                            f"KBUILD_EXTRA_SYMBOLS={ROOT / 'fki-ko' / 'Module.symvers'}", "modules",
+                            *make_args, f"M={checkout / 'fki-ko'}", "modules",
+                            *make_args, f"M={checkout / 'xnu-ko'}",
+                            f"KBUILD_EXTRA_SYMBOLS={checkout / 'fki-ko' / 'Module.symvers'}", "modules",
                         ],
                     )
+
+    def test_build_modules_handles_special_checkout_paths_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo space 'single' \"double\" $dollar"
+            scripts = root / "scripts"
+            scripts.mkdir(parents=True)
+            cli = scripts / "xnulinux"
+            shutil.copy2(CLI, cli)
+            for name in ("fki-ko", "xnu-ko"):
+                (root / name).mkdir()
+                (root / name / "source-marker").write_text(name)
+                (root / name / "stale.o").write_text("old output")
+            (root / "xnu-patches/include").mkdir(parents=True)
+            (root / "xnu-patches/include/linux64_abi.h").write_text("abi")
+            headers = pathlib.Path(tmp) / "headers"
+            config = headers / "include" / "config" / "auto.conf"
+            config.parent.mkdir(parents=True)
+            config.write_text("CONFIG_X86_64=y\n", encoding="utf-8")
+            shim = pathlib.Path(tmp) / "shim"
+            shim.mkdir()
+            fake_make = shim / "make"
+            fake_make.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "module = pathlib.Path(next(a[2:] for a in args if a.startswith('M=')))\n"
+                "record = {'args': args, 'module': str(module), 'resolved': str(module.resolve()),\n"
+                "          'source': (module / 'source-marker').read_text(),\n"
+                "          'abi': (module.parent / 'xnu-patches/include/linux64_abi.h').read_text()}\n"
+                "with open(os.environ['FAKE_MAKE_LOG'], 'a', encoding='utf-8') as log:\n"
+                "    log.write(json.dumps(record) + '\\n')\n"
+                "if args[-1] == 'clean':\n"
+                "    (module / 'stale.o').unlink(missing_ok=True)\n"
+                "    sys.exit(0)\n"
+                "if (module / 'stale.o').exists(): sys.exit(44)\n"
+                "if os.environ.get('FAIL_BUILD') == '1': sys.exit(42)\n"
+                "if module.name == 'fki-ko':\n"
+                "    (module / 'Module.symvers').write_text('0x1\\tfki_symbol\\t' + str(module / 'fki') + '\\tEXPORT_SYMBOL\\t\\n')\n"
+                "    (module / 'fki.ko').write_text('fki')\n"
+                "else:\n"
+                "    symbols = pathlib.Path(next(a.split('=', 1)[1] for a in args if a.startswith('KBUILD_EXTRA_SYMBOLS=')))\n"
+                "    if 'fki_symbol' not in symbols.read_text(): sys.exit(43)\n"
+                "    (module / 'Module.symvers').write_text('')\n"
+                "    (module / 'xnu.ko').write_text('xnu')\n",
+                encoding="utf-8",
+            )
+            fake_make.chmod(0o755)
+            log = pathlib.Path(tmp) / "make.jsonl"
+            env = {
+                **os.environ,
+                "PATH": f"{shim}{os.pathsep}{os.environ.get('PATH', '')}",
+                "XNULINUX_HOME": str(root),
+                "KDIR": str(headers),
+                "ARCH": "arm64",
+                "KCFLAGS": "-DUSER_C_FLAG",
+                "KAFLAGS": "-DUSER_ASM_FLAG",
+                "FAKE_MAKE_LOG": str(log),
+            }
+            for fail, relative in ((False, False), (False, True), (True, True)):
+                with self.subTest(fail=fail, relative=relative):
+                    log.unlink(missing_ok=True)
+                    home = root.name if relative else str(root)
+                    result = subprocess.run(
+                        [str(cli), "build-modules"], cwd=tmp,
+                        env={**env, "XNULINUX_HOME": home, "FAIL_BUILD": "1" if fail else "0"},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 42 if fail else 0, result.stderr)
+                    records = [json.loads(line) for line in log.read_text().splitlines()]
+                    self.assertEqual(len(records), 3 if fail else 4)
+                    stage = pathlib.Path(records[0]["module"]).parent
+                    self.assertFalse(stage.parent.exists(), "temporary build directory was not removed")
+                    for index, record in enumerate(records):
+                        self.assertEqual(pathlib.Path(record["module"]).parent, stage)
+                        self.assertFalse(any(ch.isspace() for ch in record["module"]))
+                        self.assertEqual(record["resolved"], str(pathlib.Path(record["module"]).resolve()))
+                        self.assertNotEqual(record["resolved"], str((root / record["source"]).resolve()))
+                        self.assertEqual(record["source"], "fki-ko" if index % 2 == 0 else "xnu-ko")
+                        self.assertEqual(record["abi"], "abi")
+                        self.assertIn("ARCH=x86_64", record["args"])
+                        prefix_map = f"-ffile-prefix-map={stage}=/usr/src/lixnu"
+                        self.assertIn(f"KCFLAGS=-DUSER_C_FLAG {prefix_map}", record["args"])
+                        self.assertIn(f"KAFLAGS=-DUSER_ASM_FLAG {prefix_map}", record["args"])
+                    if not fail:
+                        self.assertTrue((root / "fki-ko/fki.ko").is_file())
+                        self.assertTrue((root / "xnu-ko/xnu.ko").is_file())
+                        self.assertEqual((root / "fki-ko/Module.symvers").read_text(),
+                                         "0x1\tfki_symbol\tfki\tEXPORT_SYMBOL\t\n")
+                        self.assertTrue((root / "fki-ko/stale.o").exists())
+                        self.assertIn(str(pathlib.Path(home) / "fki-ko/fki.ko"), result.stdout)
 
     def test_screenshot(self):
         with tempfile.TemporaryDirectory() as tmp:

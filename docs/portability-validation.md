@@ -23,11 +23,22 @@ The project target is native hosted-XNU on x86_64 Linux PCs, targeting macOS Tah
 
 ## Native x86_64 hosted-XNU work status
 
-Native x86_64 hosting of Tahoe 26.7.3 is the project target; direct ARM64 hosting of macOS 27 remains preserved. PR #48 builds the x86_64 FKI host backend, #47 keeps the x86_64 XNU target fail-closed, and #78 adds bounded, read-only Mach-O metadata parsing. These milestones do not execute XNU, and the native runtime remains fail-closed (`fki_caps()==0`; `xnu.ko` returns `-EOPNOTSUPP`).
+Native x86_64 Linux hosting of Tahoe 26.7.3 is the project target; the direct ARM64 macOS 27 path remains preserved. The x86_64 FKI backend builds, while `xnu.ko` remains fail-closed (`fki_caps()==0`; its execution probe returns `-EOPNOTSUPP`). The [experimental #216 branch](https://github.com/Personed/liXNU/pull/216) explores owned memory and idle page tables but is still a draft. BootKC validation work in [#359–#366](https://github.com/Personed/liXNU/pull/366) checks static artifact placement and fixup mappings; it does not enter XNU or apply fixups.
 
 PR #144's disposable [QEMU TCG run #7](https://github.com/Personed/liXNU/actions/runs/46027708857) passed controlled `#PF` and segment-load `#GP` recovery on both vCPUs. The workflow ran on an Ubuntu 24.04 GitHub Actions runner and booted a Linux 7.0.0-44 VM with two QEMU vCPUs. It checked the expected error codes (`0` and `0xfff8`), GPR/DS/IDTR/RSP recovery, post-recovery syscalls on each vCPU, test-module cleanup, and normal Linux VM power-off. This boundary probe does not enter XNU, test NMI, validate Linux host integrity during XNU execution, or demonstrate macOS guest shutdown.
 
-Physical Intel and AMD x86-64 acceptance remain untested. No native minimum CPU, RAM, or Linux kernel requirements have been measured. Keep the two hardware profiles separate and record those requirements from full native-route tests before making support claims.
+Physical Intel and AMD x86-64 acceptance remain untested. No native minimum CPU, RAM, or Linux kernel requirements have been measured. Keep those two hardware profiles separate and record their requirements from full native-route tests before making support claims.
+
+### Linux x86_64 build and fail-closed coverage
+
+The local results in [PR #368](https://github.com/Personed/liXNU/pull/368) cover kernel-header compatibility and refusal gates. The current-head CI result is tracked by that PR. These checks show that the x86 stub can build against both older and split CPUID headers and refuses unsupported execution; they do not run XNU.
+
+| Linux kernel profile | Build and disposable-VM result | Limit |
+| --- | --- | --- |
+| Debian 13 x86_64, Linux `6.12.117+deb13-amd64` headers, GCC 14.2 | The x86_64 stub built as ELF64 with matching vermagic. A QEMU 10.0.13 TCG guest running the matching kernel reached the expected unimplemented-world-switch refusal with Haswell; `max,vendor=AuthenticAMD` reached the existing Intel-vendor refusal. | This validates the build and refusal markers for that header/kernel profile. It does not execute XNU or establish physical Intel/AMD support. |
+| Debian 14 x86_64, Linux `7.3.6+deb14-amd64` headers, GCC 16.2 | The stub built as ELF64 with matching vermagic. The matching QEMU 10.0.13 TCG guest reached the Haswell refusal and the AMD-vendor refusal; `Haswell,-avx2` was rejected for the missing AVX2 feature. | This validates the build and fail-closed CPU checks for that guest profile. It does not establish physical hardware support, a minimum Linux version, or a running hosted XNU path. |
+
+These Debian kernel and compiler profiles are test observations, not a general distribution support promise. Validate each claimed Linux distribution and CPU vendor independently, then repeat on representative physical Intel and AMD PCs.
 
 ## Direct ARM64 hosted-XNU profiles
 

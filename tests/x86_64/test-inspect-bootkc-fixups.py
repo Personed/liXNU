@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 from pathlib import Path
+import hashlib
 import runpy
 import struct
 import subprocess
@@ -260,6 +261,32 @@ class OuterFixupTests(unittest.TestCase):
                 with self.assertRaisesRegex(ota["AuditError"], "requires fixup audit"):
                     ota["inspect_boot_collection"](archive, helper, {}, len(image),
                                                    require_primary_file_backed_fixups=True)
+
+            # Exercise propagation through the complete archive audit using the
+            # small fixture member rather than the pinned multi-gigabyte OTA.
+            original = ota["inspect_boot_collection"]
+            def inspect_small(archive, inspector, report, **options):
+                return original(archive, inspector, report, expected_size=len(image), **options)
+            archive_bytes = path.read_bytes()
+            full_report = {}
+            with patch.dict(ota["inspect"].__globals__, {"inspect_boot_collection": inspect_small}), \
+                 patch.object(sys, "path", [str(scripts), *sys.path]):
+                ota["inspect"](path, full_report, expected_size=len(archive_bytes),
+                               expected_sha256=hashlib.sha256(archive_bytes).hexdigest(),
+                               inspector=helper, audit_fixups=True,
+                               require_primary_file_backed_fixups=True)
+            self.assertTrue(full_report["source_digest_verified"])
+            self.assertEqual(full_report["ota_boot_collection"]["primary_fixup_profile"]["status"], "accepted")
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr(ota["BOOT_MEMBER"], fixture())
+            archive_bytes = path.read_bytes()
+            with patch.dict(ota["inspect"].__globals__, {"inspect_boot_collection": inspect_small}), \
+                 patch.object(sys, "path", [str(scripts), *sys.path]):
+                with self.assertRaisesRegex(ota["AuditError"], "other_cache"):
+                    ota["inspect"](path, {}, expected_size=len(archive_bytes),
+                                   expected_sha256=hashlib.sha256(archive_bytes).hexdigest(),
+                                   inspector=helper, audit_fixups=True,
+                                   require_primary_file_backed_fixups=True)
 
 
 if __name__ == "__main__":

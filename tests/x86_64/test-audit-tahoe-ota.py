@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 
+import contextlib
 import hashlib
+import io
 from pathlib import Path
 import plistlib
 import runpy
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 
@@ -132,6 +136,119 @@ class OtaInventoryTests(unittest.TestCase):
             "unmapped",
         )
 
+    def test_entry_fingerprint_stays_within_the_file_backed_segment(self):
+        image = b"0123456789abcde"
+        mapping = {
+            "mapping_status": "mapped",
+            "segment": "__HIB",
+            "file_offset": "0x000000000000000a",
+        }
+        segments = [{
+            "name_bytes_hex": b"__HIB".ljust(16, b"\0").hex(),
+            "fileoff": "0x0000000000000008",
+            "filesize": "0x0000000000000005",
+        }]
+        result = AUDIT["inspect_entry_window"](image, mapping, segments, window_bytes=4)
+        self.assertEqual(result["window_status"], "short")
+        self.assertEqual(result["mapping_status"], "mapped")
+        self.assertEqual(result["file_offset"], mapping["file_offset"])
+        self.assertEqual(result["segment"], "__HIB")
+        self.assertEqual(result["requested_bytes"], 4)
+        self.assertEqual(result["bytes"], 3)
+        self.assertEqual(result["sha256"], hashlib.sha256(image[10:13]).hexdigest())
+        self.assertNotIn("data", result)
+        self.assertNotIn("hex", result)
+
+        eof_mapping = {**mapping, "file_offset": "0x000000000000000d"}
+        eof_segments = [{**segments[0], "filesize": "0x0000000000000020"}]
+        eof_result = AUDIT["inspect_entry_window"](
+            image, eof_mapping, eof_segments, window_bytes=4,
+        )
+        self.assertEqual(eof_result["window_status"], "short")
+        self.assertEqual(eof_result["bytes"], 2)
+        self.assertEqual(eof_result["sha256"], hashlib.sha256(image[13:15]).hexdigest())
+
+        unavailable = AUDIT["inspect_entry_window"](
+            image, {"mapping_status": "unmapped"}, segments, window_bytes=4,
+        )
+        self.assertEqual(unavailable["window_status"], "mapping_unavailable")
+        self.assertEqual(unavailable["mapping_status"], "unmapped")
+        self.assertNotIn("sha256", unavailable)
+        with self.assertRaisesRegex(AUDIT["AuditError"], "between 1 and 32"):
+            AUDIT["inspect_entry_window"](image, mapping, segments, window_bytes=33)
+
+    def test_pinned_entry_window_requirement_checks_mapping_extent_and_digest(self):
+        valid = {"fileset_thread_entry_window": {
+            "mapping_status": "mapped",
+            "window_status": "complete",
+            "segment": "__HIB",
+            "file_offset": AUDIT["TARGET_ENTRY_WINDOW_FILE_OFFSET"],
+            "requested_bytes": AUDIT["ENTRY_WINDOW_BYTES"],
+            "bytes": AUDIT["ENTRY_WINDOW_BYTES"],
+            "sha256": "a" * 64,
+        }}
+        AUDIT["require_target_entry_window"](valid)
+        for change in (
+            {"window_status": "mapping_unavailable"},
+            {"file_offset": "0x0000000000000400"},
+            {"bytes": 31},
+            {"sha256": "not-a-digest"},
+        ):
+            with self.subTest(change=change):
+                window = {**valid["fileset_thread_entry_window"], **change}
+                with self.assertRaisesRegex(AUDIT["AuditError"], "pinned BootKC entry window"):
+                    AUDIT["require_target_entry_window"]({"fileset_thread_entry_window": window})
+
+    def test_cli_fails_when_required_pinned_entry_window_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive_path = Path(temporary) / "fixture.zip"
+            with zipfile.ZipFile(archive_path, "x") as archive:
+                archive.writestr("fixture", b"verified test archive")
+            archive_bytes = archive_path.read_bytes()
+
+            def report_incomplete_window(archive, inspector, report, **kwargs):
+                report["fileset_thread_entry_window"] = {
+                    "mapping_status": "mapped",
+                    "window_status": "short",
+                    "segment": "__HIB",
+                    "file_offset": AUDIT["TARGET_ENTRY_WINDOW_FILE_OFFSET"],
+                    "requested_bytes": AUDIT["ENTRY_WINDOW_BYTES"],
+                    "bytes": AUDIT["ENTRY_WINDOW_BYTES"] - 1,
+                    "sha256": "a" * 64,
+                }
+
+            original_inspect = AUDIT["inspect"]
+
+            def inspect_fixture(path, report, **kwargs):
+                return original_inspect(
+                    path, report, expected_size=len(archive_bytes),
+                    expected_sha256=hashlib.sha256(archive_bytes).hexdigest(), **kwargs,
+                )
+
+            def run_cli(require_entry_window):
+                argv = [
+                    "audit-tahoe-ota.py", "--archive", str(archive_path),
+                    "--fileset-inspector", str(Path(temporary) / "unused-inspector"),
+                    "--audit-kernel-entry",
+                ]
+                if require_entry_window:
+                    argv.append("--require-entry-window")
+                output = io.StringIO()
+                with mock.patch.dict(AUDIT["main"].__globals__, {
+                    "inspect": inspect_fixture,
+                    "inspect_boot_collection": report_incomplete_window,
+                }), mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+                    result = AUDIT["main"]()
+                return result, output.getvalue()
+
+            strict_result, strict_output = run_cli(require_entry_window=True)
+            relaxed_result, relaxed_output = run_cli(require_entry_window=False)
+
+        self.assertEqual(strict_result, 1)
+        self.assertIn("pinned BootKC entry window", strict_output)
+        self.assertEqual(relaxed_result, 0)
+        self.assertIn('"window_status": "short"', relaxed_output)
+
     def test_installed_delta_requires_the_matching_base_digest(self):
         base = b"prerequisite boot collection"
         one = b"\x01\x00\x00\x00\x00\x00\x00\x00"
@@ -202,6 +319,16 @@ class OtaInventoryTests(unittest.TestCase):
                 report["fileset_thread_entry_mapping"]["file_offset"],
                 "0x0000000000000400",
             )
+            entry_window = report["fileset_thread_entry_window"]
+            self.assertEqual(entry_window["window_status"], "complete")
+            self.assertEqual(entry_window["mapping_status"], "mapped")
+            self.assertEqual(entry_window["file_offset"], "0x0000000000000400")
+            self.assertEqual(entry_window["segment"], "__HIB")
+            self.assertEqual(entry_window["bytes"], 32)
+            self.assertEqual(
+                entry_window["sha256"], hashlib.sha256(threaded[0x400:0x420]).hexdigest(),
+            )
+            self.assertNotIn("data", entry_window)
             self.assertEqual(report["kernel_thread_entry_mapping"]["mapping_status"], "unmapped")
             self.assertEqual(report["kernel_thread_entry_mapping"]["thread_state_status"], "valid")
             self.assertEqual(
@@ -232,6 +359,10 @@ class OtaInventoryTests(unittest.TestCase):
             self.assertEqual(
                 report["fileset_thread_entry_mapping"]["thread_state_status"], "absent",
             )
+            self.assertEqual(
+                report["fileset_thread_entry_window"]["window_status"], "mapping_unavailable",
+            )
+            self.assertNotIn("sha256", report["fileset_thread_entry_window"])
             self.assertEqual(report["kernel_thread_entry_mapping"]["mapping_status"], "unmapped")
 
             path = directory / "fixture.zip"

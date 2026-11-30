@@ -616,7 +616,10 @@ index ab30d3e..b8cd28c 100644
  }
  
  /* Returns TRUE if a page belongs to the EFI Runtime Services (code or data) */
-@@ -493,6 +506,12 @@ bootloader_valid_page(ppnum_t ppn)
+@@ -493,6 +506,15 @@ bootloader_valid_page(ppnum_t ppn)
++#if defined(XNU_LINUX_HOSTED_PMAP)
++__attribute__((noreturn))
++#endif
  void
  hibernate_newruntime_map(void * map, vm_size_t map_size, uint32_t system_table_offset)
  {

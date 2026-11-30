@@ -181,6 +181,14 @@ def select_hosted_profile(body, hosted):
     assert not stack, "unterminated hosted profile conditional"
     return "".join(selected).strip()
 
+hibernate_attribute = model_dep[:model_dep.index("hibernate_newruntime_map(")]
+assert hibernate_attribute.endswith(
+    "#if defined(XNU_LINUX_HOSTED_PMAP)\n"
+    "__attribute__((noreturn))\n"
+    "#endif\n"
+    "void\n"
+)
+
 efi_init = hosted_arm(function_body(model_dep, "efi_init(void)"))
 assert "gPEEFISystemTable = NULL;" in efi_init
 assert "gPEEFIRuntimeServices = NULL;" in efi_init

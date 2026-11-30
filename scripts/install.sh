@@ -42,8 +42,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Resolve relative prefixes without Python; keeping '..' components is safe because the
-# wrapper receives an absolute path anchored to this invocation's working directory.
+# Anchor relative prefixes to this invocation's working directory. The system
+# installer rejects parent components and directory symlinks before writing.
 case "$PREFIX" in
   /*) ;;
   *) PREFIX="$(pwd -P)/$PREFIX" ;;
@@ -73,6 +73,7 @@ stat_mode_decimal() {
 safe_global_checkout() {
   local path uid mode
   for path in "$ROOT" "$ROOT/scripts" "$ROOT/scripts/xnulinux" "$ROOT/scripts/verify-global-checkout.py"; do
+    [ ! -L "$path" ] || return 1
     uid=$(stat_uid "$path") || return 1
     mode=$(stat_mode_decimal "$path") || return 1
     [ "$uid" = 0 ] || return 1
@@ -80,6 +81,7 @@ safe_global_checkout() {
     if [ -d "$path" ]; then
       (( (mode & 001) != 0 )) || return 1
     elif [ "$path" = "$ROOT/scripts/verify-global-checkout.py" ]; then
+      [ -f "$path" ] || return 1
       (( (mode & 004) != 0 )) || return 1
     else
       (( (mode & 005) == 005 )) || return 1
@@ -130,8 +132,7 @@ if [ "$(id -u)" -eq 0 ] || need_sudo; then
     echo "install.sh: system-wide installation requires a trusted checkout." >&2
     exit 1
   fi
-  $SUDO mkdir -p "$BIN_DIR"
-  if ! $SUDO /usr/bin/python3 -I -S "$ROOT/scripts/verify-global-checkout.py" --directory "$BIN_DIR"; then
+  if ! $SUDO /usr/bin/python3 -I -S "$ROOT/scripts/verify-global-checkout.py" --create-directory "$BIN_DIR"; then
     echo "install.sh: system-wide wrapper directory must be protected from user writes." >&2
     exit 1
   fi

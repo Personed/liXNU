@@ -76,7 +76,9 @@ else
 fi
 
 NATIVE=()
-NETINC="$POC/build/netinc"
+# SDK links are temporary so they never become part of a guarded checkout.
+NETINC=$(mktemp -d /tmp/xnulinux-netinc.XXXXXX)
+trap 'rm -rf -- "$NETINC"' EXIT
 NETSRC="$POC/build/IONetworkingFamily-188"
 mkdir -p "$NETINC/IOKit"
 if "$have_apple_kc"; then

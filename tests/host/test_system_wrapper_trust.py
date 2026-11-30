@@ -103,7 +103,48 @@ class SystemWrapperTrustTests(unittest.TestCase):
         link.symlink_to(external)
         result = self.boot()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("link is broken or points outside", result.stderr)
+        self.assertIn("absolute links are not allowed", result.stderr)
+
+    def test_link_cannot_leave_checkout_and_return_through_user_directory(self):
+        external = self.parent / "external"
+        external.mkdir()
+        (external / "back").symlink_to(self.scripts, target_is_directory=True)
+        os.chown(external, 65534, 65534)
+        os.lchown(external / "back", 65534, 65534)
+        (self.scripts / "link.sh").symlink_to("../../external/back/action.sh")
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("link leaves the checkout", result.stderr)
+        self.assertFalse(self.wrapper.exists())
+
+    def test_guard_symlink_is_rejected_before_python_can_execute_it(self):
+        guard = self.scripts / "verify-global-checkout.py"
+        guard.unlink()
+        marker = self.parent / "guard-ran"
+        untrusted = self.parent / "untrusted.py"
+        untrusted.write_text(f"open({str(marker)!r}, 'w').write('ran')\n", encoding="utf-8")
+        os.chown(untrusted, 65534, 65534)
+        guard.symlink_to(untrusted)
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.wrapper.exists())
+
+    def test_prefix_cannot_use_symlink_then_parent_to_create_elsewhere(self):
+        outside = self.parent / "outside"
+        outside.mkdir()
+        (outside / "child").mkdir()
+        link = self.parent / "link"
+        link.symlink_to(outside / "child", target_is_directory=True)
+        os.chown(outside, 65534, 65534)
+        prefix = link / ".." / "unexpected"
+        result = subprocess.run(
+            [str(self.scripts / "install.sh"), "--prefix", str(prefix)],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("parent components are not allowed", result.stderr)
+        self.assertFalse((outside / "unexpected").exists())
 
     def test_global_wrapper_directory_must_be_protected(self):
         self.prefix.mkdir()
@@ -132,7 +173,7 @@ class SystemWrapperTrustTests(unittest.TestCase):
             capture_output=True, text=True,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("writable by group or others", result.stderr)
+        self.assertIn("directory symlinks are not allowed", result.stderr)
 
     def test_fifo_in_checkout_is_rejected_without_opening_it(self):
         result = self.install()

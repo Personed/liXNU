@@ -104,6 +104,22 @@ jobs:
             done
             sha256sum fki.ko xnu.ko fki.Module.symvers > SHA256SUMS
           ) > "$stage/build-manifest.txt"
+      - name: Build modules through the CLI from a checkout with spaces
+        shell: bash
+        run: |
+          work=$(mktemp -d /tmp/lixnu-cli-space.XXXXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          checkout="$work/checkout with spaces"
+          mkdir -p "$checkout/scripts"
+          cp -a fki-ko xnu-ko "$checkout/"
+          cp scripts/xnulinux "$checkout/scripts/"
+          MAKEFLAGS=CONFIG_DEBUG_INFO_BTF_MODULES= KCFLAGS= KAFLAGS= \
+            XNULINUX_HOME="$checkout" ARCH=arm64 KDIR="$KDIR" \
+            "$checkout/scripts/xnulinux" build-modules
+          for module in fki xnu; do
+            cmp "$checkout/$module-ko/$module.ko" \
+              "$RUNNER_TEMP/debian13-x86_64-module-build/$module.ko"
+          done
       - uses: actions/upload-artifact@v4
         # Keep the build outputs for diagnosis if a later VM check fails.
         with:

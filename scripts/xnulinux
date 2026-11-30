@@ -156,10 +156,12 @@ cmd_status() {
   [ -f "${MAC_CONF:-/var/tmp/mac.conf}" ] && echo "disk conf: ${MAC_CONF:-/var/tmp/mac.conf} present" || echo "disk conf: not found"
 }
 
-cmd_build_modules() {
+cmd_build_modules() (
   local kdir=${KDIR:-/lib/modules/$(uname -r)/build}
   [ -d "$kdir" ] || { echo "xnulinux: kernel headers not found at $kdir" >&2; exit 1; }
   local config="$kdir/include/config/auto.conf"
+  local module_root alias_dir
+  module_root=$(cd -P -- "$ROOT" && pwd)
   local -a make_args=(-C "$kdir")
   if [ -r "$config" ]; then
     case "$(grep -m1 -xE 'CONFIG_(X86_64|ARM64)=y' "$config")" in
@@ -167,10 +169,24 @@ cmd_build_modules() {
       CONFIG_ARM64=y) make_args+=(ARCH=arm64) ;;
     esac
   fi
-  make "${make_args[@]}" M="$ROOT/fki-ko" modules
-  make "${make_args[@]}" M="$ROOT/xnu-ko" KBUILD_EXTRA_SYMBOLS="$ROOT/fki-ko/Module.symvers" modules
+  # Kbuild treats M= and KBUILD_EXTRA_SYMBOLS as whitespace-separated lists.
+  # Keep its paths simple even when the checkout contains shell/make metacharacters.
+  case "$module_root" in
+    *[!a-zA-Z0-9_./+-]*)
+      alias_dir=$(mktemp -d /tmp/xnulinux-kbuild.XXXXXXXX)
+      trap 'rm -rf -- "$alias_dir"' EXIT
+      ln -s -- "$module_root" "$alias_dir/source"
+      module_root="$alias_dir/source"
+      # A random temporary alias must not leak into debug info or __FILE__.
+      local prefix_map="-ffile-prefix-map=$module_root=/usr/src/lixnu"
+      make_args+=("KCFLAGS=${KCFLAGS:+$KCFLAGS }$prefix_map"
+                  "KAFLAGS=${KAFLAGS:+$KAFLAGS }$prefix_map")
+      ;;
+  esac
+  make "${make_args[@]}" M="$module_root/fki-ko" modules
+  make "${make_args[@]}" M="$module_root/xnu-ko" KBUILD_EXTRA_SYMBOLS="$module_root/fki-ko/Module.symvers" modules
   echo "built: $ROOT/fki-ko/fki.ko and $ROOT/xnu-ko/xnu.ko"
-}
+)
 
 cmd_setup_mem() {
   local os arch script="$ROOT/scripts/vm-install-fki-service.sh"

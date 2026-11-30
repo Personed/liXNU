@@ -43,6 +43,8 @@ typedef struct {
 	uintptr_t unused;
 } cpu_data_t;
 
+enum x86_cpuid_register { eax, ebx, ecx, edx };
+
 #include <i386/linux_hosted_boot_memory.h>
 
 /* Constants below are checked against the hash-pinned pmap.h by the extractor. */
@@ -74,8 +76,8 @@ typedef struct {
 #define KERNEL_DBLMAP_PML4_INDEX 493
 #define KERNEL_PHYSMAP_PML4_COUNT kernPhysPML4EntryCount
 #define GB (1ULL << 30)
-#define K64_MAXMEM (1ULL << 46)
-#define DEVELOPMENT 0
+#define K64_MAXMEM (2048ULL * GB)
+#define DEVELOPMENT 1
 #define DEBUG 0
 #define VSTART_PHYSMAP_INIT 1
 #define VSTART_SET_CR3 2
@@ -86,6 +88,7 @@ typedef struct {
 	 ((uint64_t)(pdpi) << PDPTSHIFT) | ((uint64_t)(pdi) << 21) | \
 	 ((uint64_t)(pti) << PAGE_SHIFT))
 #define round_page_64(value) (((uint64_t)(value) + PAGE_MASK) & ~PAGE_MASK)
+#define CPUID_EXTFEATURE_XD (1U << 20)
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define DBG(...) ((void)0)
 #define kprintf(...) ((void)0)
@@ -125,6 +128,7 @@ static char _mh_execute_header;
 
 static void bzero(void *destination, size_t bytes);
 static void panic(const char *format, ...) __attribute__((noreturn));
+static void do_cpuid(uint32_t leaf, uint32_t reg[4]);
 static uint64_t early_random(void);
 static void idt64_remap(void);
 static void set_cr3_raw(uintptr_t value);
@@ -135,6 +139,7 @@ void doublemap_init(uint8_t randL3);
 #include "xnu-owned-idle-pmap-functions.h"
 
 #define ARENA_SIZE (64ULL * 1024 * 1024)
+#define MAX_ARENA_SIZE (1ULL * 1024 * 1024 * 1024 + 16ULL * 1024 * 1024)
 #define IMAGE_PREFIX_SIZE (4ULL * 1024 * 1024)
 #define TEST_PHYSICAL_MEMORY (128ULL * 1024 * 1024)
 #define TEST_HIB_SIZE (5ULL * 1024 * 1024)
@@ -201,6 +206,17 @@ panic(const char *format, ...)
 	abort();
 }
 
+static void
+do_cpuid(uint32_t leaf, uint32_t reg[4])
+{
+	memset(reg, 0, 4 * sizeof(*reg));
+	if (leaf == 0x80000000U) {
+		reg[0] = 0x80000001U;
+	} else if (leaf == 0x80000001U) {
+		reg[3] = CPUID_EXTFEATURE_XD;
+	}
+}
+
 static uint64_t
 early_random(void)
 {
@@ -247,11 +263,11 @@ reserve_test_arena(void)
 	};
 	for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
 		void *requested = (void *)candidates[i];
-		void *mapped = mmap(requested, ARENA_SIZE, PROT_READ | PROT_WRITE,
+		void *mapped = mmap(requested, MAX_ARENA_SIZE, PROT_READ | PROT_WRITE,
 		    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
 		if (mapped != MAP_FAILED) {
 			if ((uintptr_t)mapped != candidates[i]) {
-				(void)munmap(mapped, ARENA_SIZE);
+				(void)munmap(mapped, MAX_ARENA_SIZE);
 				continue;
 			}
 			arena = mapped;
@@ -377,6 +393,9 @@ verify_physmap(void)
 				    (INTEL_PTE_VALID | INTEL_PTE_PS), "physmap leaf is not a valid 2 MiB mapping");
 				check(address_in_reservation(entry_address(entry), NBPD),
 				    "physmap leaf maps a 2 MiB range outside the Linux-owned reservation");
+				uint64_t expected_pa = KVADDR(i, l3_index, 0, 0) - physmap_base + l2_index * NBPD;
+				check(entry_address(entry) == expected_pa,
+				    "physmap leaf is reordered or aliases a different physical page");
 				leaves++;
 			}
 		}
@@ -389,20 +408,29 @@ verify_doublemap(void)
 {
 	const size_t hpages = TEST_HIB_SIZE / PAGE_SIZE;
 	const size_t l1_count = (hpages + PTE_PER_PAGE - 1) / PTE_PER_PAGE;
-	pt_entry_t *l3 = table_from_entry(IdlePML4[KERNEL_DBLMAP_PML4_INDEX], "double-map PML4 entry is absent");
+	pt_entry_t pml4_link = IdlePML4[KERNEL_DBLMAP_PML4_INDEX];
+	check((pml4_link & (INTEL_PTE_WRITE | INTEL_PTE_NX)) == INTEL_PTE_WRITE,
+	    "double-map PML4 link prevents writes or enables NX");
+	pt_entry_t *l3 = table_from_entry(pml4_link, "double-map PML4 entry is absent");
 	check(l3 == dblmapL3, "double-map PML4 entry points at an unexpected L3 table");
 	for (size_t i = 0; i < PTE_PER_PAGE; i++) {
 		if (i != 5) {
 			check(l3[i] == 0, "double-map L3 contains an unexpected child");
 		}
 	}
-	pt_entry_t *l2 = table_from_entry(l3[5], "double-map L3 child is absent");
+	pt_entry_t l3_link = l3[5];
+	check((l3_link & (INTEL_PTE_WRITE | INTEL_PTE_NX)) == INTEL_PTE_WRITE,
+	    "double-map L3 link prevents writes or enables NX");
+	pt_entry_t *l2 = table_from_entry(l3_link, "double-map L3 child is absent");
 	for (size_t l1_index = 0; l1_index < PTE_PER_PAGE; l1_index++) {
 		if (l1_index >= l1_count) {
 			check(l2[l1_index] == 0, "double-map L2 contains an unexpected child");
 			continue;
 		}
-		pt_entry_t *l1 = table_from_entry(l2[l1_index], "double-map L2 child is absent");
+		pt_entry_t l2_link = l2[l1_index];
+		check((l2_link & (INTEL_PTE_WRITE | INTEL_PTE_NX)) == INTEL_PTE_WRITE,
+		    "double-map L2 link prevents writes or enables NX");
+		pt_entry_t *l1 = table_from_entry(l2_link, "double-map L2 child is absent");
 		for (size_t pte_index = 0; pte_index < PTE_PER_PAGE; pte_index++) {
 			size_t page = l1_index * PTE_PER_PAGE + pte_index;
 			pt_entry_t entry = l1[pte_index];
@@ -415,15 +443,18 @@ verify_doublemap(void)
 			check(entry_address(entry) == expected, "double-map leaf does not match its __HIB page");
 			check(address_in_reservation(entry_address(entry), PAGE_SIZE),
 			    "double-map leaf points outside the reservation");
+			bool effective_write = (pml4_link & INTEL_PTE_WRITE) &&
+			    (l3_link & INTEL_PTE_WRITE) && (l2_link & INTEL_PTE_WRITE) &&
+			    (entry & INTEL_PTE_WRITE);
+			bool effective_nx = ((pml4_link | l3_link | l2_link | entry) & INTEL_PTE_NX) != 0;
 			bool text = expected >= test_hib_text.addr &&
 			    expected < test_hib_text.addr + round_page_64(test_hib_text.size);
 			if (text) {
-				check((entry & (INTEL_PTE_WRITE | INTEL_PTE_NX)) == 0,
-				    "__HIB text leaf was made writable or non-executable");
+				check(!effective_write && !effective_nx,
+				    "__HIB text translation is writable or non-executable at some level");
 			} else {
-				check((entry & (INTEL_PTE_WRITE | INTEL_PTE_NX)) ==
-				    (INTEL_PTE_WRITE | INTEL_PTE_NX),
-				    "non-text __HIB leaf lacks write/NX flags");
+				check(effective_write && effective_nx,
+				    "non-text __HIB translation is not effectively writable and NX");
 			}
 		}
 	}
@@ -481,6 +512,33 @@ run_refusal_case(uint64_t reservation_size, uint64_t hib_address, uint64_t hib_s
 	check(idt_remap_calls == 0, "invalid table materialization reached IDT remap");
 }
 
+static void
+run_capacity_refusal(void)
+{
+	uint64_t too_large_hib = PTE_PER_PAGE * NBPD + PAGE_SIZE;
+	uint64_t hib_address = arena_start + 8ULL * 1024 * 1024;
+	reset_case(MAX_ARENA_SIZE, hib_address, too_large_hib);
+	check(address_in_reservation(hib_address, round_page_64(too_large_hib)),
+	    "capacity fixture does not fit inside its synthetic reservation");
+	check(run_idle_expect_panic(), "oversized __HIB was not refused by the table-capacity guard");
+	check(strcmp(panic_message, "hosted XNU __HIB double map outside the reservation") == 0,
+	    "oversized __HIB hit the wrong fail-closed guard");
+	check(cr3_load_calls == 0, "oversized __HIB reached CR3 handoff");
+	check(idt_remap_calls == 0, "oversized __HIB reached IDT remap");
+}
+
+static void
+run_physical_memory_limit_refusal(void)
+{
+	reset_case(ARENA_SIZE, arena_start + 8ULL * 1024 * 1024, TEST_HIB_SIZE);
+	kernelBootArgs->PhysicalMemorySize = K64_MAXMEM + PAGE_SIZE;
+	check(run_idle_expect_panic(), "oversized physical memory was not refused by the development guard");
+	check(strcmp(panic_message, "Installed physical memory exceeds configured maximum.") == 0,
+	    "oversized physical memory hit the wrong fail-closed guard");
+	check(cr3_load_calls == 0, "oversized physical memory reached CR3 handoff");
+	check(idt_remap_calls == 0, "oversized physical memory reached IDT remap");
+}
+
 int
 main(void)
 {
@@ -494,10 +552,10 @@ main(void)
 	    TEST_HIB_SIZE, "hosted XNU bootstrap allocation outside the reservation");
 	run_refusal_case(ARENA_SIZE, arena_start + ARENA_SIZE + 2ULL * 1024 * 1024,
 	    TEST_HIB_SIZE, "hosted XNU __HIB double map outside the reservation");
-	run_refusal_case(ARENA_SIZE, arena_start + 8ULL * 1024 * 1024,
-	    PTE_PER_PAGE * NBPD + PAGE_SIZE, "hosted XNU __HIB double map outside the reservation");
+	run_capacity_refusal();
+	run_physical_memory_limit_refusal();
 
-	check(munmap(arena, ARENA_SIZE) == 0, "failed to unmap synthetic reservation");
+	check(munmap(arena, MAX_ARENA_SIZE) == 0, "failed to unmap synthetic reservation");
 	puts("pinned Idle_PTs_init table walk passed: owned leaves, __HIB permissions, and fail-closed cases");
 	return 0;
 }

@@ -5,7 +5,7 @@
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
-#define X86_NMI_BOUNDARY_VERSION 1U
+#define X86_NMI_BOUNDARY_VERSION 2U
 #define X86_NMI_BOUNDARY_GPR_ALL 0x7fffU
 #define X86_NMI_BOUNDARY_TYPE_LOCAL 0U
 #define X86_NMI_BOUNDARY_EXPECTED_RFLAGS 0x46ULL
@@ -59,6 +59,7 @@ struct x86_nmi_boundary_result {
 	__u16 reserved;
 	__u64 cr3_before;
 	__u64 cr3_nmi;
+	__u64 cr3_return;
 	__u64 cr3_after;
 };
 

@@ -24,6 +24,10 @@ MH_EXECUTE = 2
 MH_FILESET = 12
 LC_SEGMENT_64 = 0x19
 LC_FILESET_ENTRY = 0x80000035
+LC_UNIXTHREAD = 0x5
+X86_THREAD_STATE64 = 4
+X86_THREAD_STATE64_COUNT = 42
+X86_THREAD_STATE64_RIP_INDEX = 16
 SECTION_TYPE_MASK = 0xFF
 S_REGULAR = 0x0
 S_ATTR_SOME_INSTRUCTIONS = 0x00000400
@@ -31,7 +35,9 @@ S_ATTR_PURE_INSTRUCTIONS = 0x80000000
 MACH_HEADER_64_BYTES = 32
 SEGMENT_COMMAND_64_BYTES = 72
 SECTION_64_BYTES = 80
+ENTRY_WINDOW_BYTES = 32
 MAX_LOAD_COMMANDS = 65_536
+U64_MAX = (1 << 64) - 1
 
 OTA_RELEASE_MARKER = f"xnu-{XNU_RELEASE}/RELEASE_X86_64".encode("ascii")
 KDK_RELEASE_MARKER = f"xnu_development-{XNU_RELEASE}/DEVELOPMENT_X86_64".encode("ascii")
@@ -71,6 +77,7 @@ def parse_macho(data, header_offset, expected_filetype):
 
     segments = []
     fileset_entries = []
+    thread_entry = {"status": "absent"}
     cursor = command_start
     for _ in range(ncmds):
         if cursor > command_end - 8:
@@ -128,6 +135,28 @@ def parse_macho(data, header_offset, expected_filetype):
             if fileoff > len(data) - MACH_HEADER_64_BYTES:
                 raise AuditError("LC_FILESET_ENTRY file offset is outside the artifact")
             fileset_entries.append({"id": entry_id, "vmaddr": vmaddr, "fileoff": fileoff})
+        elif command == LC_UNIXTHREAD:
+            if thread_entry["status"] != "absent":
+                thread_entry = {"status": "duplicate"}
+            elif command_size < 16:
+                thread_entry = {"status": "malformed"}
+            else:
+                flavor, count = struct.unpack_from("<II", data, cursor + 8)
+                if flavor != X86_THREAD_STATE64:
+                    thread_entry = {"status": "unsupported"}
+                elif (count != X86_THREAD_STATE64_COUNT
+                      or command_size != 16 + count * 4):
+                    thread_entry = {"status": "malformed"}
+                else:
+                    rip = struct.unpack_from(
+                        "<Q", data,
+                        cursor + 16 + X86_THREAD_STATE64_RIP_INDEX * 8,
+                    )[0]
+                    thread_entry = {
+                        "status": "valid",
+                        "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+                        "declared_rip": f"0x{rip:016x}",
+                    }
         cursor += command_size
 
     if cursor != command_end:
@@ -137,6 +166,7 @@ def parse_macho(data, header_offset, expected_filetype):
         "filetype": filetype,
         "segments": segments,
         "fileset_entries": fileset_entries,
+        "thread_entry": thread_entry,
     }
 
 
@@ -183,6 +213,166 @@ def _public_section(section):
     return {key: value for key, value in section.items() if not key.startswith("_")}
 
 
+def inspect_thread_entry(data, image):
+    """Map a declared thread RIP to its exact file-backed section bytes."""
+    thread = image.get("thread_entry")
+    status = thread.get("status") if isinstance(thread, dict) else None
+    result = {
+        "thread_state_status": status if status in (
+            "absent", "valid", "unsupported", "malformed", "duplicate",
+        ) else "unknown",
+        "mapping_status": "thread_state_unavailable",
+    }
+    if result["thread_state_status"] != "valid":
+        return result
+
+    rip_text = thread.get("declared_rip")
+    if not isinstance(rip_text, str) or len(rip_text) != 18 or not rip_text.startswith("0x"):
+        raise AuditError("LC_UNIXTHREAD RIP is malformed")
+    try:
+        rip = int(rip_text, 16)
+    except ValueError as error:
+        raise AuditError("LC_UNIXTHREAD RIP is malformed") from error
+    result.update({
+        "source": thread["source"],
+        "declared_rip": f"0x{rip:016x}",
+        "candidate_segment_count": 0,
+    })
+
+    containing = []
+    segments = image.get("segments")
+    if not isinstance(segments, list):
+        result["mapping_status"] = "segments_unavailable"
+        return result
+    for segment in segments:
+        if not isinstance(segment, dict):
+            raise AuditError("segment metadata is malformed")
+        try:
+            vmaddr, vmsize = segment["vmaddr"], segment["vmsize"]
+            fileoff, filesize = segment["fileoff"], segment["filesize"]
+            if any(type(value) is not int for value in (vmaddr, vmsize, fileoff, filesize)):
+                raise ValueError("segment ranges are not integers")
+            if (vmaddr < 0 or vmsize < 0 or vmaddr > U64_MAX
+                    or vmsize > U64_MAX - vmaddr):
+                raise ValueError("segment VM range overflows")
+            if vmaddr <= rip < vmaddr + vmsize:
+                if (fileoff < 0 or filesize < 0 or fileoff > len(data)
+                        or filesize > len(data) - fileoff):
+                    raise ValueError("segment file range exceeds the artifact")
+                containing.append(segment)
+        except (KeyError, TypeError, ValueError) as error:
+            raise AuditError(f"invalid segment metadata for thread RIP: {error}") from error
+
+    result["candidate_segment_count"] = len(containing)
+    if not containing:
+        result["mapping_status"] = "unmapped"
+        return result
+    if len(containing) != 1:
+        result["mapping_status"] = "ambiguous"
+        return result
+
+    segment = containing[0]
+    delta = rip - segment["vmaddr"]
+    try:
+        segment_name = segment["name"].decode("ascii")
+    except (KeyError, TypeError, UnicodeDecodeError) as error:
+        raise AuditError("thread RIP segment name is malformed") from error
+    result.update({
+        "mapping_status": "mapped",
+        "segment": segment_name,
+        "segment_initprot": segment["initprot"],
+        "segment_executable": bool(segment["initprot"] & 4),
+    })
+    if delta >= segment["filesize"]:
+        result["mapping_status"] = "not_file_backed"
+        return result
+
+    file_offset = segment["fileoff"] + delta
+    sections = segment.get("sections")
+    if not isinstance(sections, list):
+        raise AuditError("segment section metadata is malformed")
+    section_candidates = []
+    for section in sections:
+        if not isinstance(section, dict):
+            raise AuditError("section metadata is malformed")
+        try:
+            addr, size, offset = section["addr"], section["size"], section["offset"]
+            segname, sectname = section["segname"], section["sectname"]
+            if any(type(value) is not int for value in (addr, size, offset)):
+                raise ValueError("section ranges are not integers")
+            if (addr < 0 or size < 0 or addr > U64_MAX
+                    or size > U64_MAX - addr):
+                raise ValueError("section VM range overflows")
+            if (offset < 0 or offset > len(data) or size > len(data) - offset):
+                raise ValueError("section file range exceeds the artifact")
+            if addr <= rip < addr + size:
+                if not isinstance(segname, bytes) or segname != segment["name"]:
+                    raise ValueError("section segname does not match its segment")
+                section_candidates.append((section, segname, sectname))
+        except (KeyError, TypeError, ValueError) as error:
+            raise AuditError(f"invalid section metadata for thread RIP: {error}") from error
+
+    if len(section_candidates) == 1:
+        section, segname, sectname = section_candidates[0]
+        section_delta = rip - section["addr"]
+        if section["offset"] + section_delta != file_offset:
+            raise AuditError("thread RIP section and segment VM/file deltas differ")
+        section_file_end = section["offset"] + section["size"]
+        if (section["offset"] < segment["fileoff"]
+                or section_file_end > segment["fileoff"] + segment["filesize"]):
+            raise AuditError("thread RIP section file range exceeds its segment")
+        try:
+            result["section"] = f"{segname.decode('ascii')},{sectname.decode('ascii')}"
+        except UnicodeDecodeError as error:
+            raise AuditError("thread RIP section name is malformed") from error
+        result["section_mapping_status"] = "mapped"
+    elif len(section_candidates) > 1:
+        result["section_mapping_status"] = "ambiguous"
+        section_file_end = file_offset + segment["filesize"] - delta
+    else:
+        result["section_mapping_status"] = "not_in_section"
+        section_file_end = file_offset + segment["filesize"] - delta
+
+    segment_file_end = segment["fileoff"] + segment["filesize"]
+    window_end = min(segment_file_end, section_file_end, len(data))
+    available = min(ENTRY_WINDOW_BYTES, window_end - file_offset)
+    if available <= 0:
+        result["window_status"] = "unavailable"
+        return result
+    window = data[file_offset:file_offset + available]
+    result.update({
+        "file_offset": f"0x{file_offset:016x}",
+        "window_status": "complete" if available == ENTRY_WINDOW_BYTES else "short",
+        "window_bytes": available,
+        "window_sha256": hashlib.sha256(window).hexdigest(),
+        "_window": window,
+    })
+    return result
+
+
+def _public_entry(entry):
+    return {key: value for key, value in entry.items() if not key.startswith("_")}
+
+
+def _entry_comparison(first, second):
+    first_window = first.get("_window", b"")
+    second_window = second.get("_window", b"")
+    common = min(len(first_window), len(second_window))
+    compared = bool(first_window) and bool(second_window)
+    return {
+        "comparison_status": "compared" if compared else "unavailable",
+        "same_declared_rip": first.get("declared_rip") == second.get("declared_rip"),
+        "same_section": first.get("section") == second.get("section"),
+        "first_window_status": first.get("window_status", "unavailable"),
+        "second_window_status": second.get("window_status", "unavailable"),
+        "first_window_bytes": len(first_window),
+        "second_window_bytes": len(second_window),
+        "common_prefix_bytes": common,
+        "same_common_prefix": first_window[:common] == second_window[:common] if compared else None,
+        "exact_window_bytes_match": first_window == second_window if compared else None,
+    }
+
+
 def _comparison(first, second):
     common_prefix_bytes = min(first["size_bytes"], second["size_bytes"])
     first_prefix = first["_content"][:common_prefix_bytes]
@@ -221,14 +411,27 @@ def inspect_pair(bootkc, kdk_kernel, require_pinned_inputs=True):
     outer_hib = find_hib_text(bootkc, outer)
     member_hib = find_hib_text(bootkc, member)
     kdk_hib = find_hib_text(kdk_kernel, kdk)
+    outer_entry = inspect_thread_entry(bootkc, outer)
+    member_entry = inspect_thread_entry(bootkc, member)
+    kdk_entry = inspect_thread_entry(kdk_kernel, kdk)
+    if require_pinned_inputs:
+        for name, entry in (("outer BootKC", outer_entry), ("KDK", kdk_entry)):
+            if (entry.get("thread_state_status") != "valid"
+                    or entry.get("mapping_status") != "mapped"
+                    or entry.get("section") != "__HIB,__text"
+                    or entry.get("section_mapping_status") != "mapped"
+                    or entry.get("segment_executable") is not True
+                    or entry.get("window_status") != "complete"
+                    or entry.get("window_bytes") != ENTRY_WINDOW_BYTES):
+                raise AuditError(f"{name} LC_UNIXTHREAD RIP has no complete executable __HIB window")
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "target": {
             "product_version": PRODUCT_VERSION,
             "product_build": PRODUCT_BUILD,
             "xnu_release": XNU_RELEASE,
         },
-        "evidence_scope": "artifact_section_bytes_only",
+        "evidence_scope": "artifact_section_and_entry_bytes_only",
         "load_status": "not_loaded",
         "execution_attempted": False,
         "boot_verified": False,
@@ -248,12 +451,22 @@ def inspect_pair(bootkc, kdk_kernel, require_pinned_inputs=True):
                 "hib_text": _public_section(kdk_hib),
             },
         },
+        "entry_points": {
+            "ota_outer_fileset": _public_entry(outer_entry),
+            "ota_com_apple_kernel": _public_entry(member_entry),
+            "kdk_kernel_development": _public_entry(kdk_entry),
+        },
+        "entry_comparison": _entry_comparison(outer_entry, kdk_entry),
         "comparisons": {
             "ota_outer_hib_vs_kdk_hib": _comparison(outer_hib, kdk_hib),
             "ota_com_apple_kernel_hib_vs_kdk_hib": _comparison(member_hib, kdk_hib),
         },
         "interpretation": (
-            "Exact byte equality applies only to the compared __HIB,__text ranges. "
+            "Entry RIPs are reported separately for the outer BootKC, its nested "
+            "com.apple.kernel member, and the standalone KDK kernel. Entry fingerprints "
+            "compare only bounded file-backed bytes at the outer BootKC and KDK RIPs; "
+            "the nested member RIP is not substituted for either. Exact byte equality "
+            "applies only to the reported windows and compared __HIB,__text ranges. "
             "It does not establish matching build configuration, full-image identity, "
             "entry ABI, loader eligibility, handoff, or boot."
         ),

@@ -1,0 +1,37 @@
+name: Tahoe Intel HIB section comparison
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/x86_64-tahoe-hib-section-audit.yml"
+      - "scripts/x86_64/audit-tahoe-hib-section-pair.*"
+      - "scripts/x86_64/audit-tahoe-ota.py"
+      - "tests/x86_64/test-tahoe-hib-section-pair.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-synthetic-artifacts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile scripts/x86_64/audit-tahoe-hib-section-pair.py
+      - run: python3 tests/x86_64/test-tahoe-hib-section-pair.py
+      - run: bash -n scripts/x86_64/audit-tahoe-hib-section-pair.sh
+
+  compare-pinned-intel-artifacts:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare the pinned OTA and KDK HIB section bytes
+        run: bash scripts/x86_64/audit-tahoe-hib-section-pair.sh "$RUNNER_TEMP/tahoe-hib-section-pair.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: tahoe-intel-hib-section-pair-${{ github.sha }}
+          path: ${{ runner.temp }}/tahoe-hib-section-pair.json
+          if-no-files-found: ignore
+          retention-days: 5

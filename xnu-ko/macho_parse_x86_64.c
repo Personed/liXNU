@@ -265,6 +265,7 @@ static int fileset_entry_id(const unsigned char *command,
 static int collect_fileset_metadata(const unsigned char *file, unsigned long file_size,
 				    const struct header_region *header,
 				    struct xnu_macho_x86_64_info *nested,
+				    struct xnu_macho_x86_64_info *thread_info,
 				    struct xnu_macho_x86_64_fixup_extent *fixups);
 
 static int parse_fileset(const unsigned char *file, unsigned long file_size,
@@ -321,10 +322,12 @@ static int parse_fileset(const unsigned char *file, unsigned long file_size,
 		return err;
 	if (kernel.file_type != MH_EXECUTE)
 		return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
-	err = collect_fileset_metadata(file, file_size, &outer, 0, &out->fileset_fixups);
+	err = collect_fileset_metadata(file, file_size, &outer, 0, out,
+				       &out->fileset_fixups);
 	if (err)
 		return err;
-	err = collect_fileset_metadata(file, file_size, &kernel, out, &out->kernel_entry_fixups);
+	err = collect_fileset_metadata(file, file_size, &kernel, out, out,
+				       &out->kernel_entry_fixups);
 	if (err)
 		return err;
 
@@ -367,12 +370,14 @@ static int is_pagezero(const unsigned char *name)
 
 static int parse_image(const void *input, unsigned long file_size,
 		       struct xnu_macho_x86_64_info *out,
-		       xnu_macho_u64 *hib_entry_fileoff);
+		       xnu_macho_u64 *hib_entry_fileoff,
+		       xnu_macho_u64 *hib_entry_section_bytes_remaining);
 
 /* The caller has already validated every section's VM and file ranges. */
 static xnu_macho_u32 match_hib_text(const unsigned char *section,
 				  const struct segment_info *segment,
-				  xnu_macho_u64 entry, xnu_macho_u64 *fileoff)
+				  xnu_macho_u64 entry, xnu_macho_u64 *fileoff,
+				  xnu_macho_u64 *section_bytes_remaining)
 {
 	xnu_macho_u32 i, matches = 0;
 
@@ -393,6 +398,7 @@ static xnu_macho_u32 match_hib_text(const unsigned char *section,
 		    !(flags & S_ATTR_PURE_INSTRUCTIONS))
 			return 0;
 		*fileoff = read_u32le(section + 48) + (entry - addr);
+		*section_bytes_remaining = size - (entry - addr);
 	}
 	return matches;
 }
@@ -904,9 +910,43 @@ static int fileset_segment_is_linkedit(const unsigned char *name)
 	return 1;
 }
 
+static void collect_thread_state64(const unsigned char *file,
+				   unsigned long command_off,
+				   xnu_macho_u32 command_size,
+				   xnu_macho_u32 *status,
+				   xnu_macho_u64 *rip)
+{
+	xnu_macho_u32 flavor;
+	xnu_macho_u32 count;
+	unsigned long expected_size = LOAD_COMMAND_SIZE + 8U +
+				      X86_THREAD_STATE64_COUNT * 4U;
+
+	if (*status != XNU_MACHO_X86_64_THREAD_STATE_ABSENT) {
+		*status = XNU_MACHO_X86_64_THREAD_STATE_DUPLICATE;
+		*rip = 0;
+		return;
+	}
+	*status = XNU_MACHO_X86_64_THREAD_STATE_MALFORMED;
+	*rip = 0;
+	if (command_size < LOAD_COMMAND_SIZE + 8U)
+		return;
+	flavor = read_u32le(file + command_off + LOAD_COMMAND_SIZE);
+	count = read_u32le(file + command_off + LOAD_COMMAND_SIZE + 4U);
+	if (flavor != X86_THREAD_STATE64) {
+		*status = XNU_MACHO_X86_64_THREAD_STATE_UNSUPPORTED;
+		return;
+	}
+	if (count != X86_THREAD_STATE64_COUNT || command_size != expected_size)
+		return;
+	*rip = read_u64le(file + command_off + LOAD_COMMAND_SIZE + 8U +
+			  X86_THREAD_STATE64_RIP_INDEX * 8U);
+	*status = XNU_MACHO_X86_64_THREAD_STATE_VALID;
+}
+
 static int collect_fileset_metadata(const unsigned char *file, unsigned long file_size,
 				    const struct header_region *header,
 				    struct xnu_macho_x86_64_info *nested,
+				    struct xnu_macho_x86_64_info *thread_info,
 				    struct xnu_macho_x86_64_fixup_extent *fixups)
 {
 	unsigned long command_off = header->command_off;
@@ -938,6 +978,16 @@ static int collect_fileset_metadata(const unsigned char *file, unsigned long fil
 					return err;
 				export_segment(&nested->segments[nested->kernel_entry_segment_count++],
 					       &segment);
+			}
+		} else if (command == LC_UNIXTHREAD) {
+			if (nested) {
+				collect_thread_state64(file, command_off, command_size,
+					&nested->kernel_entry_thread_state64_status,
+					&nested->kernel_entry_thread_rip);
+			} else {
+				collect_thread_state64(file, command_off, command_size,
+					&thread_info->fileset_thread_state64_status,
+					&thread_info->fileset_thread_rip);
 			}
 		} else if (command == LC_DYLD_CHAINED_FIXUPS) {
 			if (fixups->datasize || parse_linkedit_data(file, file_size,
@@ -977,12 +1027,13 @@ static int collect_fileset_metadata(const unsigned char *file, unsigned long fil
 int xnu_macho_x86_64_parse(const void *input, unsigned long file_size,
 			   struct xnu_macho_x86_64_info *out)
 {
-	return parse_image(input, file_size, out, 0);
+	return parse_image(input, file_size, out, 0, 0);
 }
 
 static int parse_image(const void *input, unsigned long file_size,
 		       struct xnu_macho_x86_64_info *out,
-		       xnu_macho_u64 *hib_entry_fileoff)
+		       xnu_macho_u64 *hib_entry_fileoff,
+		       xnu_macho_u64 *hib_entry_section_bytes_remaining)
 {
 	const unsigned char *file = input;
 	unsigned long command_off;
@@ -1190,7 +1241,8 @@ static int parse_image(const void *input, unsigned long file_size,
 					vm_matches++;
 					hib_matches += match_hib_text(file + command_off +
 								      SEGMENT_COMMAND_64_SIZE,
-								      &segment, entry, &hib_fileoff);
+								      &segment, entry, &hib_fileoff,
+								      hib_entry_section_bytes_remaining);
 				}
 			}
 		}
@@ -1213,7 +1265,6 @@ static int parse_image(const void *input, unsigned long file_size,
 	return 0;
 }
 
-#ifndef __KERNEL__
 int xnu_macho_x86_64_inspect_outer_segments(const void *input,
 					    unsigned long file_size,
 					    struct xnu_macho_x86_64_segment *segments,
@@ -1258,16 +1309,415 @@ int xnu_macho_x86_64_inspect_outer_segments(const void *input,
 	return 0;
 }
 
+#ifndef __KERNEL__
+#define MAX_TRACKED_NLIST_SPANS 4096U
+
+struct nlist_span_range {
+	xnu_macho_u64 file_start;
+	xnu_macho_u64 file_end;
+};
+
 int xnu_macho_x86_64_inspect_hib_entry(const void *input, unsigned long file_size,
 				     struct xnu_macho_x86_64_info *out,
-				     xnu_macho_u64 *entry_fileoff)
+				     xnu_macho_u64 *entry_fileoff,
+				     xnu_macho_u64 *section_bytes_remaining)
 {
-	if (!entry_fileoff) {
+	if (!entry_fileoff || !section_bytes_remaining) {
 		if (out)
 			clear_info(out);
 		return -XNU_MACHO_X86_64_PARSE_EINVAL;
 	}
 	*entry_fileoff = 0;
-	return parse_image(input, file_size, out, entry_fileoff);
+	*section_bytes_remaining = 0;
+	return parse_image(input, file_size, out, entry_fileoff,
+			   section_bytes_remaining);
+}
+
+static void clear_fileset_member_audit(
+	struct xnu_macho_x86_64_fileset_member_audit *out)
+{
+	unsigned char *bytes = (unsigned char *)out;
+	unsigned long i;
+
+	for (i = 0; i < sizeof(*out); i++)
+		bytes[i] = 0;
+}
+
+static int fileset_member_segment_name_is(const unsigned char *file,
+						  unsigned long command_off,
+						  const char *name)
+{
+	unsigned int i;
+
+	for (i = 0; i < 16U; i++) {
+		unsigned char expected = name[i] ? (unsigned char)name[i] : 0;
+
+		if (file[command_off + 8U + i] != expected)
+			return 0;
+		if (!expected)
+			return 1;
+	}
+	return 1;
+}
+
+static int fileset_member_has_unique_external_backing(
+	const unsigned char *file, unsigned long file_size,
+	const struct header_region *outer, xnu_macho_u64 member_vmaddr,
+	xnu_macho_u64 member_fileoff, unsigned long member_bytes);
+
+static int add_audit_u64(xnu_macho_u64 *total, xnu_macho_u64 amount)
+{
+	if (*total > ~0ULL - amount)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	*total += amount;
+	return 0;
+}
+
+static int audit_fileset_member_nlists(
+	const unsigned char *file, unsigned long file_size,
+	const struct header_region *outer, const struct header_region *member,
+	struct xnu_macho_x86_64_fileset_member_audit *result,
+	struct nlist_span_range *tracked_spans, unsigned int *tracked_span_count)
+{
+	unsigned long offset = member->command_off;
+	unsigned long symtab_command_off = 0, linkedit_command_off = 0;
+	xnu_macho_u32 symtab_count = 0, linkedit_count = 0, i;
+	xnu_macho_u32 nsyms = 0;
+	xnu_macho_u64 symoff = 0, nlist_bytes, delta, symbol_vmaddr, span_end;
+	struct segment_info linkedit;
+	int err;
+
+	for (i = 0; i < member->ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4U);
+
+		if (command == LC_SYMTAB) {
+			if (symtab_count == ~0U)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			symtab_count++;
+			symtab_command_off = offset;
+		} else if (command == LC_SEGMENT_64 &&
+			   fileset_member_segment_name_is(file, offset,
+							 "__LINKEDIT")) {
+			if (linkedit_count == ~0U)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			linkedit_count++;
+			linkedit_command_off = offset;
+		}
+		offset += size;
+	}
+	if (offset != member->command_end)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+
+	if (symtab_count) {
+		if (result->member_with_symtab_count == ~0U ||
+		    add_audit_u64(&result->duplicate_symtab_command_count,
+				  (xnu_macho_u64)(symtab_count - 1U)))
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		result->member_with_symtab_count++;
+	}
+	if (linkedit_count) {
+		if (result->member_with_linkedit_count == ~0U ||
+		    add_audit_u64(&result->duplicate_linkedit_segment_count,
+				  (xnu_macho_u64)(linkedit_count - 1U)))
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		result->member_with_linkedit_count++;
+	}
+
+	/* Pinned XNU adjusts symbols only when both selected commands exist. */
+	if (!symtab_count || !linkedit_count)
+		return 0;
+	nlist_bytes = 0;
+	symoff = read_u32le(file + symtab_command_off + 8U);
+	nsyms = read_u32le(file + symtab_command_off + 12U);
+	if (!nsyms)
+		return 0;
+	if ((xnu_macho_u64)NLIST_64_SIZE > ~0ULL / nsyms)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	nlist_bytes = (xnu_macho_u64)nsyms * NLIST_64_SIZE;
+	err = read_segment_bounds(file, file_size, linkedit_command_off,
+				  read_u32le(file + linkedit_command_off + 4U),
+				  &linkedit);
+	if (err || linkedit.filesize > linkedit.vmsize ||
+	    symoff < linkedit.fileoff)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	delta = symoff - linkedit.fileoff;
+	if (delta > linkedit.filesize ||
+	    nlist_bytes > linkedit.filesize - delta ||
+	    delta > linkedit.vmsize || nlist_bytes > linkedit.vmsize - delta ||
+	    linkedit.vmaddr > ~0ULL - delta || nlist_bytes > ~0UL)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	symbol_vmaddr = linkedit.vmaddr + delta;
+	err = fileset_member_has_unique_external_backing(
+		file, file_size, outer, symbol_vmaddr, symoff,
+		(unsigned long)nlist_bytes);
+	if (err || symoff > ~0ULL - nlist_bytes)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	span_end = symoff + nlist_bytes;
+	if (add_audit_u64(&result->nlist_entry_count, nsyms) ||
+	    add_audit_u64(&result->nlist_byte_count, nlist_bytes) ||
+	    add_audit_u64(&result->nlist_span_count, 1U))
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	if (result->member_with_nonempty_nlist_count == ~0U)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	result->member_with_nonempty_nlist_count++;
+
+	if (result->nlist_span_overlap_analysis_complete) {
+		unsigned int j;
+
+		if (*tracked_span_count == MAX_TRACKED_NLIST_SPANS) {
+			result->nlist_span_overlap_analysis_complete = 0;
+		} else {
+			for (j = 0; j < *tracked_span_count; j++) {
+				if (symoff < tracked_spans[j].file_end &&
+				    tracked_spans[j].file_start < span_end &&
+				    add_audit_u64(
+					    &result->nlist_span_overlap_pair_count, 1U))
+					return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			}
+			tracked_spans[*tracked_span_count].file_start = symoff;
+			tracked_spans[*tracked_span_count].file_end = span_end;
+			(*tracked_span_count)++;
+		}
+	}
+	return 0;
+}
+
+static int validate_fileset_member_command_sizes(const unsigned char *file,
+						 const struct header_region *member)
+{
+	unsigned long offset = member->command_off;
+	xnu_macho_u32 i;
+
+	for (i = 0; i < member->ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4U);
+
+		if (command == LC_SEGMENT_64) {
+			xnu_macho_u32 nsects;
+			unsigned long section_bytes;
+
+			if (size < SEGMENT_COMMAND_64_SIZE)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			nsects = read_u32le(file + offset + 64U);
+			section_bytes = size - SEGMENT_COMMAND_64_SIZE;
+			if (section_bytes % SECTION_64_SIZE ||
+			    nsects != section_bytes / SECTION_64_SIZE)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		} else if (command == LC_SYMTAB && size != SYMTAB_COMMAND_SIZE) {
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		}
+		offset += size;
+	}
+	return offset == member->command_end ? 0 :
+		-XNU_MACHO_X86_64_PARSE_ENOEXEC;
+}
+
+static int fileset_member_external_segment_count(
+	const unsigned char *file, unsigned long file_size,
+	const struct header_region *outer, xnu_macho_u32 *count)
+{
+	unsigned long offset = outer->command_off;
+	xnu_macho_u32 i;
+
+	*count = 0;
+	for (i = 0; i < outer->ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4U);
+
+		if (command == LC_SEGMENT_64) {
+			struct segment_info segment;
+			int err = read_segment_bounds(file, file_size, offset, size,
+						      &segment);
+
+			if (err)
+				return err;
+			if (segment.filesize && segment.filesize <= segment.vmsize)
+				(*count)++;
+		}
+		offset += size;
+	}
+	return offset == outer->command_end ? 0 :
+		-XNU_MACHO_X86_64_PARSE_ENOEXEC;
+}
+
+static int fileset_member_has_unique_external_backing(
+	const unsigned char *file, unsigned long file_size,
+	const struct header_region *outer, xnu_macho_u64 member_vmaddr,
+	xnu_macho_u64 member_fileoff, unsigned long member_bytes)
+{
+	unsigned long offset = outer->command_off;
+	xnu_macho_u32 i, matches = 0;
+
+	for (i = 0; i < outer->ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4U);
+
+		if (command == LC_SEGMENT_64) {
+			struct segment_info segment;
+			int err = read_segment_bounds(file, file_size, offset, size,
+						      &segment);
+
+			if (err)
+				return err;
+			if (segment.filesize && segment.filesize <= segment.vmsize &&
+			    member_fileoff >= segment.fileoff &&
+			    member_vmaddr >= segment.vmaddr) {
+				xnu_macho_u64 file_delta = member_fileoff - segment.fileoff;
+				xnu_macho_u64 vm_delta = member_vmaddr - segment.vmaddr;
+
+				if (file_delta == vm_delta &&
+				    file_delta <= segment.filesize &&
+				    (xnu_macho_u64)member_bytes <=
+					segment.filesize - file_delta &&
+				    file_delta <= segment.vmsize &&
+				    (xnu_macho_u64)member_bytes <=
+					segment.vmsize - file_delta)
+					matches++;
+			}
+		}
+		offset += size;
+	}
+	if (offset != outer->command_end)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	return matches == 1 ? 0 : -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+}
+
+int xnu_macho_x86_64_audit_fileset_members(
+	const void *input, unsigned long file_size,
+	struct xnu_macho_x86_64_fileset_member_audit *out)
+{
+	const unsigned char *file = input;
+	struct xnu_macho_x86_64_fileset_member_audit result = { 0 };
+	struct nlist_span_range tracked_spans[MAX_TRACKED_NLIST_SPANS];
+	struct header_region outer;
+	unsigned long offset;
+	unsigned int tracked_span_count = 0;
+	xnu_macho_u32 i, kernel_count = 0;
+	xnu_macho_u32 current_ordinal = 0;
+	xnu_macho_u64 current_fileoff = 0, current_vmaddr = 0;
+	int current_location_valid = 0;
+	int err;
+
+	if (!out)
+		return -XNU_MACHO_X86_64_PARSE_EINVAL;
+	clear_fileset_member_audit(out);
+	result.nlist_span_overlap_analysis_complete = 1;
+	if (!file) {
+		err = -XNU_MACHO_X86_64_PARSE_EINVAL;
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_INVALID_ARGUMENT;
+		goto fail;
+	}
+	err = parse_header_region(file, file_size, 0, &outer);
+	if (err) {
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_HEADER;
+		goto fail;
+	}
+	if (outer.file_type != MH_FILESET) {
+		err = -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_NOT_FILESET;
+		goto fail;
+	}
+	err = fileset_member_external_segment_count(file, file_size, &outer,
+						    &result.external_file_backed_segment_count);
+	if (err) {
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_OUTER_SEGMENTS;
+		goto fail;
+	}
+
+	/* parse_header_region validated the complete outer command table. */
+	offset = outer.command_off;
+	for (i = 0; i < outer.ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4U);
+
+		if (command == LC_FILESET_ENTRY) {
+			struct header_region member;
+			xnu_macho_u64 member_vmaddr;
+			xnu_macho_u64 member_fileoff;
+			unsigned long member_bytes;
+			int is_kernel;
+
+			result.fileset_entry_count++;
+			current_ordinal = result.fileset_entry_count;
+			current_location_valid = 0;
+			err = fileset_entry_id(file + offset, size, &is_kernel);
+			if (err) {
+				result.failure_stage =
+					XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COMMAND;
+				goto fail;
+			}
+			if (is_kernel)
+				kernel_count++;
+			member_vmaddr = read_u64le(file + offset + 8U);
+			member_fileoff = read_u64le(file + offset + 16U);
+			current_vmaddr = member_vmaddr;
+			current_fileoff = member_fileoff;
+			current_location_valid = 1;
+			err = parse_header_region(file, file_size, member_fileoff,
+						  &member);
+			if (err) {
+				result.failure_stage =
+					XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_HEADER;
+				goto fail;
+			}
+			err = validate_fileset_member_command_sizes(file, &member);
+			if (err) {
+				result.failure_stage =
+					XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_COMMANDS;
+				goto fail;
+			}
+			result.audited_member_count++;
+			member_bytes = MACH_HEADER_64_SIZE +
+				(unsigned long)member.sizeofcmds;
+			err = fileset_member_has_unique_external_backing(
+				file, file_size, &outer, member_vmaddr,
+				member_fileoff, member_bytes);
+			if (err) {
+				result.failure_stage =
+					XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_BACKING;
+				goto fail;
+			}
+			result.backed_member_count++;
+		err = audit_fileset_member_nlists(file, file_size, &outer,
+							  &member, &result,
+							  tracked_spans,
+							  &tracked_span_count);
+			if (err) {
+				result.failure_stage =
+					XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_MEMBER_SYMBOLS;
+				goto fail;
+			}
+			current_ordinal = 0;
+			current_location_valid = 0;
+		}
+		offset += size;
+	}
+	if (!result.fileset_entry_count || kernel_count != 1 ||
+	    result.audited_member_count != result.fileset_entry_count) {
+		err = -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		result.failure_stage =
+			XNU_MACHO_X86_64_MEMBER_AUDIT_FAILURE_ENTRY_COUNT;
+		goto fail;
+	}
+	*out = result;
+	return 0;
+
+fail:
+	result.failure_result = err;
+	if (current_ordinal) {
+		result.failed_member_ordinal = current_ordinal;
+		result.failed_member_location_valid = current_location_valid;
+		if (current_location_valid) {
+			result.failed_member_fileoff = current_fileoff;
+			result.failed_member_vmaddr = current_vmaddr;
+		}
+	}
+	*out = result;
+	return err;
 }
 #endif

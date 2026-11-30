@@ -125,6 +125,36 @@ if grep -q 'serial_init();' "$STAGE/pal-hosted.c"; then
   exit 1
 fi
 grep -q 'return serial_init();' "$STAGE/pal-native.c"
+python3 - "$SOURCE" "$STAGE/cpc-startup.c" <<'PY'
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text()
+vstart = source.split("\nvstart(vm_offset_t boot_args_start)\n", 1)[1]
+vstart = vstart.split("\nvoid\npstate_trace(", 1)[0]
+start = vstart.index("\t\tIdle_PTs_init();")
+end = vstart.index("\t\tfirst_avail =", start)
+startup = vstart[start:end]
+assert startup.count("cpc_early_init();") == vstart.count("cpc_early_init();") == 1
+Path(sys.argv[2]).write_text(startup)
+PY
+for config in 0 1; do
+  "${CC:-cc}" -E -P -x c -DKASAN=0 -DCONFIG_CPU_COUNTERS="$config" \
+    -DXNU_LINUX_HOSTED_PMAP "$STAGE/cpc-startup.c" > "$STAGE/cpc-hosted.c"
+  "${CC:-cc}" -E -P -x c -DKASAN=0 -DCONFIG_CPU_COUNTERS="$config" \
+    "$STAGE/cpc-startup.c" > "$STAGE/cpc-native.c"
+  if grep -q 'cpc_early_init();' "$STAGE/cpc-hosted.c"; then
+    echo "hosted vstart still initializes the native CPC provider" >&2
+    exit 1
+  fi
+  if [ "$config" -eq 1 ]; then
+    grep -q 'cpc_early_init();' "$STAGE/cpc-native.c"
+  elif grep -q 'cpc_early_init();' "$STAGE/cpc-native.c"; then
+    echo "native vstart initializes CPC with CPU counters disabled" >&2
+    exit 1
+  fi
+done
+echo 'pinned x86 CPC startup profile selection passed'
 python3 - "$KDP" "$STAGE" <<'PY'
 import sys
 from pathlib import Path

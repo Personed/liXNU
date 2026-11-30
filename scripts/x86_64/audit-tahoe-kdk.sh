@@ -9,6 +9,7 @@ if [[ $# != 1 ]]; then
 fi
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo_root=$(cd -- "$script_dir/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/tahoe-kdk.XXXXXXXX")
 image="$work/KDK.dmg"
 mount="$work/mount"
@@ -52,7 +53,13 @@ grep -Eq '^[[:space:]]*2\.[[:space:]]+Apple Software Update Certification Author
 grep -Eq '^[[:space:]]*3\.[[:space:]]+Apple Root CA[[:space:]]*$' <<<"$signature"
 
 /usr/sbin/pkgutil --expand-full "$pkg" "$work/expanded"
-python3 "$script_dir/audit-tahoe-kdk.py" "$work/expanded/KDK.pkg" "$work/report.json"
+cc -std=c11 -Wall -Wextra -Werror \
+    "$repo_root/tools/dev/x86_64/xnu-macho-inspect.c" \
+    "$repo_root/xnu-ko/macho_parse_x86_64.c" \
+    -o "$work/xnu-macho-inspect"
+python3 "$script_dir/audit-tahoe-kdk.py" \
+    "$work/expanded/KDK.pkg" "$work/report.json" \
+    --hib-inspector "$work/xnu-macho-inspect"
 /usr/bin/hdiutil detach "$mount"
 mounted=false
 mv -- "$work/report.json" "$1"

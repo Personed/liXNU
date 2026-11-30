@@ -153,7 +153,20 @@ diff --git a/osfmk/i386/i386_init.c b/osfmk/i386/i386_init.c
  
  		DBG("revision      0x%x\n", kernelBootArgs->Revision);
  		DBG("version       0x%x\n", kernelBootArgs->Version);
-@@ -1172,6 +1243,14 @@
+@@ -778,9 +849,10 @@
+ 		kasan_notify_stolen((uintptr_t)ml_static_ptovirt((vm_offset_t)physfree));
+ #endif
+ 
+-#if CONFIG_CPU_COUNTERS
++#if CONFIG_CPU_COUNTERS && !defined(XNU_LINUX_HOSTED_PMAP)
++		/* The hosted profile leaves the native CPC provider disabled. */
+ 		cpc_early_init();
+-#endif /* CONFIG_CPU_COUNTERS */
++#endif
+ 
+ 		first_avail = (vm_offset_t)ID_MAP_VTOP(physfree);
+ 
+@@ -1172,6 +1244,14 @@
  	unsigned long hdescsz = hdescseg->vmsize;
  	unsigned long hdescszr = round_page_64(hdescsz);
  	vm_offset_t hdescc = hdescb, hdesce = hdescb + hdescszr;

@@ -26,8 +26,23 @@ cp "$repo/tests/x86_64/fki-lease-probe/"{Makefile,fki_lease_probe_main.c} "$stag
 cp "$repo/fki-ko/fki.h" "$stage/probe/"
 make -C "$kdir" ARCH=x86_64 M="$stage/probe" \
   KBUILD_EXTRA_SYMBOLS="$stage/fki-ko/Module.symvers" modules
+for missing in run finish; do
+  mkdir "$stage/legacy-kdir-$missing"
+  cp -as "$kdir/." "$stage/legacy-kdir-$missing/"
+  rm "$stage/legacy-kdir-$missing/Module.symvers"
+  awk -v symbol="lixnu_boot_reserve_$missing" '$2 != symbol' "$kdir/Module.symvers" > "$stage/legacy-kdir-$missing/Module.symvers"
+  cp -a "$repo/fki-ko" "$stage/legacy-fki-$missing"
+  make -C "$stage/legacy-kdir-$missing" ARCH=x86_64 M="$stage/legacy-fki-$missing" clean >/dev/null
+  make -C "$stage/legacy-kdir-$missing" ARCH=x86_64 M="$stage/legacy-fki-$missing" modules
+  if nm -u "$stage/legacy-fki-$missing/fki.ko" | grep -F 'lixnu_boot_reserve_' >/dev/null; then
+    echo "FKI unexpectedly references an incomplete provider ($missing missing)" >&2
+    exit 1
+  fi
+done
 install -m 0755 "$busybox" "$stage/rootfs/bin/busybox"
 install -m 0644 "$stage/fki-ko/fki.ko" "$stage/rootfs/fki.ko"
+install -m 0644 "$stage/legacy-fki-run/fki.ko" "$stage/rootfs/fki-no-run.ko"
+install -m 0644 "$stage/legacy-fki-finish/fki.ko" "$stage/rootfs/fki-no-finish.ko"
 install -m 0644 "$stage/probe/fki_lease_probe.ko" "$stage/rootfs/fki_lease_probe.ko"
 cat > "$stage/rootfs/init" <<'INIT'
 #!/bin/busybox sh
@@ -37,12 +52,28 @@ exec </dev/console >/dev/console 2>&1
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t sysfs sysfs /sys
 
-/bin/busybox insmod /fki.ko
+case " $(/bin/busybox cat /proc/cmdline) " in
+  *' probe_legacy=run '*) /bin/busybox insmod /fki-no-run.ko ;;
+  *' probe_legacy=finish '*) /bin/busybox insmod /fki-no-finish.ko ;;
+  *) /bin/busybox insmod /fki.ko ;;
+esac
+if /bin/busybox grep -q 'probe_stale=1' /proc/cmdline; then
+  /bin/busybox insmod /fki_lease_probe.ko stale_reassigned=1
+  /bin/busybox rmmod fki_lease_probe
+  if /bin/busybox rmmod fki; then
+    echo 'unexpected FKI unload after stale lease'
+    exit 1
+  fi
+  echo LIXNU_FKI_LEASE_PROBE_STALE_PIN_PASS
+  echo LIXNU_FKI_LEASE_FALLBACK_VM_PASS
+  /bin/busybox poweroff -f
+fi
 if /bin/busybox grep -q 'expect_fallback_error=' /proc/cmdline; then
   expected=$(/bin/busybox sed -n 's/.*expect_fallback_error=\([^ ]*\).*/\1/p' /proc/cmdline)
   case "$expected" in
     enodev) needle='No such device' ;;
     erange) needle='Numerical result out of range' ;;
+    eopnotsupp) needle='Operation not supported' ;;
     *) echo "unknown expected fallback error: $expected"; exit 1 ;;
   esac
   if error=$(/bin/busybox insmod /fki_lease_probe.ko exact_large=1 2>&1); then
@@ -104,6 +135,11 @@ run_case() {
   fi
   if [[ $mode == valid ]]; then
     python3 "$repo/tests/x86_64/validate-fki-lease-fallback.py" "$stage/$name.txt"
+  elif [[ $mode == stale ]]; then
+    grep -F 'LIXNU_FKI_LEASE_PROBE stale_reassigned=untouched' "$stage/$name.txt" >/dev/null
+    grep -F 'fki: lease cleanup failed: -116; quarantined' "$stage/$name.txt" >/dev/null
+    grep -Fx LIXNU_FKI_LEASE_PROBE_STALE_PIN_PASS "$stage/$name.txt" >/dev/null
+    echo "$name: reassigned bytes preserved and FKI pinned"
   else
     echo "$name: expected failure validated"
   fi
@@ -112,6 +148,9 @@ run_case() {
 valid='lixnu_reserve=0x08000000:0x200000:0x3e800000'
 run_case valid_intel valid "$valid probe_vendor=GenuineIntel" Haswell
 run_case valid_amd valid "$valid probe_vendor=AuthenticAMD" qemu64
+run_case stale_reassigned stale "$valid probe_stale=1"
+run_case legacy_no_run invalid "$valid probe_legacy=run expect_fallback_error=eopnotsupp"
+run_case legacy_no_finish invalid "$valid probe_legacy=finish expect_fallback_error=eopnotsupp"
 run_case absent invalid 'expect_fallback_error=enodev'
 run_case duplicate invalid 'expect_fallback_error=enodev lixnu_reserve=0x08000000:0x200000:0x3e800000 lixnu_reserve=0x04000000:0x200000:0x3e800000'
 run_case undersized invalid 'expect_fallback_error=erange lixnu_reserve=0x04000000:0x200000:0x3e800000'

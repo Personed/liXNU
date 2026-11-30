@@ -31,7 +31,7 @@ Physical Intel and AMD x86-64 acceptance remain untested. No native minimum CPU,
 
 ### Linux x86_64 build and fail-closed coverage
 
-The local results were run at [`c2b79b35a4d7e2dea8c7e879001fbe6167b9befe`](https://github.com/Personed/liXNU/commit/c2b79b35a4d7e2dea8c7e879001fbe6167b9befe), the head of [PR #368](https://github.com/Personed/liXNU/pull/368). The associated [xnu-x86_64 run #1720](https://github.com/Personed/liXNU/actions/runs/46482097038) is queued and [modules run #2048](https://github.com/Personed/liXNU/actions/runs/46482096895) is in progress; neither is reported as passed here. These checks cover older and split CPUID headers and fail-closed refusal gates; they do not run XNU.
+The local results were run at [`c2b79b35a4d7e2dea8c7e879001fbe6167b9befe`](https://github.com/Personed/liXNU/commit/c2b79b35a4d7e2dea8c7e879001fbe6167b9befe), the head of [PR #368](https://github.com/Personed/liXNU/pull/368). The associated [xnu-x86_64 run #1720](https://github.com/Personed/liXNU/actions/runs/46482097038) passed. In [modules run #2048](https://github.com/Personed/liXNU/actions/runs/46482096895), the x86_64 FKI build and Debian 13 x86_64 VM jobs passed; the unrelated cross-host QEMU matrix was still running on Windows and queued on macOS when checked. These checks cover older and split CPUID headers and fail-closed refusal gates; they do not run XNU.
 
 | Linux kernel profile | Build and disposable-VM result | Limit |
 | --- | --- | --- |

@@ -322,3 +322,70 @@ int xnu_x86_boot_kc_validate_entry(
 			outer_text_vmaddr, outer_segments, outer_segment_count,
 			collection_bytes, 1);
 }
+
+int xnu_x86_boot_kc_validate_primary_target(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_segment *segments,
+	unsigned int segment_count, xnu_boot_u64 collection_bytes,
+	xnu_boot_u64 encoded_word, xnu_boot_u64 access_bytes,
+	unsigned int permissions)
+{
+	const struct xnu_macho_x86_64_segment *target_segment = NULL;
+	struct xnu_x86_expected_mapping mapping;
+	xnu_boot_u64 base = ~(xnu_boot_u64)0, target, offset;
+	unsigned int i;
+	int err;
+
+	if (!snapshot || !segments || !segment_count || !access_bytes ||
+	    segment_count > XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS ||
+	    (permissions & ~(XNU_X86_PAGE_WRITE | XNU_X86_PAGE_EXEC)))
+		return -EINVAL;
+	err = xnu_x86_boot_layout_validate(args, layout);
+	if (err)
+		return err;
+	if (args->Revision != BOOT_ARGS_KC_REVISION || !args->KC_hdrs_vaddr ||
+	    (encoded_word >> 63) || ((encoded_word >> 30) & 3U))
+		return -EOPNOTSUPP;
+	for (i = 0; i < segment_count; i++) {
+		const struct xnu_macho_x86_64_segment *seg = &segments[i];
+
+		if (seg->vmsize > ~(xnu_boot_u64)0 - seg->vmaddr ||
+		    seg->fileoff > collection_bytes ||
+		    seg->filesize > collection_bytes - seg->fileoff ||
+		    seg->filesize > seg->vmsize)
+			return -ENOEXEC;
+		if (seg->vmaddr < base)
+			base = seg->vmaddr;
+	}
+	/* Format 11 uses a 30-bit target from the lowest outer segment. */
+	offset = encoded_word & ((1ULL << 30) - 1);
+	if (offset > ~(xnu_boot_u64)0 - base)
+		return -ERANGE;
+	target = base + offset;
+	if (access_bytes > ~(xnu_boot_u64)0 - target)
+		return -ERANGE;
+	for (i = 0; i < segment_count; i++) {
+		const struct xnu_macho_x86_64_segment *seg = &segments[i];
+
+		if (!seg->vmsize || target >= seg->vmaddr + seg->vmsize ||
+		    seg->vmaddr >= target + access_bytes)
+			continue;
+		if (target_segment)
+			return -ENOEXEC;
+		target_segment = seg;
+	}
+	if (!target_segment || target < target_segment->vmaddr)
+		return -ENOEXEC;
+	offset = target - target_segment->vmaddr;
+	if (offset >= target_segment->filesize || offset >= target_segment->vmsize ||
+	    access_bytes > target_segment->filesize - offset ||
+	    access_bytes > target_segment->vmsize - offset)
+		return -ENOEXEC;
+	err = expected_span(&mapping, args, target, access_bytes, permissions);
+	if (err)
+		return err;
+	return xnu_x86_page_table_check_mapping(snapshot, layout->carveout_pa,
+						layout->carveout_size, &mapping);
+}

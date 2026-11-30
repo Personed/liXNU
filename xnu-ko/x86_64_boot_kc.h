@@ -94,3 +94,18 @@ int xnu_x86_boot_kc_validate_entry_span(
 	const struct xnu_macho_x86_64_segment *outer_segments,
 	unsigned int outer_segment_count,
 	xnu_boot_u64 collection_bytes, xnu_boot_u64 span_bytes);
+
+/* Check a caller-supplied format-11 primary rebase target and its requested
+ * access span against the complete outer segment list and a stable snapshot.
+ * The caller must verify that the word belongs to a bounded chain, bind all
+ * metadata and bytes to the same immutable image, audit the complete root and
+ * preserve it until use. Segment protection semantics, actual fixup writes,
+ * CPU state, entry and recovery are separate requirements. */
+int xnu_x86_boot_kc_validate_primary_target(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_segment *segments,
+	unsigned int segment_count, xnu_boot_u64 collection_bytes,
+	xnu_boot_u64 encoded_word, xnu_boot_u64 access_bytes,
+	unsigned int permissions);

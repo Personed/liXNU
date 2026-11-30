@@ -543,6 +543,28 @@ run_physical_memory_limit_refusal(void)
 	check(idt_remap_calls == 0, "oversized physical memory reached IDT remap");
 }
 
+static void
+run_physical_memory_limit_acceptance(void)
+{
+	reset_case(ARENA_SIZE, arena_start + 8ULL * 1024 * 1024, TEST_HIB_SIZE);
+	kernelBootArgs->PhysicalMemorySize = (2ULL << 40);
+	panic_armed = true;
+	if (setjmp(panic_target) != 0) {
+		panic_armed = false;
+		fail("physical memory at the pinned maximum was rejected");
+	}
+	Idle_PTs_init();
+	panic_armed = false;
+	check(panic_message[0] == '\0', "physical memory at the pinned maximum panicked");
+	check(kernPhysPML4EntryCount > 1 &&
+	    kernPhysPML4EntryCount <= KERNEL_PHYSMAP_PML4_COUNT_MAX,
+	    "maximum physical memory did not construct a bounded multi-PML4 physmap");
+	check(idt_remap_calls == 1, "maximum physical memory did not reach IDT remap exactly once");
+	check(cr3_load_calls == 1, "maximum physical memory did not reach CR3 exactly once");
+	check(captured_cr3 == (uintptr_t)ID_MAP_VTOP(IdlePML4),
+	    "maximum physical memory loaded an unexpected page-table root");
+}
+
 int
 main(void)
 {
@@ -558,8 +580,9 @@ main(void)
 	    TEST_HIB_SIZE, "hosted XNU __HIB double map outside the reservation");
 	run_capacity_refusal();
 	run_physical_memory_limit_refusal();
+	run_physical_memory_limit_acceptance();
 
 	check(munmap(arena, MAX_ARENA_SIZE) == 0, "failed to unmap synthetic reservation");
-	puts("pinned Idle_PTs_init table walk passed: owned leaves, __HIB permissions, and fail-closed cases");
+	puts("pinned Idle_PTs_init table walk passed: owned leaves, __HIB permissions, fail-closed cases, and the 2 TiB boundary");
 	return 0;
 }

@@ -260,6 +260,9 @@ static int run_switch(struct page **first, struct page **second,
 		unsigned long fault_addr = alias + PAGE_SIZE;
 
 		ret = x86_cr3_fault_private(first_raw, fault_addr, &fault);
+		/* Do not re-enable Linux execution if the assembly failed to restore CR3. */
+		if (unlikely(__read_cr3() != saved_raw))
+			panic("x86-cr3-switch: failed to restore Linux CR3 after #PF");
 		if (ret != -EFAULT || fault.fault_before != saved_raw ||
 		    fault.fault_root != first_raw || fault.fault_cr2 != fault_addr ||
 		    fault.fault_after != saved_raw || fault.fault_addr != fault_addr) {

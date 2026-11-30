@@ -193,8 +193,7 @@ jobs:
           mkdir -p "$checkout/scripts"
           cp -a fki-ko xnu-ko xnu-patches "$checkout/"
           cp scripts/xnulinux "$checkout/scripts/"
-          MAKEFLAGS=CONFIG_DEBUG_INFO_BTF_MODULES= \
-            XNULINUX_HOME="$checkout" ARCH=x86_64 KDIR="$KDIR" \
+          XNULINUX_HOME="$checkout" ARCH=x86_64 KDIR="$KDIR" \
             "$checkout/scripts/xnulinux" build-modules
           for module in fki xnu; do
             readelf -h "$checkout/$module-ko/$module.ko" | grep -q 'AArch64'

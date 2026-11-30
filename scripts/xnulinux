@@ -160,8 +160,9 @@ cmd_build_modules() (
   local kdir=${KDIR:-/lib/modules/$(uname -r)/build}
   [ -d "$kdir" ] || { echo "xnulinux: kernel headers not found at $kdir" >&2; exit 1; }
   local config="$kdir/include/config/auto.conf"
-  local module_root alias_dir
+  local module_root original_root stage_dir staged=0 dir
   module_root=$(cd -P -- "$ROOT" && pwd)
+  original_root=$module_root
   local -a make_args=(-C "$kdir")
   if [ -r "$config" ]; then
     case "$(grep -m1 -xE 'CONFIG_(X86_64|ARM64)=y' "$config")" in
@@ -170,21 +171,45 @@ cmd_build_modules() (
     esac
   fi
   # Kbuild treats M= and KBUILD_EXTRA_SYMBOLS as whitespace-separated lists.
-  # Keep its paths simple even when the checkout contains shell/make metacharacters.
+  # Newer versions also resolve symlinks, so build in a physical simple path.
   case "$module_root" in
     *[!a-zA-Z0-9_./+-]*)
-      alias_dir=$(mktemp -d /tmp/xnulinux-kbuild.XXXXXXXX)
-      trap 'rm -rf -- "$alias_dir"' EXIT
-      ln -s -- "$module_root" "$alias_dir/source"
-      module_root="$alias_dir/source"
-      # A random temporary alias must not leak into debug info or __FILE__.
+      stage_dir=$(mktemp -d /tmp/xnulinux-kbuild.XXXXXXXX)
+      trap 'rm -rf -- "$stage_dir"' EXIT
+      for dir in fki-ko xnu-ko; do
+        mkdir -p "$stage_dir/source/$dir"
+        cp -a -- "$original_root/$dir/." "$stage_dir/source/$dir/"
+      done
+      if [ -d "$original_root/xnu-patches" ]; then
+        mkdir -p "$stage_dir/source/xnu-patches"
+        cp -a -- "$original_root/xnu-patches/." "$stage_dir/source/xnu-patches/"
+      fi
+      module_root=$(cd -P -- "$stage_dir/source" && pwd)
+      case "$module_root" in
+        *[!a-zA-Z0-9_./+-]*)
+          echo "xnulinux: temporary build path contains Kbuild metacharacters: $module_root" >&2
+          exit 1 ;;
+      esac
+      staged=1
+      # A random staging path must not leak into debug info or __FILE__.
       local prefix_map="-ffile-prefix-map=$module_root=/usr/src/lixnu"
       make_args+=("KCFLAGS=${KCFLAGS:+$KCFLAGS }$prefix_map"
                   "KAFLAGS=${KAFLAGS:+$KAFLAGS }$prefix_map")
+      # The checkout may contain prior Kbuild outputs from a different path.
+      make "${make_args[@]}" M="$module_root/fki-ko" clean
+      make "${make_args[@]}" M="$module_root/xnu-ko" clean
       ;;
   esac
   make "${make_args[@]}" M="$module_root/fki-ko" modules
   make "${make_args[@]}" M="$module_root/xnu-ko" KBUILD_EXTRA_SYMBOLS="$module_root/fki-ko/Module.symvers" modules
+  if [ "$staged" = 1 ]; then
+    for dir in fki xnu; do
+      cp -- "$module_root/$dir-ko/$dir.ko" "$original_root/$dir-ko/$dir.ko"
+      # Remove the ephemeral path from the module column for later modpost users.
+      awk 'BEGIN { FS = OFS = "\t" } { sub(/^.*\//, "", $3); print }' \
+        "$module_root/$dir-ko/Module.symvers" > "$original_root/$dir-ko/Module.symvers"
+    done
+  fi
   echo "built: $ROOT/fki-ko/fki.ko and $ROOT/xnu-ko/xnu.ko"
 )
 

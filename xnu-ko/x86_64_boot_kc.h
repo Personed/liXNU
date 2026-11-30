@@ -97,9 +97,10 @@ int xnu_x86_boot_kc_validate_entry_span(
 
 /* Check a caller-supplied format-11 primary rebase target and its requested
  * access span against the complete outer segment list and a stable snapshot.
- * The caller must verify that the word belongs to a bounded chain, bind all
- * metadata and bytes to the same immutable image, audit the complete root and
- * preserve it until use. Segment protection semantics, actual fixup writes,
+ * The caller must first validate the BootKC placement against the same args,
+ * layout and snapshot, verify that the word belongs to a bounded chain, bind
+ * all metadata and bytes to the same immutable image, audit the complete root
+ * and preserve it until use. Segment protection semantics, actual fixup writes,
  * CPU state, entry and recovery are separate requirements. */
 int xnu_x86_boot_kc_validate_primary_target(
 	const struct xnu_x86_boot_args *args,

@@ -112,8 +112,9 @@ It uses the lowest segment VM address as the base and requires the requested
 access span to be file-backed and mapped to owned physical bytes with the
 requested supervisor permissions. It does not prove the word is in a valid
 chain, inspect the target's contents, apply rebases, or validate full root
-ownership. The caller must bind the word and metadata to the same stable image
-and audit and retain the snapshot before use.
+ownership. The caller must first validate BootKC placement with the same
+arguments, layout and snapshot, bind the word and metadata to the same stable
+image, and audit and retain the snapshot before use.
 
 For the Intel 25G342 OTA BootKC, the [CI inventory](https://github.com/Personed/liXNU/actions/runs/46313990442/job/141506537134)
 recorded 621 outer segments and 401,600 format-11 chained words. All were

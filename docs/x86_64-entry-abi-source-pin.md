@@ -120,7 +120,8 @@ image, and audit and retain the snapshot before use.
 and words before rebasing. It rejects malformed or overlapping records,
 unsupported authenticated/non-primary words, unbacked targets and words that
 lack writable supervisor mappings, including a terminal word split across
-pages. Target mapping covers one byte; later dereferences require their own
+pages. It also rejects words overlapping the fixup payload, which XNU reads
+again while rebasing. Target mapping covers one byte; later dereferences require their own
 span and protection checks. The preflight caps page entries and words at one
 million each and may be expensive; it is not wired into the native entry path.
 It assumes the caller has bound and retained the source, staged bytes, segment

@@ -416,7 +416,7 @@ int xnu_x86_boot_kc_validate_primary_chains(
 {
 	const unsigned char *source = collection, *payload, *starts;
 	const struct xnu_macho_x86_64_fixup_extent *fixups;
-	xnu_boot_u64 words = 0, pages = 0;
+	xnu_boot_u64 words = 0, pages = 0, fixup_vm;
 	xnu_boot_u32 starts_off, imports_off, symbols_off, starts_size, table_size;
 	unsigned int i, j, records = 0;
 	int err;
@@ -428,6 +428,9 @@ int xnu_x86_boot_kc_validate_primary_chains(
 	if (err)
 		return err;
 	fixups = &fileset->fileset_fixups;
+	/* validate() already established that this full span is representable. */
+	fixup_vm = fixups->linkedit_vmaddr +
+		   (fixups->dataoff - fixups->linkedit_fileoff);
 	if (fixups->dataoff > collection_bytes ||
 	    fixups->datasize > collection_bytes - fixups->dataoff || fixups->datasize < 28)
 		return -ENOEXEC;
@@ -508,6 +511,10 @@ int xnu_x86_boot_kc_validate_primary_chains(
 					return -ENOEXEC;
 				if (words == XNU_X86_BOOT_KC_MAX_CHAIN_WORDS)
 					return -E2BIG;
+				/* XNU reads this payload again while writing chain words. */
+				if (seg->vmaddr + word_off < fixup_vm + fixups->datasize &&
+				    fixup_vm < seg->vmaddr + word_off + 8)
+					return -ENOEXEC;
 				words++;
 				word = kc_read64(source + (unsigned long)(seg->fileoff + word_off));
 				err = expected_span(&mapping, args, seg->vmaddr + word_off, 8, XNU_X86_PAGE_WRITE);

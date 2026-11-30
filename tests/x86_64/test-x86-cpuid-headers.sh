@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -euo pipefail
 export LC_ALL=C
+# Ignore inherited compiler search paths so only the synthetic headers count.
+unset CPATH C_INCLUDE_PATH
 
 repo=$(cd "$(dirname "$0")/../.." && pwd -P)
 work=$(mktemp -d)
@@ -33,6 +35,10 @@ int main(void)
 }
 EOF
 
+reports_undeclared_symbol() {
+  grep -Eq "error: (implicit declaration of function|call to undeclared function).*${1}([^[:alnum:]_]|$)" "$2"
+}
+
 for profile in old new both; do
   "${CC:-cc}" -std=c11 -Werror=implicit-function-declaration -fsyntax-only -nostdinc \
     -I "$work/$profile" -I "$repo/xnu-ko" "$work/probe.c"
@@ -42,10 +48,15 @@ if "${CC:-cc}" -std=c11 -Werror=implicit-function-declaration -fsyntax-only -nos
   echo "CPUID fixture unexpectedly compiled without either declaration" >&2
   exit 1
 fi
+printf '%s\n' "fatal error: x86_64_linux_cpuid.h: No such file or directory" > "$work/unrelated.log"
+if reports_undeclared_symbol cpuid "$work/unrelated.log"; then
+  echo "negative CPUID diagnostic matcher accepted an unrelated include error" >&2
+  exit 1
+fi
 for symbol in cpuid cpuid_count; do
-  if ! grep -Eq "error: (implicit declaration of function|call to undeclared function).*${symbol}([^[:alnum:]_]|$)" "$work/missing.log"; then
+  if ! reports_undeclared_symbol "$symbol" "$work/missing.log"; then
+    echo "negative CPUID fixture failed for an unexpected reason (missing diagnostic for $symbol)" >&2
     cat "$work/missing.log" >&2
-    echo "missing-declaration diagnostic for $symbol was not found" >&2
     exit 1
   fi
 done

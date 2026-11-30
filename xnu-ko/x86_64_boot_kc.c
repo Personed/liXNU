@@ -117,6 +117,94 @@ int xnu_x86_boot_kc_validate(
 	return 0;
 }
 
+static int buffers_overlap(const void *a, unsigned long a_size,
+			   const void *b, unsigned long b_size)
+{
+	unsigned long ap = (unsigned long)a, bp = (unsigned long)b;
+
+	if (!a_size || !b_size)
+		return 0;
+	return ap <= bp ? bp - ap < a_size : ap - bp < b_size;
+}
+
+int xnu_x86_boot_kc_verify_staged(
+	const struct xnu_x86_boot_args *args,
+	const void *collection, unsigned long collection_size,
+	const void *image, unsigned long image_size,
+	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity)
+{
+	const unsigned char *source = collection, *staged = image;
+	struct xnu_x86_expected_mapping mapping;
+	unsigned long scratch_bytes;
+	xnu_boot_u64 header_bytes;
+	unsigned int count, i, j, header_count = 0;
+	int err;
+
+	if (!args || !source || !staged || !scratch || !capacity ||
+	    capacity > XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS)
+		return -EINVAL;
+	err = xnu_x86_boot_args_validate(args);
+	if (err)
+		return err;
+	if (args->Revision != BOOT_ARGS_KC_REVISION || !args->KC_hdrs_vaddr)
+		return -EOPNOTSUPP;
+	if (!collection_size || image_size != args->ksize)
+		return -EINVAL;
+	scratch_bytes = (unsigned long)capacity * sizeof(*scratch);
+	if (buffers_overlap(source, collection_size, staged, image_size) ||
+	    buffers_overlap(scratch, scratch_bytes, source, collection_size) ||
+	    buffers_overlap(scratch, scratch_bytes, staged, image_size) ||
+	    buffers_overlap(scratch, scratch_bytes, args, sizeof(*args)))
+		return -EINVAL;
+	err = xnu_macho_x86_64_inspect_outer_segments(source, collection_size,
+						     scratch, capacity, &count);
+	if (err)
+		return err;
+	if (!count)
+		return -ENOEXEC;
+	/* The parser has already bounded this header and its load commands. */
+	header_bytes = MACH_HEADER_64_BYTES + (xnu_boot_u64)source[20] +
+		       ((xnu_boot_u64)source[21] << 8) +
+		       ((xnu_boot_u64)source[22] << 16) +
+		       ((xnu_boot_u64)source[23] << 24);
+	for (i = 0; i < count; i++) {
+		const struct xnu_macho_x86_64_segment *seg = &scratch[i];
+		xnu_boot_u64 offset, k;
+
+		if (seg->filesize > seg->vmsize)
+			return -EOPNOTSUPP;
+		if (!seg->vmsize)
+			continue;
+		err = expected_span(&mapping, args, seg->vmaddr, seg->vmsize, 0);
+		if (err)
+			return err;
+		if (!seg->fileoff && seg->filesize >= header_bytes &&
+		    mapping.pa == args->KC_hdrs_vaddr)
+			header_count++;
+		/* Do not accept conflicting source or destination ownership. */
+		for (j = 0; j < i; j++) {
+			const struct xnu_macho_x86_64_segment *prev = &scratch[j];
+
+			if (prev->vmsize && seg->vmaddr < prev->vmaddr + prev->vmsize &&
+			    prev->vmaddr < seg->vmaddr + seg->vmsize)
+				return -ENOEXEC;
+			if (seg->filesize && prev->filesize &&
+			    seg->fileoff < prev->fileoff + prev->filesize &&
+			    prev->fileoff < seg->fileoff + seg->filesize)
+				return -ENOEXEC;
+		}
+		offset = mapping.pa - args->kaddr;
+		if (memcmp(staged + (unsigned long)offset,
+			   source + (unsigned long)seg->fileoff,
+			   (unsigned long)seg->filesize))
+			return -EBADMSG;
+		for (k = seg->filesize; k < seg->vmsize; k++)
+			if (staged[(unsigned long)(offset + k)])
+				return -EBADMSG;
+	}
+	return header_count == 1 ? 0 : -ENOEXEC;
+}
+
 int xnu_x86_boot_kc_prepare(
 	struct xnu_x86_boot_args *out,
 	const struct xnu_x86_boot_args *base,

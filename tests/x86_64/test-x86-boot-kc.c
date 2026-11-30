@@ -348,6 +348,79 @@ int main(int argc, char **argv)
 	}
 	assert(prepare_err == 0);
 	args = prepared;
+	if (argc == 1) {
+		unsigned char *image = calloc(1, args.ksize);
+		struct xnu_macho_x86_64_segment scratch[8];
+		xnu_boot_u64 hib_offset, zero_offset, fixup_offset;
+
+		assert(image);
+		for (i = 0; i < outer_count; i++) {
+			xnu_boot_u64 pa = outer[i].vmaddr - HIGH_ALIAS + args.kslide;
+
+			assert(pa >= args.kaddr && outer[i].vmsize <= args.ksize - (pa - args.kaddr));
+			memcpy(image + (pa - args.kaddr), collection + outer[i].fileoff,
+			       outer[i].filesize);
+		}
+		hib_offset = HIB_VA - HIGH_ALIAS + args.kslide - args.kaddr;
+		zero_offset = KERNEL_VA - HIGH_ALIAS + args.kslide - args.kaddr + DATA_FILESIZE;
+		fixup_offset = FIXUPS_PA - args.kaddr;
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == 0);
+		args.KC_hdrs_vaddr += PAGE_BYTES;
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == -ENOEXEC);
+		args.KC_hdrs_vaddr -= PAGE_BYTES;
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, OUTER_TEXT_BYTES,
+						     image, args.ksize, scratch, 8) == -ENOEXEC);
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 3) == -EOPNOTSUPP);
+		assert(xnu_x86_boot_kc_verify_staged(&args, image, args.ksize,
+						     image, args.ksize, scratch, 8) == -EINVAL);
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize - 1, scratch, 8) == -EINVAL);
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize,
+						     (struct xnu_macho_x86_64_segment *)(void *)image, 8) == -EINVAL);
+		image[hib_offset + HIB_BYTES - 1] ^= 1;
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == -EBADMSG);
+		image[hib_offset + HIB_BYTES - 1] ^= 1;
+		image[zero_offset] = 1;
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == -EBADMSG);
+		image[zero_offset] = 0;
+		image[fixup_offset] ^= 1;
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == -EBADMSG);
+		image[fixup_offset] ^= 1;
+		collection[FIXUPS_FILEOFF] ^= 1;
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == -EBADMSG);
+		collection[FIXUPS_FILEOFF] ^= 1;
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == 0);
+		/* Make the source header and its staged copy agree on conflicting segments. */
+		{
+			unsigned char *data_cmd = collection + MACH_HEADER_BYTES + FILESET_ENTRY_BYTES +
+						  2 * SEGMENT_COMMAND_BYTES;
+			xnu_boot_u64 outer_offset = OUTER_PA - args.kaddr;
+
+			put_u64(data_cmd + 24, HIB_VA);
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+							     image, args.ksize, scratch, 8) == -ENOEXEC);
+			put_u64(data_cmd + 24, KERNEL_VA);
+			put_u64(data_cmd + 40, HIB_FILEOFF);
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+							     image, args.ksize, scratch, 8) == -ENOEXEC);
+			put_u64(data_cmd + 40, KERNEL_FILEOFF);
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+		}
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == 0);
+		free(image);
+	}
 	if (argc == 5 || argc == 8) {
 		int err = xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 						       &observed_layout, OUTER_TEXT_VA);

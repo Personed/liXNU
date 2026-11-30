@@ -148,14 +148,15 @@ int xnu_macho_x86_64_inspect_hib_entry(const void *file, unsigned long file_size
 				     xnu_macho_u64 *entry_fileoff,
 				     xnu_macho_u64 *section_bytes_remaining);
 
+#endif
+
 /*
- * Report outer fileset segment extents in Mach-O command order. This
- * userspace check is independent of the nested metadata parser. It
- * bounds each segment's file range, VM range and section records.
+ * Report outer fileset segment extents in Mach-O command order using
+ * caller-owned storage. Bounds framing, segment ranges and section counts;
+ * section contents and entry/fixup semantics require separate validation.
  * On error the reported count is zero and segment contents are unspecified.
  */
 int xnu_macho_x86_64_inspect_outer_segments(const void *file,
 					    unsigned long file_size,
 					    struct xnu_macho_x86_64_segment *segments,
 					    unsigned int capacity, unsigned int *count);
-#endif

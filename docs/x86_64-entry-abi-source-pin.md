@@ -85,6 +85,22 @@ verify staged bytes, complete entry state, fixups, and host recovery. The
 experimental hosted page-table patch still accepts revision 0 only; this
 preparation routine does not relax that gate or enable a handoff.
 
+`xnu_x86_boot_kc_verify_staged()` separately parses all outer segments from
+the supplied collection into caller-owned scratch space and checks every
+file-backed span and zero-filled tail at its slid physical offset in the
+staged image. It rejects overlapping inputs, overlapping segment ranges,
+missing header placement, truncation and byte mismatches. The caller must
+authenticate and keep the source and image stable through subsequent use and
+prove that their backing storage is independent; virtual range checks cannot
+detect aliases. Unmapped gaps, page-table mappings, runtime fixups, and the actual XNU
+transition are not established by this comparison.
+
+For the Intel 25G342 OTA BootKC, the [CI inventory](https://github.com/Personed/liXNU/actions/runs/46313990442/job/141506537134)
+recorded 621 outer segments and 401,600 format-11 chained words. All were
+unauthenticated level-zero pointers whose targets were file-backed; five
+terminal words crossed a page boundary. This is evidence about the inspected
+source bytes, not proof that XNU's runtime rebase has executed safely.
+
 The Intel BootKC in the verified 25G342 OTA has an embedded `__TEXT` at VM `0xffffff80002e8000` and file offset `0xe8000`. Its `__HIB` starts at the earlier VM `0xffffff8000100000` and the later file offset `0x126c000`. A flat copy of the collection cannot preserve those relative locations. The outer fixup blob starts at file offset `0x406b928`. XNU looks it up by adding `0xd67928` to the slid outer `__LINKEDIT` VM address, which gives unslid VM `0xffffff800416b928`. The fixture uses these observed member and fixup offsets with synthetic outer `__TEXT`, slides, and page tables. It fails when only the flat-copy location remains mapped. [25G342 OTA inspection](https://github.com/Personed/liXNU/pull/222#issuecomment-7232007136) · [Pinned fixup address calculation](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h#L268-L294)
 
 XNU derives the slide from the embedded kernel's first load command. The parser records whether that command is `LC_SEGMENT_64` even when other commands precede the first reported segment. The placement helper requires this flag and verifies that the first segment starts at the embedded header's file and VM addresses.

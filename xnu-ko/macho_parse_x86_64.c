@@ -1265,7 +1265,6 @@ static int parse_image(const void *input, unsigned long file_size,
 	return 0;
 }
 
-#ifndef __KERNEL__
 int xnu_macho_x86_64_inspect_outer_segments(const void *input,
 					    unsigned long file_size,
 					    struct xnu_macho_x86_64_segment *segments,
@@ -1310,6 +1309,7 @@ int xnu_macho_x86_64_inspect_outer_segments(const void *input,
 	return 0;
 }
 
+#ifndef __KERNEL__
 int xnu_macho_x86_64_inspect_hib_entry(const void *input, unsigned long file_size,
 				     struct xnu_macho_x86_64_info *out,
 				     xnu_macho_u64 *entry_fileoff,

@@ -28,12 +28,12 @@ def _section(segment_name, address, size, offset, flags=None):
     )
 
 
-def _segment(segment_name, vmaddr, vmsize, fileoff, filesize, sections):
+def _segment(segment_name, vmaddr, vmsize, fileoff, filesize, sections, initprot=5):
     size = AUDIT.SEGMENT_COMMAND_64_BYTES + len(sections) * AUDIT.SECTION_64_BYTES
     header = struct.pack(
         "<II16sQQQQiiII",
         AUDIT.LC_SEGMENT_64, size, _name(segment_name), vmaddr, vmsize,
-        fileoff, filesize, 7, 5, len(sections), 0,
+        fileoff, filesize, 7, initprot, len(sections), 0,
     )
     return header + b"".join(sections)
 
@@ -57,11 +57,12 @@ def _macho(filetype, commands, total_size):
 
 
 def make_kdk(section_bytes=b"K" * 16, section_offset=0x400,
-             segment_fileoff=0x400, flags=None):
+             segment_fileoff=0x400, flags=None, initprot=3):
     vmaddr = 0xFFFFFF8000100000
     command = _segment(
         "__HIB", vmaddr, 0x1000, segment_fileoff, len(section_bytes),
         [_section("__HIB", vmaddr, len(section_bytes), section_offset, flags)],
+        initprot=initprot,
     )
     image = bytearray(_macho(AUDIT.MH_EXECUTE, [command], 0x600))
     image[0x200:0x200 + len(AUDIT.KDK_RELEASE_MARKER)] = AUDIT.KDK_RELEASE_MARKER
@@ -70,17 +71,25 @@ def make_kdk(section_bytes=b"K" * 16, section_offset=0x400,
 
 
 def make_bootkc(outer_bytes=b"O" * 16, member_bytes=b"K" * 16,
-                entry_id="com.apple.kernel", member_section_offset=0x1800):
+                entry_id="com.apple.kernel", member_section_offset=0x1800,
+                outer_flags=AUDIT.S_ATTR_SOME_INSTRUCTIONS,
+                member_initprot=3, unrelated_segment=False):
     vmaddr = 0xFFFFFF8000100000
     outer_segment = _segment(
         "__HIB", vmaddr, 0x1000, 0x600, len(outer_bytes),
-        [_section("__HIB", vmaddr, len(outer_bytes), 0x600)],
+        [_section("__HIB", vmaddr, len(outer_bytes), 0x600, outer_flags)],
+        initprot=3,
     )
     entry = _fileset_entry(entry_id, 0x1000)
-    outer = bytearray(_macho(AUDIT.MH_FILESET, [outer_segment, entry], 0x2000))
+    commands = [outer_segment]
+    if unrelated_segment:
+        commands.append(_segment("__LINKEDIT", 0x1000, 0x2000, 0x3000, 0x1000, []))
+    commands.append(entry)
+    outer = bytearray(_macho(AUDIT.MH_FILESET, commands, 0x2000))
     nested_segment = _segment(
         "__HIB", vmaddr, 0x1000, member_section_offset, len(member_bytes),
         [_section("__HIB", vmaddr, len(member_bytes), member_section_offset)],
+        initprot=member_initprot,
     )
     nested_header = _macho(AUDIT.MH_EXECUTE, [nested_segment], 0x1000)
     outer[0x1000:0x1000 + len(nested_header)] = nested_header
@@ -107,6 +116,34 @@ class TahoeHibSectionPairTests(unittest.TestCase):
         self.assertFalse(report["execution_attempted"])
         self.assertEqual(report["evidence_scope"], "artifact_section_bytes_only")
 
+    def test_accepts_some_instructions_and_non_executable_hib_segments(self):
+        report = self.inspect(bootkc=make_bootkc(), kdk=make_kdk(initprot=3))
+        outer = report["artifacts"]["ota_bootkc_release"]["outer_hib_text"]
+        member = report["artifacts"]["ota_bootkc_release"]["com_apple_kernel_hib_text"]
+        kdk = report["artifacts"]["kdk_kernel_development"]["hib_text"]
+        self.assertEqual(outer["section_flags"], "0x00000400")
+        self.assertEqual(outer["segment_initprot"], 3)
+        self.assertEqual(member["segment_initprot"], 3)
+        self.assertEqual(kdk["segment_initprot"], 3)
+
+    def test_reports_common_prefix_separately_from_exact_section_equality(self):
+        report = self.inspect(
+            bootkc=make_bootkc(outer_bytes=b"K" * 32),
+            kdk=make_kdk(section_bytes=b"K" * 16),
+        )
+        comparison = report["comparisons"]["ota_outer_hib_vs_kdk_hib"]
+        self.assertFalse(comparison["same_size"])
+        self.assertFalse(comparison["exact_section_bytes_match"])
+        self.assertTrue(comparison["same_common_prefix"])
+        self.assertEqual(comparison["common_prefix_bytes"], 16)
+
+    def test_ignores_unrelated_segment_extent_when_target_section_is_bounded(self):
+        report = self.inspect(bootkc=make_bootkc(unrelated_segment=True))
+        self.assertEqual(
+            report["artifacts"]["ota_bootkc_release"]["outer_hib_text"]["size_bytes"],
+            16,
+        )
+
     def test_rejects_missing_com_apple_kernel_member(self):
         with self.assertRaisesRegex(AUDIT.AuditError, "exactly one com.apple.kernel"):
             self.inspect(bootkc=make_bootkc(entry_id="com.apple.other"))
@@ -116,8 +153,12 @@ class TahoeHibSectionPairTests(unittest.TestCase):
             self.inspect(kdk=make_kdk(section_offset=0x410, segment_fileoff=0x400))
 
     def test_rejects_non_instruction_hib_section(self):
-        with self.assertRaisesRegex(AUDIT.AuditError, "not marked as pure instructions"):
+        with self.assertRaisesRegex(AUDIT.AuditError, "not marked as instruction bytes"):
             self.inspect(kdk=make_kdk(flags=0))
+
+    def test_rejects_non_regular_hib_section(self):
+        with self.assertRaisesRegex(AUDIT.AuditError, "not a regular file-backed section"):
+            self.inspect(kdk=make_kdk(flags=AUDIT.S_ATTR_PURE_INSTRUCTIONS | 1))
 
     def test_rejects_unexpected_xnu_release_marker(self):
         bootkc = bytearray(make_bootkc())

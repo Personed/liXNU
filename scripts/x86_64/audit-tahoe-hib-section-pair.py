@@ -24,7 +24,9 @@ MH_EXECUTE = 2
 MH_FILESET = 12
 LC_SEGMENT_64 = 0x19
 LC_FILESET_ENTRY = 0x80000035
-VM_PROT_EXECUTE = 0x4
+SECTION_TYPE_MASK = 0xFF
+S_REGULAR = 0x0
+S_ATTR_SOME_INSTRUCTIONS = 0x00000400
 S_ATTR_PURE_INSTRUCTIONS = 0x80000000
 MACH_HEADER_64_BYTES = 32
 SEGMENT_COMMAND_64_BYTES = 72
@@ -86,8 +88,11 @@ def parse_macho(data, header_offset, expected_filetype):
             expected_size = SEGMENT_COMMAND_64_BYTES + nsects * SECTION_64_BYTES
             if expected_size != command_size:
                 raise AuditError("LC_SEGMENT_64 section array does not fill cmdsize")
-            if filesize > vmsize or fileoff > len(data) or filesize > len(data) - fileoff:
-                raise AuditError("LC_SEGMENT_64 file-backed extent exceeds the artifact")
+            # Other segments are parsed for command structure only. Some fileset
+            # members share the collection's file-offset space, so artifact
+            # bounds are checked later for the selected __HIB,__text range.
+            if filesize > vmsize:
+                raise AuditError("LC_SEGMENT_64 file-backed extent exceeds its virtual extent")
             sections = []
             section_cursor = cursor + SEGMENT_COMMAND_64_BYTES
             for _section_index in range(nsects):
@@ -156,15 +161,19 @@ def find_hib_text(data, image):
         raise AuditError("__HIB,__text file offset does not match its segment delta")
     if section["size"] == 0 or section["offset"] > len(data) or section["size"] > len(data) - section["offset"]:
         raise AuditError("__HIB,__text file range is empty or exceeds the artifact")
-    if not (section["flags"] & S_ATTR_PURE_INSTRUCTIONS):
-        raise AuditError("__HIB,__text is not marked as pure instructions")
-    if not (segment["initprot"] & VM_PROT_EXECUTE):
-        raise AuditError("__HIB segment is not executable")
+    if (section["flags"] & SECTION_TYPE_MASK) != S_REGULAR:
+        raise AuditError("__HIB,__text is not a regular file-backed section")
+    if not (section["flags"] & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)):
+        raise AuditError("__HIB,__text is not marked as instruction bytes")
+    # This report hashes file-backed bytes; a static audit does not execute them.
     content = data[section["offset"]:section["offset"] + section["size"]]
     return {
         "section": "__HIB,__text",
+        "section_flags": f"0x{section['flags']:08x}",
         "vmaddr": f"0x{section['addr']:016x}",
         "segment_vmaddr": f"0x{segment['vmaddr']:016x}",
+        "segment_maxprot": segment["maxprot"],
+        "segment_initprot": segment["initprot"],
         "file_offset": f"0x{section['offset']:016x}",
         "size_bytes": section["size"],
         "sha256": hashlib.sha256(content).hexdigest(),
@@ -177,11 +186,16 @@ def _public_section(section):
 
 
 def _comparison(first, second):
+    common_prefix_bytes = min(first["size_bytes"], second["size_bytes"])
+    common_prefix = first["_content"][:common_prefix_bytes]
     return {
         "same_vmaddr": first["vmaddr"] == second["vmaddr"],
         "same_size": first["size_bytes"] == second["size_bytes"],
         "same_sha256": first["sha256"] == second["sha256"],
         "exact_section_bytes_match": first["_content"] == second["_content"],
+        "common_prefix_bytes": common_prefix_bytes,
+        "common_prefix_sha256": hashlib.sha256(common_prefix).hexdigest(),
+        "same_common_prefix": first["_content"][:common_prefix_bytes] == second["_content"][:common_prefix_bytes],
     }
 
 

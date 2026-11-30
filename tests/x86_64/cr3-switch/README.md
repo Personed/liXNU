@@ -32,6 +32,15 @@ syscall, module unload and power-off. A third guest with two possible CPUs
 must refuse before the switch. The harness requires four attempts per
 positive guest and zero in the rejection guest.
 
+After the normal switch at the XNU bootstrap alias, the module also reads the
+page immediately after the sentinel through the private root. That PTE is
+asserted absent before the switch. The Linux page-fault handler must recover
+through the module's exception table while the private CR3 remains active; the
+assembly records the root and CR2 before restoring Linux CR3. The guest requires
+the expected fault address, the private-root readback, the restored Linux root,
+and successful execution after the fault. The lower-half mapping remains a
+translation and return test only.
+
 Run with matching x86_64 Linux headers, an unsigned or local Linux kernel
 image and a static BusyBox:
 
@@ -41,6 +50,6 @@ bash tests/x86_64/test-cr3-switch-vm.sh KDIR KERNEL_IMAGE BUSYBOX_STATIC
 
 This exercise keeps Linux mappings live. A foreign XNU root still needs
 its own entry and return mappings, table ownership, exception and NMI
-handling, and PCID/TLB policy. The abort is a deliberate return path in
-the shim. Fault recovery, concurrent page-table edits, and physical
-Intel or AMD support require their own validation.
+handling, concurrent page-table edit coordination, and PCID/TLB policy. The
+abort and page-fault return are disposable Linux probes. They do not prove XNU
+exception routing or physical Intel or AMD support.

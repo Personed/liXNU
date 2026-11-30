@@ -25,15 +25,17 @@ enabled AMD_Vanilla signatures selected for the embedded Darwin 25.6.0 release
 appeared at least once in the kernel __TEXT. The artifact records their indices
 and whole-segment occurrence counts.
 
-Those occurrence counts are not scoped to each patch's `Base` symbol. For
-example, signature 3 appears 51 times with configured `Count` 1, and signature
-20 appears 33 times with configured `Count` 2. The report now also models the
-OpenCore generic patcher's read-only scan window for each selected entry. It
-models the `LC_SYMTAB` OpenCore actually keeps: `KextFindKmodAddress` may
-initialize an outer collection symbol table before the nested kernel table is
-connected. It then maps the first exact `Base` symbol to a BootKC file offset
-and counts `Find` matches from there. An empty `Base` starts at the beginning
-of the supplied image. A positive `Limit` caps the remaining byte range at its
+Those occurrence counts are not scoped to each patch's `Base` symbol. The
+report now also models the OpenCore generic patcher's read-only scan window
+for each selected entry and records the two scopes side by side. For example,
+signature 3 changes from 51 whole-`__TEXT` occurrences to 38 in its effective
+OpenCore window, and signature 10 changes from 2 to 23. Signature 20 appears
+33 times in the whole segment with configured `Count` 2. The model follows the
+`LC_SYMTAB` OpenCore actually keeps: `KextFindKmodAddress` may initialize an
+outer collection symbol table before the nested kernel table is connected. It
+then maps the first exact `Base` symbol to a BootKC file offset and counts
+`Find` matches from there. An empty `Base` starts at the beginning of the
+supplied image. A positive `Limit` caps the remaining byte range at its
 configured value. `Replace` is never applied, and the model does not validate
 patch count/skip behavior or establish that OpenCore would load this exact OTA
 buffer on a PC.
@@ -45,8 +47,9 @@ plus `InternalConnectExternalSymtab` in
 [PrelinkedContext.c](https://github.com/acidanthera/OpenCorePkg/blob/4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e/Library/OcAppleKernelLib/PrelinkedContext.c).
 Symbol-to-file-offset mapping follows `MachoSymbolGetFileOffset` in
 [SymbolsX.h](https://github.com/acidanthera/OpenCorePkg/blob/4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e/Library/OcMachoLib/SymbolsX.h).
-The model requires the first outer `__TEXT_EXEC` segment to point at the unique
-`com.apple.kernel` fileset entry. It uses the first outer `LC_SYMTAB` if
+The model first requires a usable outer `__TEXT` segment, matching
+`PatcherInitContextFromBuffer`, and then requires the first outer `__TEXT_EXEC`
+segment to point at the unique `com.apple.kernel` fileset entry. It uses the first outer `LC_SYMTAB` if
 OpenCore can initialize it; otherwise it uses the first nested table, and it
 stops symbol lookup at the first invalid nlist string index. The pinned
 25G342 BootKC has an outer `LC_SYMTAB` with a zero-byte string table. OpenCore's

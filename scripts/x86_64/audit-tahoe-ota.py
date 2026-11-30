@@ -662,6 +662,12 @@ def audit_opencore_scan_windows(collection, fileset, patches):
                           if entry["name"] == "com.apple.kernel"]
         if len(kernel_entries) != 1 or kernel_entries[0]["fileoff"] != kernel_offset:
             raise AuditError("nested kernel offset does not match the unique com.apple.kernel entry")
+        # PatcherInitContextFromBuffer rejects a collection whose outer context
+        # has no usable __TEXT before any symbol-table or patch window is read.
+        outer_text = next((segment for segment in outer["segments"]
+                           if segment["name"] == "__TEXT"), None)
+        if outer_text is None or outer_text["vmaddr"] < outer_text["fileoff"]:
+            raise AuditError("OpenCore outer __TEXT is missing or invalid")
         # OpenCore's InternalConnectExternalSymtab starts its inner context at
         # the first outer __TEXT_EXEC segment, so require this to agree with
         # both the fileset inspector and the unique kernel member.

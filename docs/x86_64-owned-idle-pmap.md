@@ -46,7 +46,8 @@ also validate their entire ranges before access, including before creating
 the debugger's physical window. Physical zero, copy and callback operations
 validate their spans as well. The physical copyio path checks the entire
 physical span before calling its copyout shim or mapping it; `copypv`
-validates the complete request before copying any page. Other multi-byte callers still need a complete-range
+validates the complete request before copying any page. Physical cache flushes validate the full range or page and the cache-line
+size before flushing. Other multi-byte callers still need a complete-range
 audit.
 
 The remaining integration gate is to build this variant and inspect the

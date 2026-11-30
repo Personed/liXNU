@@ -451,6 +451,85 @@ for profile in hosted native; do
   "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/copyio-test.c" -o "$STAGE/copyio-test"
   "$STAGE/copyio-test"
 done
+python3 - "$LOOSE" "$STAGE/cache-flush-test.c" <<'PY'
+import re
+import sys
+from pathlib import Path
+src = Path(sys.argv[1]).read_text()
+match = re.search(r'void\ndcache_incoherent_io_store64\(addr64_t pa, unsigned int count\)\n\{.*?\n\}', src, re.S)
+page_match = re.search(r'void\ncache_flush_page_phys\(ppnum_t pa\)\n\{.*?\n\}', src, re.S)
+assert match and page_match
+fixture = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <setjmp.h>
+#include <stdlib.h>
+typedef uint64_t addr64_t;
+typedef uint32_t ppnum_t;
+typedef int boolean_t;
+typedef struct { uint64_t cache_linesize; } i386_cpu_info_t;
+#define PAGE_SIZE 4096
+#define FALSE 0
+#define i386_ptob(p) ((uint64_t)(p) << 12)
+static i386_cpu_info_t cpu = {64};
+#define cpuid_info() (&cpu)
+static int flushes, fences, irq_changes;
+static boolean_t ml_set_interrupts_enabled(boolean_t enabled) { (void)enabled; irq_changes++; return 1; }
+static uint64_t addresses[80];
+static jmp_buf failure;
+#define panic(...) longjmp(failure, 1)
+#define mfence() (++fences)
+#define PHYSMAP_PTOV(p) ((void *)(uintptr_t)(p))
+static void __clflush(void *p) { assert(flushes < 80); addresses[flushes++] = (uintptr_t)p; }
+static int linux_hosted_phys_contains(uint64_t p, uint64_t n) { return p >= 0x400000 && p < 0x800000 && n && n <= 0x800000 - p; }
+'''
+fixture += match.group(0) + '\n' + page_match.group(0)
+fixture += r'''
+int main(void) {
+  dcache_incoherent_io_store64(0x7fff80, 128);
+  assert(flushes == 2 && fences == 2);
+  assert(addresses[0] == 0x7fff80 && addresses[1] == 0x7fffc0);
+  flushes = fences = 0;
+  dcache_incoherent_io_store64(0x7fff81, 127);
+  assert(flushes == 2 && fences == 2);
+  assert(addresses[0] == 0x7fff81 && addresses[1] == 0x7fffc1);
+#ifdef XNU_LINUX_HOSTED_PMAP
+  dcache_incoherent_io_store64(0, 0);
+  assert(flushes == 2 && fences == 2);
+  if (!setjmp(failure)) { dcache_incoherent_io_store64(0x7fff80, 129); assert(0); }
+  if (!setjmp(failure)) { dcache_incoherent_io_store64(UINT64_MAX, 2); assert(0); }
+  cpu.cache_linesize = 3;
+  if (!setjmp(failure)) { dcache_incoherent_io_store64(0x400000, 1); assert(0); }
+  cpu.cache_linesize = 8192;
+  if (!setjmp(failure)) { dcache_incoherent_io_store64(0x400000, 1); assert(0); }
+  cpu.cache_linesize = 0;
+  if (!setjmp(failure)) { dcache_incoherent_io_store64(0x400000, 1); assert(0); }
+  assert(flushes == 2 && fences == 2);
+  cpu.cache_linesize = 64;
+  if (!setjmp(failure)) { cache_flush_page_phys(0x800); assert(0); }
+  cpu.cache_linesize = 3;
+  if (!setjmp(failure)) { cache_flush_page_phys(0x7ff); assert(0); }
+  cpu.cache_linesize = 64;
+  assert(flushes == 2 && fences == 2 && irq_changes == 0);
+#else
+  (void)failure;
+  (void)linux_hosted_phys_contains;
+#endif
+  flushes = fences = 0;
+  cache_flush_page_phys(0x7ff);
+  assert(flushes == 64 && fences == 2 && irq_changes == 2);
+  assert(addresses[0] == 0x7ff000 && addresses[63] == 0x7fffc0);
+  return 0;
+}
+'''
+Path(sys.argv[2]).write_text(fixture)
+PY
+for profile in hosted native; do
+  flags=()
+  if [ "$profile" = hosted ]; then flags=(-DXNU_LINUX_HOSTED_PMAP=1); fi
+  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" "$STAGE/cache-flush-test.c" -o "$STAGE/cache-flush-test"
+  "$STAGE/cache-flush-test"
+done
 git -C "$STAGE" apply --whitespace=error --reverse "$PATCH"
 check_source
 printf '%s  %s\n' '0f2025e4fd376ef784d719bd3d8897ed5e5bd786f79ef2b16725227c12dae3d6' "$PAL" | sha256sum -c -

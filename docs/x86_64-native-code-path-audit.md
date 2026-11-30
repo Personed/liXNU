@@ -147,8 +147,8 @@ overflow. Authenticated words and other cache levels have separate counts.
 These are observations about the unslid collection bytes. Runtime mapping,
 slide, and fixup application have separate validation requirements.
 For a stricter static inventory, `--require-primary-file-backed-fixups`
-requires `--audit-fixups` and refuses empty chains, authenticated words,
-non-primary caches and target start addresses outside exactly one file-backed
+requires `--audit-fixups` and refuses a table with no chain words,
+authenticated words, non-primary caches and target start addresses outside exactly one file-backed
 segment. It does not validate the bytes read through a resolved pointer, page
 permissions, mutation of chains, or successful rebasing. The OTA CI opts into
 this profile for the pinned Intel collection.

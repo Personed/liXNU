@@ -117,7 +117,7 @@ for bounds and restoration without imposing that user ABI on internal kernel cal
 the full standard XSAVE image for all XCR0-enabled user components around the raw ioctl syscall. The probe deliberately
 seeds and overwrites x87 ST(0), the x87 control word, MXCSR, and YMM0–YMM7. Other enabled user components have passive
 before/after comparison. The test also checks Linux syscalls before and after each ioctl. The VM must unload both modules and
-power off cleanly. TCG runs on every CI attempt; the script adds a KVM run when
+power off cleanly. CI runs TCG with SEP enabled and masked to exercise both SYSENTER paths. The script adds a KVM run when
 `/dev/kvm` and host XSAVE/AVX are available. On a local host whose QEMU is older than 8.2,
 setting `X86_BOUNDARY_ALLOW_KVM_ONLY=1` skips the unsupported TCG profile and instead requires
 the KVM/host run. That explicit fallback is complementary local validation only; it is not a

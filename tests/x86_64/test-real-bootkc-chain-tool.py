@@ -39,7 +39,7 @@ class RealChainToolTest(unittest.TestCase):
             cmd = [str(binary), str(collection), "0x2200000", "0x2000000", "0x2100000", "0x4300000"]
             result = subprocess.run(cmd, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout.strip(),
+            self.assertEqual(result.stdout.rstrip("\n"),
                              "BOOTKC_PRIMARY_CHAINS_VALIDATED_SYNTHETIC_ROOT=1")
             with collection.open("r+b") as f:
                 f.seek(0x1000)
@@ -69,7 +69,7 @@ class RealChainToolTest(unittest.TestCase):
                     f.write(chain_page)
             result = subprocess.run(cmd, text=True, capture_output=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout.strip(),
+            self.assertEqual(result.stdout.rstrip("\n"),
                              "BOOTKC_PRIMARY_CHAINS_VALIDATED_SYNTHETIC_ROOT=400000")
             with collection.open("r+b") as f:
                 f.seek(0xe8000 + (page_count - 1) * 4096 + 399 * 8)

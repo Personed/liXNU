@@ -120,6 +120,18 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(data["facts"]["linux_x86_cpu_profiles"], sample)
         self.assertEqual(data["facts"]["linux_process_cpu_affinity"], [1, 6])
 
+    def test_default_json_omits_cpu_profile_fields(self):
+        with (
+            patch.object(doctor, "collect_facts", return_value=facts()),
+            patch.object(doctor, "linux_x86_cpu_profiles") as profiles,
+            patch("builtins.print") as output,
+        ):
+            self.assertEqual(doctor.main(["--json"]), 0)
+        data = json.loads(output.call_args.args[0])
+        self.assertNotIn("linux_x86_cpu_profiles", data["facts"])
+        self.assertNotIn("linux_process_cpu_affinity", data["facts"])
+        profiles.assert_not_called()
+
     def test_kernel_config_prefers_proc_gzip_and_hashes_decompressed_bytes(self):
         config = b"CONFIG_64BIT=y\nCONFIG_EXAMPLE=m\n"
         with tempfile.TemporaryDirectory() as tmp:

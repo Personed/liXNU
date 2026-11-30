@@ -460,9 +460,9 @@ int main(int argc, char **argv)
 						       &observed_layout, OUTER_TEXT_VA);
 
 		if (!err) {
-			err = xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot,
-							     &observed_layout, OUTER_TEXT_VA,
-							     outer, outer_count, sizeof(collection));
+			err = xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot,
+								  &observed_layout, OUTER_TEXT_VA,
+								  outer, outer_count, sizeof(collection), 32);
 			printf("entry_preflight_result=%d\n", err);
 		}
 		if (!err && argc == 8) {
@@ -493,6 +493,50 @@ int main(int argc, char **argv)
 	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
 					       OUTER_TEXT_VA, outer, outer_count,
 					       sizeof(collection)) == 0);
+	/* A complete entry window must remain file-backed and executable. */
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &observed_layout,
+						    OUTER_TEXT_VA, outer, outer_count,
+						    sizeof(collection), 32) == 0);
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &observed_layout,
+						    OUTER_TEXT_VA, outer, outer_count,
+						    sizeof(collection), 0) == -EINVAL);
+	changed = observed_layout;
+	changed.fileset_thread_rip = HIB_VA + HIB_BYTES - 16;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, outer, outer_count,
+						    sizeof(collection), 16) == 0);
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, outer, outer_count,
+						    sizeof(collection), 17) == -ENOEXEC);
+	changed.fileset_thread_rip = ~(xnu_boot_u64)0 - 15;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, outer, outer_count,
+						    sizeof(collection), 32) == -ERANGE);
+	changed = observed_layout;
+	changed.fileset_thread_rip = HIB_VA + HIB_BYTES - 16;
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[1].vmsize += PAGE_BYTES;
+	changed_outer[1].filesize += PAGE_BYTES;
+	changed_outer[outer_count] = changed_outer[1];
+	changed_outer[outer_count].vmaddr = changed.fileset_thread_rip + 16;
+	changed_outer[outer_count].vmsize = 16;
+	changed_outer[outer_count].filesize = 16;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, changed_outer, outer_count + 1,
+						    sizeof(collection), 32) == -ENOEXEC);
+	/* First page executable, second page NX: checking RIP alone is insufficient. */
+	leaf = ptd[OWNED_PA / LARGE_BYTES];
+	for (i = 0; i < PAGE_ENTRIES; i++)
+		pt[i] = (OWNED_PA + i * PAGE_BYTES) | 3;
+	ptd[OWNED_PA / LARGE_BYTES] = (TABLE_PA + 6 * PAGE_BYTES) | 3;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, changed_outer, outer_count,
+						    sizeof(collection), 32) == 0);
+	pt[(0x100000 / PAGE_BYTES) + 1] |= 1ULL << 63;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, changed_outer, outer_count,
+						    sizeof(collection), 32) == -EPERM);
+	ptd[OWNED_PA / LARGE_BYTES] = leaf;
 	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
 					       OUTER_TEXT_VA, NULL, outer_count,
 					       sizeof(collection)) == -EINVAL);

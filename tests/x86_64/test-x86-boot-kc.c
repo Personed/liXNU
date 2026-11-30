@@ -562,12 +562,15 @@ int main(int argc, char **argv)
 		/* Exercise the boundary inside the real, non-overlapping __LINKEDIT. */
 		{
 			unsigned int page, in_page, pages;
+			unsigned char before[8];
 			unsigned char after[8];
 			unsigned char *saved_payload = malloc(FIXUPS_BYTES);
+			unsigned char *before_payload = payload;
 			unsigned char *after_payload = payload + FIXUPS_BYTES;
 
 			assert(saved_payload);
 			memcpy(saved_payload, payload, FIXUPS_BYTES);
+			memcpy(before, before_payload - sizeof(before), sizeof(before));
 			memcpy(after, after_payload, sizeof(after));
 			memset(payload, 0, FIXUPS_BYTES);
 			put_u32(payload + 4, 28);
@@ -586,8 +589,28 @@ int main(int argc, char **argv)
 			put_u16(record + 20, pages);
 			for (i = 0; i < pages; i++)
 				put_u16(record + 22 + 2 * i, 0xffff);
+			/* A word ending at the payload start only touches its boundary. */
+			put_u64(before_payload - 8, 0);
+			page = (FIXUPS_FILEOFF - 8 - LINKEDIT_FILEOFF) / PAGE_BYTES;
+			in_page = (FIXUPS_FILEOFF - 8 - LINKEDIT_FILEOFF) % PAGE_BYTES;
+			put_u16(record + 22 + 2 * page, in_page);
+			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+								       &observed_layout, OUTER_TEXT_VA, outer,
+								       outer_count, collection, sizeof(collection)) == 0);
+			/* Moving the same word one byte forward overlaps the payload start. */
+			put_u64(before_payload - 7, 0);
+			put_u16(record + 22 + 2 * page, in_page + 1);
+			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+								       &observed_layout, OUTER_TEXT_VA, outer,
+								       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+			memcpy(before_payload - sizeof(before), before, sizeof(before));
 			/* A word beginning at the payload end only touches its boundary. */
 			put_u64(after_payload, 0x30);
+			page = (FIXUPS_FILEOFF + FIXUPS_BYTES - LINKEDIT_FILEOFF) / PAGE_BYTES;
+			in_page = (FIXUPS_FILEOFF + FIXUPS_BYTES - LINKEDIT_FILEOFF) % PAGE_BYTES;
+			pages = page + 1;
+			for (i = 0; i < pages; i++)
+				put_u16(record + 22 + 2 * i, 0xffff);
 			put_u16(record + 22 + 2 * page, in_page);
 			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
 								       &observed_layout, OUTER_TEXT_VA, outer,
@@ -599,7 +622,7 @@ int main(int argc, char **argv)
 								       &observed_layout, OUTER_TEXT_VA, outer,
 								       outer_count, collection, sizeof(collection)) == -ENOEXEC);
 			memcpy(payload, saved_payload, FIXUPS_BYTES);
-		memcpy(after_payload, after, sizeof(after));
+			memcpy(after_payload, after, sizeof(after));
 			free(saved_payload);
 		}
 		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,

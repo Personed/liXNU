@@ -81,7 +81,8 @@ The pinned `start.s` uses the `KERNEL_BASE` alias for the startup stack
 and the `vstart` call target. The fixture models the high continuation and the four-page
 non-KASAN startup stack in `__HIB,__data`. It requires executable text,
 a writable stack, and readable boot arguments, EFI map and ADT at the
-same supervisor VAs with the same physical backing under both roots.
+same supervisor VAs with the same physical backing. It checks `BootPTD`
+before running `Idle_PTs_init()` and `IdlePML4` after the simulated CR3 load.
 It verifies that a missing, remapped or read-only stack page, or an NX
 text page, fails the check in the generated idle root.
 [`start.s`](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/x86_64/start.s#L222-L232)

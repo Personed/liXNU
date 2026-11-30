@@ -650,57 +650,41 @@ verify_idle_ranges(uintptr_t first_free, uintptr_t hib_pa)
 }
 
 static void
-verify_root_continuation(const struct xnu_x86_page_table_snapshot *boot,
-    const struct xnu_x86_page_table_snapshot *idle, const struct xnu_x86_boot_layout *layout,
-    const struct xnu_x86_boot_args *args, uintptr_t hib_pa)
+verify_startup_mappings(const struct xnu_x86_page_table_snapshot *root,
+    const struct xnu_x86_expected_mapping *mappings, size_t count)
 {
-	const uint64_t high = KVADDR(KERNEL_PML4_INDEX, 0, 0, 0);
-	/* Model the high vstart continuation in __TEXT and low_intstack in __HIB,__data. */
-	const uintptr_t text_pa = args->kaddr + NBPD / 2;
-	const struct xnu_x86_expected_mapping text = {
-		high + text_pa, text_pa, 2 * PAGE_SIZE, XNU_X86_PAGE_EXEC,
-		XNU_X86_PAGE_EXEC | XNU_X86_PAGE_USER,
-	};
-	const struct xnu_x86_expected_mapping stack = {
-		high + hib_pa, hib_pa, TEST_BOOT_STACK_SIZE, XNU_X86_PAGE_WRITE,
-		XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER,
-	};
-	const struct xnu_x86_expected_mapping metadata[] = {
-		{ high + layout->boot_args_pa, layout->boot_args_pa, sizeof(*args), 0, XNU_X86_PAGE_USER },
-		{ high + args->MemoryMap, args->MemoryMap, args->MemoryMapSize, 0, XNU_X86_PAGE_USER },
-		{ high + args->deviceTreeP, args->deviceTreeP, args->deviceTreeLength, 0, XNU_X86_PAGE_USER },
-	};
-	const struct xnu_x86_page_table_snapshot *const roots[] = { boot, idle };
-
-	for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); i++) {
-		check(xnu_x86_page_table_check_mapping(roots[i], arena_start, ARENA_SIZE, &text) == 0,
-		    "continuation text does not retain its executable high mapping");
-		check(xnu_x86_page_table_check_mapping(roots[i], arena_start, ARENA_SIZE, &stack) == 0,
-		    "startup stack does not retain its writable high mapping");
-		for (size_t j = 0; j < sizeof(metadata) / sizeof(metadata[0]); j++) {
-			check(xnu_x86_page_table_check_mapping(roots[i], arena_start, ARENA_SIZE, &metadata[j]) == 0,
-			    "boot metadata does not retain its high mapping");
+	for (size_t i = 0; i < count; i++) {
+		int err = xnu_x86_page_table_check_mapping(root, arena_start, ARENA_SIZE, &mappings[i]);
+		if (err) {
+			fprintf(stderr, "startup mapping VA %#" PRIx64 " in root %#" PRIx64 " failed: %d\n",
+			    (uint64_t)mappings[i].va, (uint64_t)root->root_pa, err);
+			fail("high startup mapping is missing or changed");
 		}
 	}
+}
 
+static void
+verify_continuation_refusals(const struct xnu_x86_page_table_snapshot *idle,
+    const struct xnu_x86_expected_mapping *text, const struct xnu_x86_expected_mapping *stack)
+{
 	/* Change only the last 4 KiB leaf of the startup stack in the idle root. */
-	pt_entry_t *const stack_pte = &KPTphys[(hib_pa + TEST_BOOT_STACK_SIZE - PAGE_SIZE) >> PAGE_SHIFT];
+	pt_entry_t *const stack_pte = &KPTphys[(stack->pa + stack->size - PAGE_SIZE) >> PAGE_SHIFT];
 	const pt_entry_t saved_stack = *stack_pte;
 	*stack_pte = 0;
-	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, &stack) == -ENOENT,
+	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, stack) == -ENOENT,
 	    "continuation check accepted a partially unmapped startup stack");
-	*stack_pte = (saved_stack & ~PG_FRAME) | hib_pa;
-	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, &stack) == -ERANGE,
+	*stack_pte = (saved_stack & ~PG_FRAME) | stack->pa;
+	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, stack) == -ERANGE,
 	    "continuation check accepted different owned backing for a startup stack page");
 	*stack_pte = saved_stack & ~INTEL_PTE_WRITE;
-	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, &stack) == -EPERM,
+	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, stack) == -EPERM,
 	    "continuation check accepted a non-writable startup stack page");
 	*stack_pte = saved_stack;
 
-	pt_entry_t *const text_pte = &KPTphys[(text_pa + PAGE_SIZE) >> PAGE_SHIFT];
+	pt_entry_t *const text_pte = &KPTphys[(text->pa + text->size - PAGE_SIZE) >> PAGE_SHIFT];
 	const pt_entry_t saved_text = *text_pte;
 	*text_pte |= INTEL_PTE_NX;
-	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, &text) == -EPERM,
+	check(xnu_x86_page_table_check_mapping(idle, arena_start, ARENA_SIZE, text) == -EPERM,
 	    "continuation check accepted non-executable text in the idle root");
 	*text_pte = saved_text;
 }
@@ -728,8 +712,10 @@ verify_rev1_refusal(uintptr_t args_pa)
 static void
 run_valid_case(void)
 {
+	const uint64_t high = KVADDR(KERNEL_PML4_INDEX, 0, 0, 0);
 	const uintptr_t image_pa = arena_start + NBPD;
 	const uintptr_t hib_pa = image_pa + NBPD;
+	const uintptr_t text_pa = image_pa + NBPD / 2;
 	unsigned char *const hib_image = (unsigned char *)hib_pa;
 	const struct {
 		uint32_t properties, children;
@@ -762,6 +748,18 @@ run_valid_case(void)
 	};
 	struct xnu_x86_boot_args args;
 	boot_args pinned_args;
+	/* Model the vstart continuation in __TEXT and low_intstack in __HIB,__data. */
+	enum { CONTINUATION_TEXT, STARTUP_STACK };
+	const struct xnu_x86_expected_mapping startup[] = {
+		[CONTINUATION_TEXT] = { high + text_pa, text_pa, 2 * PAGE_SIZE,
+		    XNU_X86_PAGE_EXEC, XNU_X86_PAGE_EXEC | XNU_X86_PAGE_USER },
+		[STARTUP_STACK] = { high + hib_pa, hib_pa, TEST_BOOT_STACK_SIZE,
+		    XNU_X86_PAGE_WRITE, XNU_X86_PAGE_WRITE | XNU_X86_PAGE_USER },
+		{ high + layout.boot_args_pa, layout.boot_args_pa, sizeof(args), 0, XNU_X86_PAGE_USER },
+		{ high + input.memory_map_pa, input.memory_map_pa, input.memory_map_size, 0, XNU_X86_PAGE_USER },
+		{ high + input.device_tree_pa, input.device_tree_pa, input.device_tree_size, 0, XNU_X86_PAGE_USER },
+	};
+	const size_t startup_count = sizeof(startup) / sizeof(startup[0]);
 
 	reset_case(ARENA_SIZE, hib_pa, TEST_HIB_SIZE);
 	check(xnu_x86_boot_args_build_core(&args, &input) == 0, "could not build rev0 boot args");
@@ -774,6 +772,7 @@ run_valid_case(void)
 	memcpy((void *)(uintptr_t)args.deviceTreeP, &adt, sizeof(adt));
 	memset(hib_image, 0xa5, TEST_HIB_SIZE);
 	const struct xnu_x86_page_table_snapshot boot = verify_bootstrap_tables(&layout, &args);
+	verify_startup_mappings(&boot, startup, startup_count);
 
 	const uintptr_t first_free = round_page_64(kernelBootArgs->kaddr + kernelBootArgs->ksize);
 	physfree = (char *)first_free;
@@ -804,7 +803,8 @@ run_valid_case(void)
 	}
 	verify_valid_materialization();
 	const struct xnu_x86_page_table_snapshot idle = verify_idle_ranges(first_free, hib_pa);
-	verify_root_continuation(&boot, &idle, &layout, &args, hib_pa);
+	verify_startup_mappings(&idle, startup, startup_count);
+	verify_continuation_refusals(&idle, &startup[CONTINUATION_TEXT], &startup[STARTUP_STACK]);
 	puts("pinned fixture preserves high continuation, stack and metadata across both roots");
 	puts("pinned rev0 boot args, EFI budget, BootPTD and generated IdlePML4 compose in userspace");
 }

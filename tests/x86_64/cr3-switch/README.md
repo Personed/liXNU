@@ -8,11 +8,16 @@ disabled. The module checks these prerequisites and disabled kernel
 page-table isolation before allocating pages or entering the assembly routine.
 
 The module copies the active Linux PML4 into two owned pages while preemption
-and maskable interrupts are disabled. It uses a vacant lower-half slot in
-each copy to map the same virtual address to different owned pages. Both
-sentinel mappings are supervisor-only, read-only, non-global and NX. The
-copies retain all Linux mappings, including the mappings used by an NMI
-handler. The VM disables the NMI watchdog and runs without event injection.
+and maskable interrupts are disabled. It tests both a vacant lower-half
+PML4 slot and the XNU bootstrap alias `0xffffff8000000000` in the same PML4
+slot as Linux kernel text. For the high alias, both private roots get a copy
+of Linux's PDPT with the original parent flags. The test requires the alias's
+PDPT entry to be vacant and checks that the same preflight refuses the present
+Linux text entry. It compares all other PDPT entries in the copies with Linux,
+allowing hardware updates to accessed and dirty bits.
+For each VA, the two roots map different supervisor-only, read-only,
+non-global, NX sentinel pages. The VM disables the NMI watchdog and runs
+without event injection.
 Linux enables CR4.PGE during early boot.
 [Linux early CR4 setup](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/head_64.S#L192-L223)
 
@@ -21,10 +26,10 @@ then reads the first sentinel through the private root. It loads the second
 root and reads the same VA without another `INVLPG`. The second sentinel
 must come from the new backing page. The assembly restores Linux CR3 before
 writing any observations to memory. The module checks both root readbacks,
-both sentinels, the restored live CR3 and the still-vacant slot in the Linux
-root for normal return and cooperative abort. Both guests verify a Linux
+both sentinels, the restored live CR3 and the still-vacant entry in Linux's
+table for normal return and cooperative abort. Both guests verify a Linux
 syscall, module unload and power-off. A third guest with two possible CPUs
-must refuse before the switch. The harness requires two attempts per
+must refuse before the switch. The harness requires four attempts per
 positive guest and zero in the rejection guest.
 
 Run with matching x86_64 Linux headers, an unsigned or local Linux kernel

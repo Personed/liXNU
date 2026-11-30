@@ -9,8 +9,13 @@ fi
 kdir=$(cd "$1" && pwd)
 profile=$2
 case "$profile" in
-  small) bytes=2097152; guest_mib=768 ;;
-  full) bytes=134217728; guest_mib=1536 ;;
+  small) bytes=2097152; guest_mib=768; machine=q35 ;;
+  full)
+    bytes=134217728
+    guest_mib=1536
+    # Keep 1 GiB below 4 GiB for DMA32 and the rest for general Linux allocations.
+    machine=q35,max-ram-below-4g=1G
+    ;;
   *) echo "invalid carveout profile: $profile" >&2; exit 2 ;;
 esac
 manifest_profile=
@@ -388,7 +393,7 @@ chmod 0755 "$stage/rootfs/init"
   find . -print0 | cpio --null --create --format=newc --owner=0:0
 ) | gzip -n > "$stage/initrd.gz"
 
-if ! timeout 180 qemu-system-x86_64 -machine q35 -accel tcg -smp 1 -m "$guest_mib" \
+if ! timeout 180 qemu-system-x86_64 -machine "$machine" -accel tcg -smp 1 -m "$guest_mib" \
   -nodefaults -display none -serial stdio -monitor none -no-reboot \
   -kernel "$kernel" -initrd "$stage/initrd.gz" \
   -append 'console=ttyS0 rdinit=/init panic=1 loglevel=7' > "$stage/serial.log" 2>&1; then

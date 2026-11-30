@@ -34,6 +34,14 @@ addresses that the owned bootstrap tables do not map. Hosted console output
 needs a separate host-owned transport. This variant does not register the
 serial KDP transport until a host-owned debugger transport is available.
 
+After installing `IdlePML4`, hosted `vstart()` skips `cpc_early_init()`.
+The pinned routine uses the Intel CPUID path before it can register the
+native core performance-counter interrupt handler. Skipping it leaves that
+CPC provider disabled on hosted builds. The standard path retains its
+`CONFIG_CPU_COUNTERS` and `-nomt_core` checks. CPU initialization after this
+point still needs descriptor, syscall and timer mediation.
+[`cpc_x86_64.c`](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/x86_64/cpc_x86_64.c#L351-L374)
+
 `ALLOCPAGES()` refuses writes outside the reservation or allocations
 that would leave the next free pointer at 4 GiB. The initial kernel alias
 starts at the reservation's physical base and stops at the end of the

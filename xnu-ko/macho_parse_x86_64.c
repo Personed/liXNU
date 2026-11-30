@@ -1325,4 +1325,192 @@ int xnu_macho_x86_64_inspect_hib_entry(const void *input, unsigned long file_siz
 	return parse_image(input, file_size, out, entry_fileoff,
 			   section_bytes_remaining);
 }
+
+static void clear_fileset_member_audit(
+	struct xnu_macho_x86_64_fileset_member_audit *out)
+{
+	unsigned char *bytes = (unsigned char *)out;
+	unsigned long i;
+
+	for (i = 0; i < sizeof(*out); i++)
+		bytes[i] = 0;
+}
+
+static int validate_fileset_member_command_sizes(const unsigned char *file,
+						 const struct header_region *member)
+{
+	unsigned long offset = member->command_off;
+	xnu_macho_u32 i;
+
+	for (i = 0; i < member->ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4U);
+
+		if (command == LC_SEGMENT_64) {
+			xnu_macho_u32 nsects;
+			unsigned long section_bytes;
+
+			if (size < SEGMENT_COMMAND_64_SIZE)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			nsects = read_u32le(file + offset + 64U);
+			section_bytes = size - SEGMENT_COMMAND_64_SIZE;
+			if (section_bytes % SECTION_64_SIZE ||
+			    nsects != section_bytes / SECTION_64_SIZE)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		} else if (command == LC_SYMTAB && size != SYMTAB_COMMAND_SIZE) {
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		}
+		offset += size;
+	}
+	return offset == member->command_end ? 0 :
+		-XNU_MACHO_X86_64_PARSE_ENOEXEC;
+}
+
+static int fileset_member_external_segment_count(
+	const unsigned char *file, unsigned long file_size,
+	const struct header_region *outer, xnu_macho_u32 *count)
+{
+	unsigned long offset = outer->command_off;
+	xnu_macho_u32 i;
+
+	*count = 0;
+	for (i = 0; i < outer->ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4U);
+
+		if (command == LC_SEGMENT_64) {
+			struct segment_info segment;
+			int err = read_segment_bounds(file, file_size, offset, size,
+						      &segment);
+
+			if (err)
+				return err;
+			if (segment.filesize && segment.filesize <= segment.vmsize)
+				(*count)++;
+		}
+		offset += size;
+	}
+	return offset == outer->command_end ? 0 :
+		-XNU_MACHO_X86_64_PARSE_ENOEXEC;
+}
+
+static int fileset_member_has_unique_external_backing(
+	const unsigned char *file, unsigned long file_size,
+	const struct header_region *outer, xnu_macho_u64 member_vmaddr,
+	xnu_macho_u64 member_fileoff, unsigned long member_bytes)
+{
+	unsigned long offset = outer->command_off;
+	xnu_macho_u32 i, matches = 0;
+
+	for (i = 0; i < outer->ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4U);
+
+		if (command == LC_SEGMENT_64) {
+			struct segment_info segment;
+			int err = read_segment_bounds(file, file_size, offset, size,
+						      &segment);
+
+			if (err)
+				return err;
+			if (segment.filesize && segment.filesize <= segment.vmsize &&
+			    member_fileoff >= segment.fileoff &&
+			    member_vmaddr >= segment.vmaddr) {
+				xnu_macho_u64 file_delta = member_fileoff - segment.fileoff;
+				xnu_macho_u64 vm_delta = member_vmaddr - segment.vmaddr;
+
+				if (file_delta == vm_delta &&
+				    file_delta <= segment.filesize &&
+				    (xnu_macho_u64)member_bytes <=
+					segment.filesize - file_delta &&
+				    file_delta <= segment.vmsize &&
+				    (xnu_macho_u64)member_bytes <=
+					segment.vmsize - file_delta)
+					matches++;
+			}
+		}
+		offset += size;
+	}
+	if (offset != outer->command_end)
+		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	return matches == 1 ? 0 : -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+}
+
+int xnu_macho_x86_64_audit_fileset_members(
+	const void *input, unsigned long file_size,
+	struct xnu_macho_x86_64_fileset_member_audit *out)
+{
+	const unsigned char *file = input;
+	struct xnu_macho_x86_64_fileset_member_audit result = { 0 };
+	struct header_region outer;
+	unsigned long offset;
+	xnu_macho_u32 i, kernel_count = 0;
+	int err;
+
+	if (!out)
+		return -XNU_MACHO_X86_64_PARSE_EINVAL;
+	clear_fileset_member_audit(out);
+	if (!file)
+		return -XNU_MACHO_X86_64_PARSE_EINVAL;
+	err = parse_header_region(file, file_size, 0, &outer);
+	if (err)
+		return err;
+	if (outer.file_type != MH_FILESET)
+		return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
+	err = fileset_member_external_segment_count(file, file_size, &outer,
+						    &result.external_file_backed_segment_count);
+	if (err)
+		goto fail;
+
+	offset = outer.command_off;
+	for (i = 0; i < outer.ncmds; i++) {
+		xnu_macho_u32 command = read_u32le(file + offset);
+		xnu_macho_u32 size = read_u32le(file + offset + 4U);
+
+		if (command == LC_FILESET_ENTRY) {
+			struct header_region member;
+			xnu_macho_u64 member_vmaddr;
+			xnu_macho_u64 member_fileoff;
+			unsigned long member_bytes;
+			int is_kernel;
+
+			err = fileset_entry_id(file + offset, size, &is_kernel);
+			if (err)
+				goto fail;
+			if (is_kernel)
+				kernel_count++;
+			member_vmaddr = read_u64le(file + offset + 8U);
+			member_fileoff = read_u64le(file + offset + 16U);
+			err = parse_header_region(file, file_size, member_fileoff,
+						  &member);
+			if (err)
+				goto fail;
+			err = validate_fileset_member_command_sizes(file, &member);
+			if (err)
+				goto fail;
+			member_bytes = MACH_HEADER_64_SIZE +
+				(unsigned long)member.sizeofcmds;
+			err = fileset_member_has_unique_external_backing(
+				file, file_size, &outer, member_vmaddr,
+				member_fileoff, member_bytes);
+			if (err)
+				goto fail;
+			result.fileset_entry_count++;
+			result.audited_member_count++;
+			result.backed_member_count++;
+		}
+		offset += size;
+	}
+	if (offset != outer.command_end || !result.fileset_entry_count ||
+	    kernel_count != 1 || result.audited_member_count != result.fileset_entry_count) {
+		err = -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		goto fail;
+	}
+	*out = result;
+	return 0;
+
+fail:
+	clear_fileset_member_audit(out);
+	return err;
+}
 #endif

@@ -160,3 +160,24 @@ int xnu_macho_x86_64_inspect_outer_segments(const void *file,
 					    unsigned long file_size,
 					    struct xnu_macho_x86_64_segment *segments,
 					    unsigned int capacity, unsigned int *count);
+
+/*
+ * Optional, read-only audit for every member of a pinned fileset. This is
+ * deliberately separate from the generic parser and does not change its
+ * acceptance rules or result layout. A successful audit means each member's
+ * complete header and load-command table is file-backed by exactly one outer
+ * segment at the same VM/file delta. It also checks the command sizes that
+ * XNU consumes for LC_SEGMENT_64 section arrays and LC_SYMTAB. It does not
+ * validate member payloads, symbol contents, fixups, segment protections,
+ * loader eligibility, or execution. On error, the result is zeroed.
+ */
+struct xnu_macho_x86_64_fileset_member_audit {
+	xnu_macho_u32 fileset_entry_count;
+	xnu_macho_u32 audited_member_count;
+	xnu_macho_u32 backed_member_count;
+	xnu_macho_u32 external_file_backed_segment_count;
+};
+
+int xnu_macho_x86_64_audit_fileset_members(
+	const void *file, unsigned long file_size,
+	struct xnu_macho_x86_64_fileset_member_audit *out);

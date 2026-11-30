@@ -10,6 +10,8 @@ on:
       - "tests/x86_64/test-audit-tahoe-ota.py"
       - "tests/x86_64/test-inspect-bootkc-fixups.py"
       - "tests/x86_64/test-fileset-metadata.py"
+      - "tests/x86_64/fileset_member_audit_test.c"
+      - "tests/x86_64/test-fileset-member-audit.sh"
       - "tests/x86_64/test-plan-bootkc-stage.py"
       - "tests/x86_64/test-carveout-vm.sh"
       - "tests/x86_64/build-bootkc-manifest.py"
@@ -39,6 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/x86_64/test-audit-tahoe-ota.py
+      - run: tests/x86_64/test-fileset-member-audit.sh
       - run: python3 tests/x86_64/test-inspect-bootkc-fixups.py
       - run: python3 tests/x86_64/test-plan-bootkc-stage.py
       - run: python3 tests/x86_64/test-build-bootkc-manifest.py
@@ -64,6 +67,7 @@ jobs:
             --audit-kernel-identity \
             --audit-kernel-entry \
             --require-entry-window \
+            --audit-fileset-members \
             --rehearse-staging \
             --base-system-root / \
             | tee "$RUNNER_TEMP/tahoe-intel-ota.json"
@@ -108,6 +112,7 @@ jobs:
           python3 scripts/x86_64/audit-tahoe-ota.py --archive "$work/intel-ota.zip" \
             --fileset-inspector "$work/xnu-fileset-metadata" --audit-fixups \
             --audit-kernel-identity --audit-kernel-entry --require-entry-window \
+            --audit-fileset-members \
             > "$work/inventory.json"
           unzip -p "$work/intel-ota.zip" \
             AssetData/boot/System/Library/KernelCollections/BootKernelExtensions.kc \

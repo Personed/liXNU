@@ -33,6 +33,8 @@ int xnu_x86_bootkc_validate_layout(u64 base, u64 bytes)
 	args->Version = 2;
 	args->Revision = 1;
 	args->efiMode = 64;
+	args->bootMemStart = base;
+	args->bootMemSize = bytes;
 	args->kaddr = base + XNU_X86_BOOTKC_IMAGE_OFFSET;
 	args->ksize = XNU_X86_BOOTKC_IMAGE_BYTES;
 	args->kslide = base;

@@ -39,6 +39,7 @@ static int check_layout(unsigned long base, unsigned long bytes, int expected)
 		.MemoryMapSize = sizeof(struct xnu_x86_efi_memory_range),
 		.MemoryMapDescriptorSize = sizeof(struct xnu_x86_efi_memory_range),
 		.deviceTreeP = base + 0x2000, .deviceTreeLength = 48,
+		.bootMemStart = base, .bootMemSize = bytes,
 		.PhysicalMemorySize = bytes,
 	};
 	const struct xnu_x86_boot_layout layout = {

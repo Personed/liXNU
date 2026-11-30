@@ -610,6 +610,12 @@ static void
 run_physical_memory_limit_acceptance(void)
 {
 	reset_case(ARENA_SIZE, arena_start + 8ULL * 1024 * 1024, TEST_HIB_SIZE);
+	uintptr_t hib_start = (uintptr_t)test_hib_segment.vmaddr;
+	uintptr_t hib_end = hib_start + test_hib_segment.vmsize;
+	unsigned char *hib_image = (unsigned char *)hib_start;
+	/* The allocator's first free page follows the complete synthetic kernel image. */
+	physfree = (char *)hib_end;
+	memset(hib_image, 0xa5, TEST_HIB_SIZE);
 	kernelBootArgs->PhysicalMemorySize = (2ULL << 40);
 	panic_armed = true;
 	if (setjmp(panic_target) != 0) {
@@ -619,6 +625,11 @@ run_physical_memory_limit_acceptance(void)
 	Idle_PTs_init();
 	panic_armed = false;
 	check(panic_message[0] == '\0', "physical memory at the pinned maximum panicked");
+	check((uintptr_t)physfree > hib_end,
+	    "maximum-memory page-table allocations did not start after the synthetic kernel image");
+	for (size_t i = 0; i < TEST_HIB_SIZE; i++) {
+		check(hib_image[i] == 0xa5, "maximum-memory page-table allocation overwrote the __HIB image");
+	}
 	int expected_first = KERNEL_KEXTS_INDEX - TEST_MAX_PHYS_PML4_ENTRIES;
 	check(kernPhysPML4EntryCount == TEST_MAX_PHYS_PML4_ENTRIES,
 	    "maximum physical memory built the wrong number of physmap roots");

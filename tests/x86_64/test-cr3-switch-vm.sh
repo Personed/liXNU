@@ -82,9 +82,13 @@ run_vm() {
 for cpu in Haswell-v4 EPYC-v4; do
 	run_vm "$cpu" 1 "" X86_CR3_SWITCH_VM_PASS
 	log="$stage/qemu-$cpu-1.log"
-	test "$(grep -Fc 'x86-cr3-switch: switch attempt' "$log")" -eq 2
-	grep -Fq 'x86-cr3-switch: return verified' "$log"
-	grep -Fq 'x86-cr3-switch: abort verified' "$log"
+	test "$(grep -Fc 'x86-cr3-switch: switch attempt' "$log")" -eq 4
+	test "$(grep -Fc 'x86-cr3-switch: occupied Linux PDPT slot refused' "$log")" -eq 2
+	for alias in 0x80000000000 0xffffff8000000000; do
+		test "$(grep -Fc "x86-cr3-switch: switch attempt alias=$alias" "$log")" -eq 2
+		grep -Fq "x86-cr3-switch: return verified alias=$alias" "$log"
+		grep -Fq "x86-cr3-switch: abort verified alias=$alias" "$log"
+	done
 done
 run_vm max 2 cr3_probe_reject X86_CR3_SWITCH_VM_REJECT_PASS
 if grep -Eq 'x86-cr3-switch: (switch attempt|(return|abort) verified)' "$stage/qemu-max-2.log"; then

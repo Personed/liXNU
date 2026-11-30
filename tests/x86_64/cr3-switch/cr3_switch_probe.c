@@ -21,8 +21,8 @@
 #include "cr3_switch_layout.h"
 #include "fki_x86_64_cr3.h"
 
-#define CR3_PROBE_SLOT  16
-#define CR3_PROBE_ALIAS ((unsigned long)CR3_PROBE_SLOT << 39)
+#define CR3_PROBE_LOW_ALIAS (16UL << 39)
+#define CR3_PROBE_KERNEL_ALIAS 0xffffff8000000000UL /* XNU VM_MIN_KERNEL_ADDRESS */
 #define CR3_PROBE_FIRST_CANARY  0x4352335346495253ULL
 #define CR3_PROBE_SECOND_CANARY 0x435233535345434fULL
 
@@ -93,15 +93,61 @@ static int check_profile(void)
 	return 0;
 }
 
-static void populate_alias(struct page **pages, u64 canary)
+static void populate_alias(struct page **pages, const u64 *linux_root,
+			   const u64 *linux_pdpt, u64 root_entry,
+			   unsigned long alias, u64 canary)
 {
-	*(u64 *)page_address(pages[PROBE_PDPT]) =
-		page_to_phys(pages[PROBE_PD]) | _PAGE_PRESENT;
-	*(u64 *)page_address(pages[PROBE_PD]) =
-		page_to_phys(pages[PROBE_PT]) | _PAGE_PRESENT;
-	*(u64 *)page_address(pages[PROBE_PT]) =
-		page_to_phys(pages[PROBE_MARKER]) | _PAGE_PRESENT | _PAGE_NX;
+	u64 *root = page_address(pages[PROBE_ROOT]);
+	u64 *pdpt = page_address(pages[PROBE_PDPT]);
+	u64 *pd = page_address(pages[PROBE_PD]);
+	u64 *pt = page_address(pages[PROBE_PT]);
+
+	memcpy(root, linux_root, PAGE_SIZE);
+	if (linux_pdpt)
+		memcpy(pdpt, linux_pdpt, PAGE_SIZE);
+	else
+		memset(pdpt, 0, PAGE_SIZE);
+	root[pgd_index(alias)] = page_to_phys(pages[PROBE_PDPT]) |
+				(root_entry & ~PTE_PFN_MASK) | _PAGE_PRESENT;
+	pdpt[pud_index(alias)] = page_to_phys(pages[PROBE_PD]) | _PAGE_PRESENT;
+	pd[pmd_index(alias)] = page_to_phys(pages[PROBE_PT]) | _PAGE_PRESENT;
+	pt[pte_index(alias)] = page_to_phys(pages[PROBE_MARKER]) |
+			       _PAGE_PRESENT | _PAGE_NX;
 	*(u64 *)page_address(pages[PROBE_MARKER]) = canary;
+}
+
+static bool preserves_linux_pdpt(const u64 *linux_pdpt, struct page *new_pdpt,
+				 unsigned int alias_slot)
+{
+	const u64 *pdpt = page_address(new_pdpt);
+	const u64 hardware_bits = _PAGE_ACCESSED | _PAGE_DIRTY;
+	unsigned int slot;
+
+	for (slot = 0; slot < PTRS_PER_PUD; slot++) {
+		if (slot != alias_slot &&
+		    ((READ_ONCE(linux_pdpt[slot]) ^ pdpt[slot]) & ~hardware_bits))
+			return false;
+	}
+	return true;
+}
+
+static int find_vacant_linux_pdpt(u64 root_entry, unsigned long alias,
+				  const u64 **linux_pdpt)
+{
+	unsigned long pfn = (root_entry & PTE_PFN_MASK) >> PAGE_SHIFT;
+	const u64 *pdpt;
+
+	if (!(root_entry & _PAGE_PRESENT) || (root_entry & _PAGE_PSE))
+		return -EOPNOTSUPP;
+	if (!pfn_valid(pfn))
+		return -EFAULT;
+	pdpt = page_address(pfn_to_page(pfn));
+	if (!pdpt)
+		return -EFAULT;
+	if (READ_ONCE(pdpt[pud_index(alias)]))
+		return -EBUSY;
+	*linux_pdpt = pdpt;
+	return 0;
 }
 
 /*
@@ -111,14 +157,17 @@ static void populate_alias(struct page **pages, u64 canary)
  * supervisor-only, read-only, NX and non-global alias with different
  * backing pages. Linux keeps identical mappings for its global translations.
  */
-static int run_switch(struct page **first, struct page **second, bool abort)
+static int run_switch(struct page **first, struct page **second,
+		      unsigned long alias, bool abort)
 {
 	struct cr3_switch_observation obs = {};
 	struct fki_x86_cr3 saved;
 	unsigned long irq_flags, saved_raw, first_raw, second_raw, pfn;
-	u64 *linux_root;
-	u64 *first_root = page_address(first[PROBE_ROOT]);
-	u64 *second_root = page_address(second[PROBE_ROOT]);
+	unsigned long host_text = (unsigned long)x86_cr3_switch_pair;
+	unsigned int root_slot = pgd_index(alias);
+	unsigned int pdpt_slot = pud_index(alias);
+	const u64 *linux_root, *linux_pdpt = NULL;
+	u64 root_entry;
 	int ret;
 
 	preempt_disable();
@@ -134,7 +183,35 @@ static int run_switch(struct page **first, struct page **second, bool abort)
 		goto out;
 	}
 	linux_root = page_address(pfn_to_page(pfn));
-	if (!linux_root || READ_ONCE(linux_root[CR3_PROBE_SLOT])) {
+	if (!linux_root) {
+		ret = -EFAULT;
+		goto out;
+	}
+	root_entry = READ_ONCE(linux_root[root_slot]);
+	if (alias == CR3_PROBE_KERNEL_ALIAS) {
+		const u64 *occupied_pdpt;
+
+		if (pgd_index(host_text) != root_slot) {
+			ret = -EOPNOTSUPP;
+			goto out;
+		}
+		ret = find_vacant_linux_pdpt(root_entry, alias, &linux_pdpt);
+		if (ret) {
+			pr_err("x86-cr3-switch: Linux PDPT cannot host alias=%#lx: %d\n",
+			       alias, ret);
+			goto out;
+		}
+		if (!(READ_ONCE(linux_pdpt[pud_index(host_text)]) & _PAGE_PRESENT)) {
+			ret = -EFAULT;
+			goto out;
+		}
+		/* A present Linux text mapping must fail the same preflight. */
+		if (find_vacant_linux_pdpt(root_entry, host_text, &occupied_pdpt) != -EBUSY) {
+			ret = -EIO;
+			goto out;
+		}
+		pr_info("x86-cr3-switch: occupied Linux PDPT slot refused\n");
+	} else if (root_entry) {
 		ret = -EBUSY;
 		goto out;
 	}
@@ -144,12 +221,16 @@ static int run_switch(struct page **first, struct page **second, bool abort)
 		ret = -EINVAL;
 		goto out;
 	}
-	memcpy(first_root, linux_root, PAGE_SIZE);
-	memcpy(second_root, linux_root, PAGE_SIZE);
-	first_root[CR3_PROBE_SLOT] = page_to_phys(first[PROBE_PDPT]) | _PAGE_PRESENT;
-	second_root[CR3_PROBE_SLOT] = page_to_phys(second[PROBE_PDPT]) | _PAGE_PRESENT;
-	pr_info("x86-cr3-switch: switch attempt\n");
-	ret = x86_cr3_switch_pair(first_raw, second_raw, CR3_PROBE_ALIAS, abort, &obs);
+	populate_alias(first, linux_root, linux_pdpt, root_entry, alias, CR3_PROBE_FIRST_CANARY);
+	populate_alias(second, linux_root, linux_pdpt, root_entry, alias, CR3_PROBE_SECOND_CANARY);
+	if (linux_pdpt &&
+	    (!preserves_linux_pdpt(linux_pdpt, first[PROBE_PDPT], pdpt_slot) ||
+	     !preserves_linux_pdpt(linux_pdpt, second[PROBE_PDPT], pdpt_slot))) {
+		ret = -EIO;
+		goto out;
+	}
+	pr_info("x86-cr3-switch: switch attempt alias=%#lx\n", alias);
+	ret = x86_cr3_switch_pair(first_raw, second_raw, alias, abort, &obs);
 	/* A live private root must remain owned and must not resume scheduling. */
 	if (unlikely(__read_cr3() != saved_raw))
 		panic("x86-cr3-switch: failed to restore Linux CR3");
@@ -157,7 +238,8 @@ static int run_switch(struct page **first, struct page **second, bool abort)
 	    obs.first_root != first_raw || obs.second_root != second_raw ||
 	    obs.after != saved_raw || obs.first_value != CR3_PROBE_FIRST_CANARY ||
 	    obs.second_value != CR3_PROBE_SECOND_CANARY ||
-	    READ_ONCE(linux_root[CR3_PROBE_SLOT])) {
+	    READ_ONCE(linux_root[root_slot]) != root_entry ||
+	    (linux_pdpt && READ_ONCE(linux_pdpt[pdpt_slot]))) {
 		ret = -EIO;
 		goto out;
 	}
@@ -170,10 +252,11 @@ out:
 
 static int __init cr3_switch_probe_init(void)
 {
+	const unsigned long aliases[] = {CR3_PROBE_LOW_ALIAS, CR3_PROBE_KERNEL_ALIAS};
 	struct page *pages[2 * PROBE_NR_PAGES];
 	struct page **first = pages;
 	struct page **second = &pages[PROBE_NR_PAGES];
-	unsigned int i;
+	unsigned int i, j;
 	int ret;
 
 	static_assert(offsetof(struct cr3_switch_observation, before) == CR3_SWITCH_BEFORE);
@@ -192,15 +275,15 @@ static int __init cr3_switch_probe_init(void)
 			goto free_pages;
 		}
 	}
-	populate_alias(first, CR3_PROBE_FIRST_CANARY);
-	populate_alias(second, CR3_PROBE_SECOND_CANARY);
-
-	ret = run_switch(first, second, false);
-	if (!ret) {
-		pr_info("x86-cr3-switch: return verified\n");
-		ret = run_switch(first, second, true);
-		if (!ret)
-			pr_info("x86-cr3-switch: abort verified\n");
+	for (j = 0; j < ARRAY_SIZE(aliases); j++) {
+		ret = run_switch(first, second, aliases[j], false);
+		if (ret)
+			break;
+		pr_info("x86-cr3-switch: return verified alias=%#lx\n", aliases[j]);
+		ret = run_switch(first, second, aliases[j], true);
+		if (ret)
+			break;
+		pr_info("x86-cr3-switch: abort verified alias=%#lx\n", aliases[j]);
 	}
 free_pages:
 	while (i)

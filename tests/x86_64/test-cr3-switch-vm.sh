@@ -84,7 +84,7 @@ for cpu in Haswell-v4 EPYC-v4; do
 	log="$stage/qemu-$cpu-1.log"
 	test "$(grep -Fc 'x86-cr3-switch: switch attempt' "$log")" -eq 4
 	test "$(grep -Fc 'x86-cr3-switch: live Linux schedule() mapping is present' "$log")" -eq 2
-	test "$(grep -Fc 'x86-cr3-switch: occupied XNU alias refused before CR3 dispatch (calls=0)' "$log")" -eq 1
+	test "$(grep -Fc 'x86-cr3-switch: occupied XNU alias refused with schedule() preserved before CR3 dispatch (calls=0)' "$log")" -eq 1
 	for alias in 0x80000000000 0xffffff8000000000; do
 		test "$(grep -Fc "x86-cr3-switch: switch attempt alias=$alias" "$log")" -eq 2
 		grep -Fq "x86-cr3-switch: return verified alias=$alias" "$log"

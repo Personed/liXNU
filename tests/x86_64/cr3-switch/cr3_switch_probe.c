@@ -240,6 +240,7 @@ static int count_cr3_switch(void *context, unsigned long first_cr3,
 
 static int verify_occupied_alias_refusal(struct page **scratch,
 					 const u64 *linux_root,
+					 const u64 *linux_pdpt,
 					 unsigned long host_text,
 					 u64 linux_root_entry)
 {
@@ -250,8 +251,13 @@ static int verify_occupied_alias_refusal(struct page **scratch,
 	unsigned int switch_calls = 0;
 	int ret;
 
+	if (!linux_pdpt)
+		return -EINVAL;
 	memcpy(fake_root, linux_root, PAGE_SIZE);
-	memset(fake_pdpt, 0, PAGE_SIZE);
+	memcpy(fake_pdpt, linux_pdpt, PAGE_SIZE);
+	if (READ_ONCE(fake_pdpt[pud_index(host_text)]) !=
+	    READ_ONCE(linux_pdpt[pud_index(host_text)]))
+		return -EIO;
 	fake_pdpt[pud_index(alias)] = page_to_phys(scratch[PROBE_PD]) |
 					     _PAGE_PRESENT;
 	fake_root[pgd_index(alias)] = page_to_phys(scratch[PROBE_PDPT]) |
@@ -261,7 +267,8 @@ static int verify_occupied_alias_refusal(struct page **scratch,
 				 &obs, count_cr3_switch, &switch_calls);
 	if (ret != -EBUSY || switch_calls)
 		return -EIO;
-	pr_info("x86-cr3-switch: occupied XNU alias refused before CR3 dispatch (calls=%u)\n",
+	pr_info("x86-cr3-switch: occupied XNU alias refused with schedule() preserved "
+		"before CR3 dispatch (calls=%u)\n",
 		switch_calls);
 	return 0;
 }
@@ -322,7 +329,8 @@ static int run_switch(struct page **first, struct page **second,
 	if (alias == CR3_PROBE_KERNEL_ALIAS) {
 		if (!abort) {
 			ret = verify_occupied_alias_refusal(first, linux_root,
-							    host_text, root_entry);
+							    linux_pdpt, host_text,
+							    root_entry);
 			if (ret)
 				goto out;
 		}

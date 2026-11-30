@@ -23,3 +23,59 @@ int xnu_x86_boot_kc_validate(
 	const struct xnu_x86_page_table_snapshot *snapshot,
 	const struct xnu_macho_x86_64_info *fileset,
 	xnu_boot_u64 outer_text_vmaddr);
+
+/*
+ * Inspect all outer segments directly from collection and compare each staged
+ * file-backed span and zero-fill with the supplied image at args->kaddr.
+ * The caller supplies private scratch storage and must keep all buffers stable
+ * for the full check and through any later use. Source, image and scratch
+ * must have independent backing, and scratch must also be disjoint from args.
+ * The overlap check compares virtual ranges and cannot detect aliased backing.
+ * This checks bytes
+ * before rebasing, not source authenticity, unmapped image gaps, page-table
+ * mappings, fixup semantics or readiness to execute XNU.
+ */
+int xnu_x86_boot_kc_verify_staged(
+	const struct xnu_x86_boot_args *args,
+	const void *collection, unsigned long collection_size,
+	const void *image, unsigned long image_size,
+	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity);
+
+/*
+ * Prepare a separate revision-1 candidate from revision-0 core fields and
+ * validate the header/fixup mappings above. Caller must supply distinct,
+ * input/output objects that are disjoint from each other and all other input
+ * objects; revision-1-only input fields must be
+ * zero. On a validation failure after copying,
+ * the candidate is zeroed; argument failures before copying leave it untouched.
+ * A successful candidate is still not bootable without the remaining checks.
+ */
+int xnu_x86_boot_kc_prepare(
+	struct xnu_x86_boot_args *out,
+	const struct xnu_x86_boot_args *base,
+	xnu_boot_u64 header_pa, xnu_boot_u64 slide,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr);
+
+/*
+ * Validate the outer LC_UNIXTHREAD entry against all outer segment records
+ * and the supplied page-table snapshot. The caller must provide the complete
+ * outer segment list, bind it and fileset metadata to the same immutable
+ * collection, and establish that
+ * the staged bytes match it. The entry's first byte must lie in one executable
+ * file-backed segment and map through a supervisor-executable alias.
+ * Further instruction bytes and all other entry requirements need their own
+ * validation before a transition.
+ */
+#define XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS 1024U
+int xnu_x86_boot_kc_validate_entry(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *outer_segments,
+	unsigned int outer_segment_count,
+	xnu_boot_u64 collection_bytes);

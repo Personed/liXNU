@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 
+import contextlib
 import hashlib
+import io
+import json
 from pathlib import Path
 import plistlib
 import runpy
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +28,229 @@ KERNEL_BANNER = (
 
 
 class OtaInventoryTests(unittest.TestCase):
+    def test_nested_kernel_thread_entry_maps_to_one_executable_file_range(self):
+        name = b"__TEXT".ljust(16, b"\0").hex()
+        fileset = {
+            "kernel": {
+                "thread_entry": {
+                    "status": "valid",
+                    "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+                    "flavor": 4,
+                    "count": 42,
+                    "declared_rip": "0x0000000000001010",
+                },
+                "segments": [{
+                    "name_bytes_hex": name,
+                    "vmaddr": "0x0000000000001000",
+                    "vmsize": "0x0000000000001000",
+                    "fileoff": "0x0000000000000200",
+                    "filesize": "0x0000000000000080",
+                    "maxprot": 5,
+                    "initprot": 5,
+                    "flags": 0,
+                }],
+            },
+        }
+        self.assertEqual(AUDIT["inspect_kernel_entry"](fileset), {
+            "thread_state_status": "valid",
+            "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+            "declared_rip": "0x0000000000001010",
+            "mapping_status": "mapped",
+            "candidate_segment_count": 1,
+            "segment": "__TEXT",
+            "file_offset": "0x0000000000000210",
+            "segment_offset": "0x0000000000000010",
+            "segment_initprot": 5,
+        })
+
+        audit_entry = AUDIT["inspect_kernel_entry"]
+        ambiguous = audit_entry({**fileset, "kernel": {**fileset["kernel"], "segments": [
+            *fileset["kernel"]["segments"], fileset["kernel"]["segments"][0],
+        ]}})
+        self.assertEqual(ambiguous["mapping_status"], "ambiguous")
+        zero_fill = {**fileset, "kernel": {**fileset["kernel"], "thread_entry": {
+            **fileset["kernel"]["thread_entry"], "declared_rip": "0x0000000000001100",
+        }}}
+        self.assertEqual(audit_entry(zero_fill)["mapping_status"], "not_file_backed")
+        non_executable = {**fileset, "kernel": {**fileset["kernel"], "segments": [{
+            **fileset["kernel"]["segments"][0], "initprot": 1,
+        }]}}
+        self.assertEqual(audit_entry(non_executable)["mapping_status"], "not_executable")
+        unmapped = {**fileset, "kernel": {**fileset["kernel"], "thread_entry": {
+            **fileset["kernel"]["thread_entry"], "declared_rip": "0x0000000000003000",
+        }}}
+        self.assertEqual(audit_entry(unmapped)["mapping_status"], "unmapped")
+        missing = audit_entry({"kernel": {**fileset["kernel"], "thread_entry": None}})
+        self.assertEqual(missing["thread_state_status"], "absent")
+        self.assertEqual(missing["mapping_status"], "thread_state_unavailable")
+
+    def test_outer_fileset_entry_and_nested_kernel_entry_are_independent(self):
+        outer_entry = {
+            "status": "valid",
+            "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+            "flavor": 4,
+            "count": 42,
+            "declared_rip": "0xffffff8000100000",
+        }
+        outer_segments = [{
+            "name_bytes_hex": b"__HIB".ljust(16, b"\0").hex(),
+            "vmaddr": "0xffffff8000100000",
+            "vmsize": "0x0000000000001000",
+            "fileoff": "0x000000000126c000",
+            "filesize": "0x0000000000001000",
+            "maxprot": 5,
+            "initprot": 5,
+            "flags": 0,
+        }]
+        self.assertEqual(AUDIT["inspect_thread_entry"](outer_entry, outer_segments), {
+            "thread_state_status": "valid",
+            "source": "LC_UNIXTHREAD.x86_THREAD_STATE64.RIP",
+            "declared_rip": "0xffffff8000100000",
+            "mapping_status": "mapped",
+            "candidate_segment_count": 1,
+            "segment": "__HIB",
+            "file_offset": "0x000000000126c000",
+            "segment_offset": "0x0000000000000000",
+            "segment_initprot": 5,
+        })
+        unavailable = AUDIT["inspect_fileset_entry"]({
+            "thread_entry": outer_entry,
+            "outer": {"segment_result": -8, "segments": []},
+        })
+        self.assertEqual(unavailable["thread_state_status"], "valid")
+        self.assertEqual(unavailable["mapping_status"], "segments_unavailable")
+        self.assertEqual(unavailable["segment_inspection_result"], -8)
+
+        nested_entry = {
+            **outer_entry,
+            "declared_rip": "0xffffff00003e8000",
+        }
+        nested_segments = [{
+            **outer_segments[0],
+            "name_bytes_hex": b"__TEXT".ljust(16, b"\0").hex(),
+            "vmaddr": "0xffffff80002e8000",
+            "vmsize": "0x0000000000a00000",
+            "fileoff": "0x00000000000e8000",
+            "filesize": "0x00000000009ff128",
+        }]
+        self.assertEqual(
+            AUDIT["inspect_thread_entry"](nested_entry, nested_segments)["mapping_status"],
+            "unmapped",
+        )
+
+    def test_entry_fingerprint_stays_within_the_file_backed_segment(self):
+        image = b"0123456789abcde"
+        mapping = {
+            "mapping_status": "mapped",
+            "segment": "__HIB",
+            "file_offset": "0x000000000000000a",
+        }
+        segments = [{
+            "name_bytes_hex": b"__HIB".ljust(16, b"\0").hex(),
+            "fileoff": "0x0000000000000008",
+            "filesize": "0x0000000000000005",
+        }]
+        result = AUDIT["inspect_entry_window"](image, mapping, segments, window_bytes=4)
+        self.assertEqual(result["window_status"], "short")
+        self.assertEqual(result["mapping_status"], "mapped")
+        self.assertEqual(result["file_offset"], mapping["file_offset"])
+        self.assertEqual(result["segment"], "__HIB")
+        self.assertEqual(result["requested_bytes"], 4)
+        self.assertEqual(result["bytes"], 3)
+        self.assertEqual(result["sha256"], hashlib.sha256(image[10:13]).hexdigest())
+        self.assertNotIn("data", result)
+        self.assertNotIn("hex", result)
+
+        eof_mapping = {**mapping, "file_offset": "0x000000000000000d"}
+        eof_segments = [{**segments[0], "filesize": "0x0000000000000020"}]
+        eof_result = AUDIT["inspect_entry_window"](
+            image, eof_mapping, eof_segments, window_bytes=4,
+        )
+        self.assertEqual(eof_result["window_status"], "short")
+        self.assertEqual(eof_result["bytes"], 2)
+        self.assertEqual(eof_result["sha256"], hashlib.sha256(image[13:15]).hexdigest())
+
+        unavailable = AUDIT["inspect_entry_window"](
+            image, {"mapping_status": "unmapped"}, segments, window_bytes=4,
+        )
+        self.assertEqual(unavailable["window_status"], "mapping_unavailable")
+        self.assertEqual(unavailable["mapping_status"], "unmapped")
+        self.assertNotIn("sha256", unavailable)
+        with self.assertRaisesRegex(AUDIT["AuditError"], "between 1 and 32"):
+            AUDIT["inspect_entry_window"](image, mapping, segments, window_bytes=33)
+
+    def test_pinned_entry_window_requirement_checks_mapping_extent_and_digest(self):
+        valid = {"fileset_thread_entry_window": {
+            "mapping_status": "mapped",
+            "window_status": "complete",
+            "segment": "__HIB",
+            "file_offset": AUDIT["TARGET_ENTRY_WINDOW_FILE_OFFSET"],
+            "requested_bytes": AUDIT["ENTRY_WINDOW_BYTES"],
+            "bytes": AUDIT["ENTRY_WINDOW_BYTES"],
+            "sha256": "a" * 64,
+        }}
+        AUDIT["require_target_entry_window"](valid)
+        for change in (
+            {"window_status": "mapping_unavailable"},
+            {"file_offset": "0x0000000000000400"},
+            {"bytes": 31},
+            {"sha256": "not-a-digest"},
+        ):
+            with self.subTest(change=change):
+                window = {**valid["fileset_thread_entry_window"], **change}
+                with self.assertRaisesRegex(AUDIT["AuditError"], "pinned BootKC entry window"):
+                    AUDIT["require_target_entry_window"]({"fileset_thread_entry_window": window})
+
+    def test_cli_fails_when_required_pinned_entry_window_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            archive_path = Path(temporary) / "fixture.zip"
+            with zipfile.ZipFile(archive_path, "x") as archive:
+                archive.writestr("fixture", b"verified test archive")
+            archive_bytes = archive_path.read_bytes()
+
+            def report_incomplete_window(archive, inspector, report, **kwargs):
+                report["fileset_thread_entry_window"] = {
+                    "mapping_status": "mapped",
+                    "window_status": "short",
+                    "segment": "__HIB",
+                    "file_offset": AUDIT["TARGET_ENTRY_WINDOW_FILE_OFFSET"],
+                    "requested_bytes": AUDIT["ENTRY_WINDOW_BYTES"],
+                    "bytes": AUDIT["ENTRY_WINDOW_BYTES"] - 1,
+                    "sha256": "a" * 64,
+                }
+
+            original_inspect = AUDIT["inspect"]
+
+            def inspect_fixture(path, report, **kwargs):
+                return original_inspect(
+                    path, report, expected_size=len(archive_bytes),
+                    expected_sha256=hashlib.sha256(archive_bytes).hexdigest(), **kwargs,
+                )
+
+            def run_cli(require_entry_window):
+                argv = [
+                    "audit-tahoe-ota.py", "--archive", str(archive_path),
+                    "--fileset-inspector", str(Path(temporary) / "unused-inspector"),
+                    "--audit-kernel-entry",
+                ]
+                if require_entry_window:
+                    argv.append("--require-entry-window")
+                output = io.StringIO()
+                with mock.patch.dict(AUDIT["main"].__globals__, {
+                    "inspect": inspect_fixture,
+                    "inspect_boot_collection": report_incomplete_window,
+                }), mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+                    result = AUDIT["main"]()
+                return result, output.getvalue()
+
+            strict_result, strict_output = run_cli(require_entry_window=True)
+            relaxed_result, relaxed_output = run_cli(require_entry_window=False)
+
+        self.assertEqual(strict_result, 1)
+        self.assertIn("pinned BootKC entry window", strict_output)
+        self.assertEqual(relaxed_result, 0)
+        self.assertIn('"window_status": "short"', relaxed_output)
+
     def test_installed_delta_requires_the_matching_base_digest(self):
         base = b"prerequisite boot collection"
         one = b"\x01\x00\x00\x00\x00\x00\x00\x00"
@@ -75,6 +304,69 @@ class OtaInventoryTests(unittest.TestCase):
                 str(ROOT / "tools/dev/x86_64/xnu-fileset-metadata.c"),
                 str(ROOT / "xnu-ko/macho_parse_x86_64.c"), "-o", str(helper),
             ], check=True)
+
+            threaded = bytes(fixtures["make_threaded_segmented_fileset"]())
+            path = directory / "threaded-fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], threaded)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](
+                    archive, helper, report, len(threaded), audit_kernel_entry=True,
+                )
+            self.assertEqual(report["fileset_thread_entry_mapping"]["mapping_status"], "mapped")
+            self.assertEqual(report["fileset_thread_entry_mapping"]["thread_state_status"], "valid")
+            self.assertEqual(report["fileset_thread_entry_mapping"]["segment"], "__HIB")
+            self.assertEqual(
+                report["fileset_thread_entry_mapping"]["file_offset"],
+                "0x0000000000000400",
+            )
+            entry_window = report["fileset_thread_entry_window"]
+            self.assertEqual(entry_window["window_status"], "complete")
+            self.assertEqual(entry_window["mapping_status"], "mapped")
+            self.assertEqual(entry_window["file_offset"], "0x0000000000000400")
+            self.assertEqual(entry_window["segment"], "__HIB")
+            self.assertEqual(entry_window["bytes"], 32)
+            self.assertEqual(
+                entry_window["sha256"], hashlib.sha256(threaded[0x400:0x420]).hexdigest(),
+            )
+            self.assertNotIn("data", entry_window)
+            self.assertEqual(report["kernel_thread_entry_mapping"]["mapping_status"], "unmapped")
+            self.assertEqual(report["kernel_thread_entry_mapping"]["thread_state_status"], "valid")
+            self.assertEqual(
+                report["kernel_thread_entry_mapping"]["declared_rip"],
+                "0xffffff00003e8000",
+            )
+
+            # A missing outer entry is reported independently and does not
+            # prevent inspection of the nested kernel entry.
+            without_outer_entry = bytearray(threaded)
+            outer_entry_command = 32 + 72 + 184
+            outer_thread_command = 32 + 72
+            without_outer_entry[outer_thread_command:outer_thread_command + 56] = \
+                without_outer_entry[outer_entry_command:outer_entry_command + 56]
+            struct.pack_into("<II", without_outer_entry, 16, 2, 72 + 56)
+            path = directory / "nested-only-thread-entry.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], without_outer_entry)
+            report = {}
+            with zipfile.ZipFile(path) as archive:
+                AUDIT["inspect_boot_collection"](
+                    archive, helper, report, len(without_outer_entry), audit_kernel_entry=True,
+                )
+            self.assertEqual(
+                report["fileset_thread_entry_mapping"]["mapping_status"],
+                "thread_state_unavailable",
+            )
+            self.assertEqual(
+                report["fileset_thread_entry_mapping"]["thread_state_status"], "absent",
+            )
+            self.assertEqual(
+                report["fileset_thread_entry_window"]["window_status"], "mapping_unavailable",
+            )
+            self.assertNotIn("sha256", report["fileset_thread_entry_window"])
+            self.assertEqual(report["kernel_thread_entry_mapping"]["mapping_status"], "unmapped")
+
             path = directory / "fixture.zip"
             with zipfile.ZipFile(path, "x") as archive:
                 archive.writestr(
@@ -140,6 +432,124 @@ class OtaInventoryTests(unittest.TestCase):
             self.assertEqual(rehearsal["copy_rehearsal"]["verified_positions"], {
                 "outer_header": 0x2200000, "kernel_header": 0x2200800, "outer_fixups": 0x2300100,
             })
+
+    def test_member_backing_audit_flag_requires_complete_coverage(self):
+        member = b"synthetic BootKC"
+        fileset = {
+            "status": "accepted",
+            "parser_result": 0,
+            "fileset_entry_count": 2,
+            "kernel": {"segments": [{"name_bytes_hex": ""}]},
+            "member_backing_audit": {
+                "status": "accepted",
+                "result": 0,
+                "fileset_entry_count": 2,
+                "audited_member_count": 2,
+                "backed_member_count": 2,
+                "external_file_backed_segment_count": 1,
+            },
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], member)
+            with zipfile.ZipFile(path) as archive:
+                report = {}
+                completed = subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout=json.dumps(fileset), stderr="",
+                )
+                with patch("subprocess.run", return_value=completed) as run:
+                    AUDIT["inspect_boot_collection"](
+                        archive, Path("xnu-fileset-metadata"), report, len(member),
+                        audit_fileset_members=True,
+                    )
+                self.assertEqual(run.call_args.args[0][1], "--audit-fileset-members")
+                self.assertEqual(report["fileset"]["member_backing_audit"]["backed_member_count"], 2)
+
+                incomplete = {
+                    **fileset,
+                    "member_backing_audit": {
+                        **fileset["member_backing_audit"],
+                        "status": "rejected",
+                        "backed_member_count": 1,
+                        "failure_result": -8,
+                        "failure_stage": "member_backing",
+                        "failed_member_ordinal": 2,
+                        "failed_member_location_valid": True,
+                        "failed_member_fileoff": "0x0000000000001800",
+                        "failed_member_vmaddr": "0x0000000000101801",
+                    },
+                }
+                with patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout=json.dumps(incomplete), stderr="",
+                )):
+                    failure_report = {}
+                    with self.assertRaisesRegex(
+                        AUDIT["AuditError"], "did not cover every entry",
+                    ) as raised:
+                        AUDIT["inspect_boot_collection"](
+                            archive, Path("xnu-fileset-metadata"), failure_report, len(member),
+                            audit_fileset_members=True,
+                        )
+                self.assertIn(
+                    "stage=member_backing, member=2, fileoff=0x0000000000001800, "
+                    "vmaddr=0x0000000000101801, result=-8",
+                    str(raised.exception),
+                )
+                self.assertEqual(
+                    failure_report["fileset"]["member_backing_audit"]["failure_stage"],
+                    "member_backing",
+                )
+
+    def test_pinned_bootkc_nlist_totals_are_required_when_requested(self):
+        member = b"synthetic pinned BootKC"
+        fileset = {
+            "status": "accepted",
+            "parser_result": 0,
+            "fileset_entry_count": 204,
+            "kernel": {"segments": [{"name_bytes_hex": ""}]},
+            "member_backing_audit": {
+                "status": "accepted",
+                "result": 0,
+                "fileset_entry_count": 204,
+                "audited_member_count": 204,
+                "backed_member_count": 204,
+                **AUDIT["PINNED_BOOTKC_NLIST_COUNTS"],
+            },
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fixture.zip"
+            with zipfile.ZipFile(path, "x") as archive:
+                archive.writestr(AUDIT["BOOT_MEMBER"], member)
+            with zipfile.ZipFile(path) as archive:
+                report = {}
+                completed = subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout=json.dumps(fileset), stderr="",
+                )
+                with patch("subprocess.run", return_value=completed):
+                    AUDIT["inspect_boot_collection"](
+                        archive, Path("xnu-fileset-metadata"), report, len(member),
+                        audit_fileset_members=True, require_pinned_nlist_counts=True,
+                    )
+                self.assertIs(report["pinned_25g342_nlist_counts_verified"], True)
+
+                changed = {
+                    **fileset,
+                    "member_backing_audit": {
+                        **fileset["member_backing_audit"],
+                        "nlist_entry_count": "255846",
+                    },
+                }
+                with patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                    args=[], returncode=0, stdout=json.dumps(changed), stderr="",
+                )):
+                    with self.assertRaisesRegex(
+                        AUDIT["AuditError"], r"nlist_entry_count='255846' \(expected '255845'\)",
+                    ):
+                        AUDIT["inspect_boot_collection"](
+                            archive, Path("xnu-fileset-metadata"), {}, len(member),
+                            audit_fileset_members=True, require_pinned_nlist_counts=True,
+                        )
 
     def test_embedded_kernel_identity_rejects_unattributed_or_invalid_banners(self):
         image = b"\0" * 16 + KERNEL_BANNER

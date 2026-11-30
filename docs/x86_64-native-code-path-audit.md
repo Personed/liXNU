@@ -1,8 +1,8 @@
 # Native x86_64 code-path audit
 
-Status on 2026-11-27, after the Intel source build in #187 and the Recovery
-audit in #217. This audit covers the experimental native x86_64 hosted-XNU
-path for Tahoe 26.7.3.
+Status on 2026-11-30, after the Intel source build in #187, the Recovery
+audit in #217, and the pinned Tahoe 26.7.3 OTA audits in #339. This audit
+covers the experimental native x86_64 hosted-XNU path for Tahoe 26.7.3.
 
 ## Current path and gates
 
@@ -29,15 +29,16 @@ matching KDK. The source artifact is evidence for the 26.5 build.
 The [Recovery audit in #217](https://github.com/Personed/liXNU/actions/runs/46077603347)
 verified the Apple chunklist and inspected the downloaded volume's Intel
 `BootKernelExtensions.kc`. Its fileset report has 204 entries. The Recovery
-catalog's `latest` selector returned 26.6.2 (`25G83`). The standalone kernel
-audit in #185 identified the 26.7.3 (`25G342`) kernel in the KDK. The installed
-boot collection for `25G342` still needs inspection.
+catalog's `latest` selector returned 26.6.2 (`25G83`), so that run did not
+select or authenticate the 26.7.3 target. The later pinned OTA audit in #339
+checks the separate 25G342 Apple CDN archive.
 
 The Recovery audit uses the pinned OpenCore
-[Tahoe recipe](https://github.com/acidanthera/OpenCorePkg/blob/ebea824880706ac9faa8ee45604245de62be658b/Utilities/macrecovery/recovery_urls.txt#L50-L51).
-`macrecovery.py` accepts `default` and `latest` as catalog selectors. Neither
-pins a build. The separate Intel OTA inventory checks the size and SHA-256
-of the Apple CDN ZIP indexed for `25G76 → 25G342` by
+[Tahoe recipe](https://github.com/acidanthera/OpenCorePkg/blob/ebea824880706ac9faa8ee45604245de62be658b/Utilities/macrecovery/recovery_urls.txt#L50-L51)
+and [`macrecovery.py`](https://github.com/acidanthera/OpenCorePkg/blob/ebea824880706ac9faa8ee45604245de62be658b/Utilities/macrecovery/macrecovery.py).
+That script accepts `default` and `latest` as catalog selectors; neither pins a
+build. The separate Intel OTA inventory checks the size and SHA-256 of the
+Apple CDN ZIP indexed for `25G76 → 25G342` by
 [AppleDB](https://github.com/littlebyteorg/appledb/blob/2d59226769714041389efda35daf4b9a938ba8a9/osFiles/macOS/25x%20-%2026.x/25G342.json).
 The JSON lists collection files, binary deltas, error correction data, BOMs,
 and payload containers visible in the ZIP directory. A delta requires the
@@ -54,6 +55,67 @@ declared delta base. The complete JSON report is preserved from the
 2026-11-28 Intel job on PR head `9431670` and synthetic merge `36e13d0`.
 [Archived JSON](evidence/tahoe-intel-ota-25g342.json) · [Intel OTA run](https://github.com/Personed/liXNU/actions/runs/46095414995/job/140825507983)
 
+The pinned OTA auditor also reports the nested kernel's declared
+`LC_UNIXTHREAD.x86_THREAD_STATE64.RIP`. With `--audit-kernel-entry`, it records
+whether the declared RIP maps to one nested executable segment and file-backed
+byte, and reports the segment and collection file offset only when that mapping
+is established. It reports the outer BootKC's thread entry separately against
+the outer segments. With a valid outer RIP, a failed segment inspection is
+labeled `segments_unavailable`, distinct from `unmapped`. Without a valid
+thread state, the mapping is `thread_state_unavailable`; the raw
+`fileset.outer.segment_result` remains in the report. CI inspected the pinned BootKC and found RIP
+`0xffffff00003e8000`; it does not fall within any of the 14 VM segments exposed
+for `com.apple.kernel` (whose `__TEXT` begins at `0xffffff80002e8000`). The
+auditor records this as `mapping_status: "unmapped"` rather than assuming an
+address conversion. The outer fileset independently declares RIP
+`0xffffff8000100000`, which maps to executable `__HIB` bytes at collection
+offset `0x126c000` (`initprot: 7`). The successful [pinned OTA CI run](https://github.com/Personed/liXNU/actions/runs/46311615807/job/141499057032)
+preserves both results in its report artifact and sets `boot_verified: false`.
+These are declared Mach-O mappings; they do not establish that XNU was loaded
+or entered.
+
+The [pinned OTA inventory run #117](https://github.com/Personed/liXNU/actions/runs/46391342311)
+passed for archive `25G342` and retained its report artifact. The companion
+BootKC nlist audit required all 204 fileset members to have unique, backed
+nlist spans: 255,845 entries (4,093,520 bytes), zero duplicate symtab or
+linkedit commands, and zero overlapping spans with the overlap scan complete.
+The [KDK audit #16](https://github.com/Personed/liXNU/actions/runs/46391342377)
+and [HIB section comparison #16](https://github.com/Personed/liXNU/actions/runs/46391342661)
+also passed. These checks establish pinned artifact structure and metadata,
+not the contents of symbols, loader support, an entry into XNU, or a return to
+Linux.
+
+The BootKC reports target XNU release `12377.161.15.701.48~2`; the existing
+source build uses public XNU `xnu-12377.121.6` from macOS 26.5. Those source
+versions differ, so the source build does not establish source-level
+compatibility with Tahoe 26.7.3. The [Apple Open Source release index](https://opensource.apple.com/releases/)
+currently lists Tahoe source only through 26.5. Until Apple publishes the
+matching source, the pinned BootKC remains the target artifact for structural
+audits and the source/runtime compatibility gate remains open.
+
+When the outer RIP maps to one executable, file-backed segment, the same
+auditor also records `fileset_thread_entry_window`: the SHA-256 of at most 32
+bytes starting at that collection file offset, clipped to both the segment's
+file-backed extent and the collection. It records only the byte count and
+digest, never the bytes themselves. An unavailable mapping produces no digest.
+This compact fingerprint can identify the inspected entry window across runs;
+it does not authenticate the image, disassemble the bytes, establish their
+semantics, or prove that the loader entered them. `boot_verified` remains
+`false`. Both pinned OTA CI jobs pass `--require-entry-window`, which requires
+the complete 32-byte window at the documented `__HIB` offset. Other audit
+invocations retain the explicit unavailable statuses and do not require a
+digest.
+
+The OTA-only `--audit-fileset-members` mode performs a separate strict check
+for every `LC_FILESET_ENTRY`. It requires the complete member header and load
+command table to lie in one nonempty outer file-backed segment, with the same
+VM and file offset delta, and checks that `LC_SEGMENT_64` contains all declared
+section records and `LC_SYMTAB` has its complete command structure. The generic
+Mach-O parser's acceptance rules and result layout remain unchanged. CI gates
+the pinned 25G342 OTA on complete coverage of all 204 entries. This metadata
+check does not validate member payloads or symbol contents, apply fixups,
+establish loader support, or prove a handoff or boot.
+
 Reproduce both steps from the checkout with a local copy of the OTA:
 
 ```sh
@@ -65,7 +127,8 @@ Reproduce both steps from the checkout with a local copy of the OTA:
     tools/dev/x86_64/xnu-fileset-metadata.c xnu-ko/macho_parse_x86_64.c \
     -o "$scratch/xnu-fileset-metadata"
   python3 scripts/x86_64/audit-tahoe-ota.py --archive /path/to/intel-ota.zip \
-    --fileset-inspector "$scratch/xnu-fileset-metadata"
+    --fileset-inspector "$scratch/xnu-fileset-metadata" \
+    --audit-kernel-identity --audit-kernel-entry --require-entry-window --audit-fileset-members
 )
 ```
 

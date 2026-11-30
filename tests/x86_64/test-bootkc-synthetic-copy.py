@@ -3,6 +3,7 @@
 """Synthetic userspace copy/staging validation for BootKC planner placements."""
 from copy import deepcopy
 from io import BytesIO
+import os
 from pathlib import Path
 import runpy, subprocess, tempfile, unittest
 
@@ -45,6 +46,14 @@ class SyntheticCopyTest(unittest.TestCase):
     def setUpClass(cls):
         cls.t=tempfile.TemporaryDirectory(); cls.addClassCleanup(cls.t.cleanup)
         cls.binary=Path(cls.t.name)/"t"; H["compile_preflight"](cls.binary)
+        sources = ["macho_parse_x86_64.c", "x86_64_boot_args.c", "x86_64_boot_layout.c",
+                   "x86_64_boot_kc.c", "x86_64_page_table_audit.c"]
+        cls.verifier = Path(cls.t.name) / "verify-staged"
+        subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                        "-Wstrict-prototypes", "-I", str(ROOT / "xnu-ko"),
+                        str(ROOT / "tools/dev/x86_64/verify-bootkc-staged.c"),
+                        *(str(ROOT / "xnu-ko" / name) for name in sources),
+                        "-o", str(cls.verifier)], check=True)
         cls.collection=Path(cls.t.name)/"collection"
         subprocess.run([str(cls.binary),"--dump-collection",str(cls.collection)],check=True)
         cls.bytes=cls.collection.read_bytes()
@@ -58,6 +67,50 @@ class SyntheticCopyTest(unittest.TestCase):
         boot=self.plan["boot_args_fields"]
         ok=subprocess.run([str(self.binary),*H["preflight_values"](boot,self.plan,self.meta)],capture_output=True,text=True)
         self.assertEqual(ok.returncode,0,ok.stdout+ok.stderr)
+
+    def test_c_identity_tool_checks_staged_bytes(self):
+        work = Path(self.t.name)
+        mem, errors = materialize(self.plan, self.bytes)
+        self.assertEqual(errors, [])
+        staged = work / "staged.bin"
+        staged.write_bytes(mem)
+        boot = self.plan["boot_args_fields"]
+        fields = [str(boot[k]) for k in ("KC_hdrs_vaddr", "kslide", "kaddr", "ksize")]
+        cmd = [str(self.verifier), str(self.collection), str(staged), *fields]
+        ok = subprocess.run(cmd, text=True, capture_output=True)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertIn("BOOTKC_STAGED_SEGMENTS_MATCH_PRE_REBASE", ok.stdout)
+        hib = H["placement_by_name"](self.plan, b"__HIB")
+        pos = hib["destination_pa"] - boot["kaddr"] + hib["copy_bytes"] - 1
+        with staged.open("r+b") as out:
+            out.seek(pos)
+            out.write(bytes([mem[pos] ^ 1]))
+        bad = subprocess.run(cmd, text=True, capture_output=True)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("staged identity failed", bad.stderr)
+        same = subprocess.run([str(self.verifier), str(self.collection), str(self.collection),
+                               *fields], text=True, capture_output=True)
+        self.assertNotEqual(same.returncode, 0)
+        self.assertIn("separate files", same.stderr)
+
+    def test_fifo_inputs_without_writers_are_rejected_without_blocking(self):
+        work = Path(self.t.name)
+        source_fifo = work / "source.fifo"
+        image_fifo = work / "image.fifo"
+        os.mkfifo(source_fifo)
+        os.mkfifo(image_fifo)
+        boot = self.plan["boot_args_fields"]
+        fields = [str(boot[k]) for k in ("KC_hdrs_vaddr", "kslide", "kaddr", "ksize")]
+        cases = [
+            (str(source_fifo), str(self.collection), "source FIFO"),
+            (str(self.collection), str(image_fifo), "staged-image FIFO"),
+        ]
+        for source, image, label in cases:
+            with self.subTest(argument=label):
+                result = subprocess.run([str(self.verifier), source, image, *fields],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("could not map", result.stderr)
 
     def test_short_source_is_rejected_during_copy(self):
         image=bytearray([0xaa])*self.plan["boot_args_fields"]["ksize"]

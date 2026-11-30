@@ -14,6 +14,43 @@ static bool small_control;
 module_param(small_control, bool, 0400);
 static bool exact_large;
 module_param(exact_large, bool, 0400);
+static bool stale_reassigned;
+module_param(stale_reassigned, bool, 0400);
+
+static int exercise_stale_reassigned(void)
+{
+	struct lixnu_boot_lease previous, displaced, new_lease, probe;
+	struct fki_region region = {};
+	void *mapping;
+	int err;
+
+	err = lixnu_boot_reserve_acquire(&previous);
+	if (err || lixnu_boot_reserve_release(&previous))
+		return -EINVAL;
+	err = fki_contig_alloc(SZ_128M, &region);
+	if (err)
+		return err;
+	/* Simulate a broken kernel client returning the FKI lease out of band. */
+	displaced = previous;
+	displaced.generation++;
+	if (lixnu_boot_reserve_release(&displaced) ||
+	    lixnu_boot_reserve_acquire(&new_lease))
+		return -EINVAL;
+	mapping = memremap(new_lease.start, new_lease.size, MEMREMAP_WB);
+	if (!mapping)
+		return -ENOMEM;
+	memset(mapping, 0x6b, new_lease.size);
+	fki_contig_free(&region);
+	err = region.va || region.pa || region.size || region.handle ||
+	      lixnu_boot_reserve_acquire(&probe) != -EBUSY ||
+	      memchr_inv(mapping, 0x6b, new_lease.size) ? -EIO : 0;
+	memzero_explicit(mapping, new_lease.size);
+	memunmap(mapping);
+	if (lixnu_boot_reserve_release(&new_lease) || err)
+		return -EIO;
+	pr_info("LIXNU_FKI_LEASE_PROBE stale_reassigned=untouched\n");
+	return 0;
+}
 
 static int exercise_small(unsigned long size)
 {
@@ -129,6 +166,8 @@ out:
 
 static int __init fki_lease_probe_init(void)
 {
+	if (stale_reassigned)
+		return (small_control || exact_large) ? -EINVAL : exercise_stale_reassigned();
 	if (small_control == exact_large)
 		return -EINVAL;
 	if (small_control)

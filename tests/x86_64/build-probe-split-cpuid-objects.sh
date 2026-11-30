@@ -29,23 +29,23 @@ cp "$repo/fki-ko/fki.h" "$repo/fki-ko/fki_x86_64_cr3.h" \
 	"$stage/fki-ko/"
 
 build_probe_source() {
-	local probe_dir="$1" source="$2" module="$3" staged
+	local probe_dir="$1" source="$2" object staged
+	object="${source%.c}.o"
 	staged="$stage/tests/x86_64/$probe_dir"
 	mkdir -p "$staged"
 	cp -a "$repo/tests/x86_64/$probe_dir/." "$staged/"
 	cat > "$staged/Makefile" <<EOF
 # SPDX-License-Identifier: GPL-2.0-only
-obj-m += $module.o
+obj-m += $object
 ccflags-y += -I\$(src)/../../../fki-ko
 EOF
-	make -C "$kdir" ARCH=x86_64 M="$staged" KBUILD_MODPOST_WARN=1 \
-		CONFIG_DEBUG_INFO_BTF_MODULES= modules
-	test -s "$staged/$module.ko"
-	readelf -h "$staged/$module.ko" | grep -Eq '^[[:space:]]*Class:[[:space:]]+ELF64$'
-	readelf -h "$staged/$module.ko" | grep -Eq '^[[:space:]]*Machine:[[:space:]]+Advanced Micro Devices X86-64$'
+	make -C "$kdir" ARCH=x86_64 M="$staged" "$object"
+	test -s "$staged/$object"
+	readelf -h "$staged/$object" | grep -Eq '^[[:space:]]*Class:[[:space:]]+ELF64$'
+	readelf -h "$staged/$object" | grep -Eq '^[[:space:]]*Machine:[[:space:]]+Advanced Micro Devices X86-64$'
 	printf 'compiled_split_cpuid_object=%s/%s\n' "$probe_dir" "$source"
 }
 
-build_probe_source cr3-switch cr3_switch_probe.c cr3_switch_probe
-build_probe_source boundary-probe boundary_probe.c boundary_probe
-build_probe_source exception-recovery exception_recovery.c exception_recovery
+build_probe_source cr3-switch cr3_switch_probe.c
+build_probe_source boundary-probe boundary_probe.c
+build_probe_source exception-recovery exception_recovery.c

@@ -359,12 +359,22 @@ def _public_entry(entry):
 def _entry_comparison(first, second):
     first_window = first.get("_window", b"")
     second_window = second.get("_window", b"")
+    first_rip = first.get("declared_rip")
+    second_rip = second.get("declared_rip")
+    first_section = first.get("section")
+    second_section = second.get("section")
     common = min(len(first_window), len(second_window))
     compared = bool(first_window) and bool(second_window)
     return {
         "comparison_status": "compared" if compared else "unavailable",
-        "same_declared_rip": first.get("declared_rip") == second.get("declared_rip"),
-        "same_section": first.get("section") == second.get("section"),
+        "same_declared_rip": (
+            first_rip == second_rip
+            if first_rip is not None and second_rip is not None else None
+        ),
+        "same_section": (
+            first_section == second_section
+            if first_section is not None and second_section is not None else None
+        ),
         "first_window_status": first.get("window_status", "unavailable"),
         "second_window_status": second.get("window_status", "unavailable"),
         "first_window_bytes": len(first_window),
@@ -417,15 +427,21 @@ def inspect_pair(bootkc, kdk_kernel, require_pinned_inputs=True):
     member_entry = inspect_thread_entry(bootkc, member)
     kdk_entry = inspect_thread_entry(kdk_kernel, kdk)
     if require_pinned_inputs:
-        for name, entry in (("outer BootKC", outer_entry), ("KDK", kdk_entry)):
+        for name, entry, require_executable in (
+            ("outer BootKC", outer_entry, True),
+            ("KDK", kdk_entry, False),
+        ):
             if (entry.get("thread_state_status") != "valid"
                     or entry.get("mapping_status") != "mapped"
                     or entry.get("section") != "__HIB,__text"
                     or entry.get("section_mapping_status") != "mapped"
-                    or entry.get("segment_executable") is not True
+                    or (require_executable and entry.get("segment_executable") is not True)
                     or entry.get("window_status") != "complete"
                     or entry.get("window_bytes") != ENTRY_WINDOW_BYTES):
-                raise AuditError(f"{name} LC_UNIXTHREAD RIP has no complete executable __HIB window")
+                executable = " executable" if require_executable else " file-backed"
+                raise AuditError(
+                    f"{name} LC_UNIXTHREAD RIP has no complete{executable} __HIB window"
+                )
     return {
         "schema_version": 2,
         "target": {

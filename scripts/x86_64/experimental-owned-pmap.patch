@@ -145,30 +145,33 @@ diff --git a/osfmk/i386/pal_routines.c b/osfmk/i386/pal_routines.c
 diff --git a/osfmk/kdp/kdp_udp.c b/osfmk/kdp/kdp_udp.c
 --- a/osfmk/kdp/kdp_udp.c
 +++ b/osfmk/kdp/kdp_udp.c
-@@ -2185,6 +2185,11 @@ kdp_serial_setmode(boolean_t active)
- 		return TRUE;
- 	}
+@@ -259,7 +259,7 @@
+ static kdp_link_t    kdp_en_linkstatus;
+ static kdp_mode_t    kdp_en_setmode;
  
-+#if defined(XNU_LINUX_HOSTED_PMAP)
-+	/* There is no host-owned serial KDP transport yet. */
-+	return FALSE;
-+#endif
-+
- 	if (!needs_serial_init) {
- 		return TRUE;
- 	}
-@@ -2294,6 +2299,11 @@ kdp_init(void)
- 	}
- #endif /* defined(__arm64__) */
+-#if CONFIG_SERIAL_KDP
++#if CONFIG_SERIAL_KDP && !defined(XNU_LINUX_HOSTED_PMAP)
+ static void kdp_serial_send(void *rpkt, unsigned int rpkt_len);
+ #define KDP_SERIAL_ENABLED()  (kdp_en_send_pkt == kdp_serial_send)
+ #else
+@@ -2144,7 +2144,7 @@
+ 	panic_block = 0;
+ }
  
-+#if defined(XNU_LINUX_HOSTED_PMAP)
-+	/* Do not register a serial transport without a host-owned UART. */
-+	return;
-+#endif
-+
- 	kprintf("Initializing serial KDP\n");
+-#if CONFIG_SERIAL_KDP
++#if CONFIG_SERIAL_KDP && !defined(XNU_LINUX_HOSTED_PMAP)
  
- 	kdp_register_callout(kdp_serial_callout, NULL);
+ static boolean_t needs_serial_init = TRUE;
+ 
+@@ -2266,7 +2266,7 @@
+ 	sk_core_init();
+ #endif /* EXCLAVES_COREDUMP */
+ 
+-#if CONFIG_SERIAL_KDP
++#if CONFIG_SERIAL_KDP && !defined(XNU_LINUX_HOSTED_PMAP)
+ 	char kdpname[80];
+ 	struct kdp_in_addr ipaddr;
+ 	struct kdp_ether_addr macaddr;
 diff --git a/osfmk/i386/linux_hosted_boot_memory.h b/osfmk/i386/linux_hosted_boot_memory.h
 new file mode 100644
 index 0000000..7609246

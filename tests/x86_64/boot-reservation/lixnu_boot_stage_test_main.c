@@ -110,25 +110,33 @@ static int stage_hosted_seed(void *mapping, const struct lixnu_boot_lease *lease
 {
 	const unsigned long adt_offset = 2 * PAGE_SIZE;
 	u8 *adt = (u8 *)mapping + adt_offset;
-	const unsigned int seed_offset = XNU_X86_HOSTED_SEED_ADT_BYTES - XNU_X86_HOSTED_SEED_BYTES;
 	int err;
 
 	err = xnu_x86_boot_device_tree_prepare_seed(adt, XNU_X86_HOSTED_SEED_ADT_BYTES);
 	if (err)
 		return err;
 	*written = true;
-	err = xnu_x86_boot_device_tree_validate_flat(adt, XNU_X86_HOSTED_SEED_ADT_BYTES);
+	err = xnu_x86_boot_device_tree_validate_seed(adt, XNU_X86_HOSTED_SEED_ADT_BYTES);
 	if (err)
 		return err;
 	if (memchr_inv(mapping, 0, adt_offset) ||
 	    memchr_inv(adt + XNU_X86_HOSTED_SEED_ADT_BYTES, 0,
-		       lease->size - adt_offset - XNU_X86_HOSTED_SEED_ADT_BYTES) ||
-	    !memchr_inv(adt + seed_offset, 0, XNU_X86_HOSTED_SEED_BYTES))
+		       lease->size - adt_offset - XNU_X86_HOSTED_SEED_ADT_BYTES))
 		return -EIO;
 	pr_info("LIXNU_BOOT_STAGE seed_prepared pa=%#llx generation=%llu bytes=%u\n",
 		(unsigned long long)lease->start, (unsigned long long)lease->generation,
 		XNU_X86_HOSTED_SEED_BYTES);
-	return seed_fail_after_write ? -EIO : 0;
+	if (seed_fail_after_write) {
+		/* Rename the seed property without changing the node layout or seed. */
+		const unsigned int key = XNU_X86_HOSTED_SEED_ADT_BYTES -
+			XNU_X86_HOSTED_SEED_BYTES - sizeof(u32) - 32;
+
+		adt[key] ^= 1;
+		if (xnu_x86_boot_device_tree_validate_seed(adt, XNU_X86_HOSTED_SEED_ADT_BYTES) != -ENOEXEC)
+			return -EINVAL;
+		return -EIO;
+	}
+	return 0;
 }
 
 static int staging_init(void)

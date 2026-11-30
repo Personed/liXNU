@@ -68,9 +68,10 @@ A second disposable-VM harness, `tests/x86_64/test-boot-reserve-staging-vm.sh`, 
 
 The hosted seed case prepares the writable ADT two pages into the initialized
 lease. It waits for the Linux RNG, generates 256 bytes, builds and validates
-the ADT, and clears the temporary seed. The probe checks that all bytes
-outside the ADT stayed zero. An injected failure after the ADT write must scrub
-and verify the reservation before release. The next generation prepares its
+the ADT, and clears the temporary seed. The probe checks `/chosen/random-seed`
+and that all bytes outside the ADT stayed zero. A renamed seed property must
+fail validation. The probe then scrubs and verifies the reservation before
+release. The next generation prepares its
 own ADT, then scrubs, releases and unloads in order. The console records the
 length and the lease identity. The XNU reader and mixer are exercised by the
 separate hosted pmap fixture.

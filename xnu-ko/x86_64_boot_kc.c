@@ -3,8 +3,10 @@
 
 #ifdef __KERNEL__
 #include <linux/errno.h>
+#include <linux/string.h>
 #else
 #include <errno.h>
+#include <string.h>
 #endif
 
 /* Pinned XNU's vm_param.h, MakeInc.def, boot.h and Mach-O loader.h. */
@@ -113,6 +115,44 @@ int xnu_x86_boot_kc_validate(
 			return err;
 	}
 	return 0;
+}
+
+int xnu_x86_boot_kc_prepare(
+	struct xnu_x86_boot_args *out,
+	const struct xnu_x86_boot_args *base,
+	xnu_boot_u64 header_pa, xnu_boot_u64 slide,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr)
+{
+	int err;
+
+	if (!out || !base)
+		return -EINVAL;
+	/* Avoid corrupting the source even for partially overlapping objects. */
+	if ((unsigned long)out <= (unsigned long)base ?
+	    (unsigned long)base - (unsigned long)out < sizeof(*out) :
+	    (unsigned long)out - (unsigned long)base < sizeof(*out))
+		return -EINVAL;
+	if (base->Revision != XNU_X86_BOOT_ARGS_REVISION || base->KC_hdrs_vaddr ||
+	    base->arvRootHashStart || base->arvRootHashSize ||
+	    base->arvManifestStart || base->arvManifestSize ||
+	    base->bsARVRootHashStart || base->bsARVRootHashSize ||
+	    base->bsARVManifestStart || base->bsARVManifestSize)
+		return -EOPNOTSUPP;
+	if (!header_pa || header_pa > MAX_BOOT_PA || slide > MAX_BOOT_PA)
+		return -ERANGE;
+
+	memcpy(out, base, sizeof(*out));
+	out->Revision = BOOT_ARGS_KC_REVISION;
+	out->KC_hdrs_vaddr = header_pa;
+	out->kslide = (xnu_boot_u32)slide;
+	err = xnu_x86_boot_kc_validate(out, layout, snapshot, fileset,
+				       outer_text_vmaddr);
+	if (err)
+		memset(out, 0, sizeof(*out));
+	return err;
 }
 
 int xnu_x86_boot_kc_validate_entry(

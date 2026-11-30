@@ -195,12 +195,14 @@ int main(int argc, char **argv)
 	struct xnu_macho_x86_64_info observed_layout, changed;
 	struct xnu_macho_x86_64_segment outer[8] = { 0 }, changed_outer[8] = { 0 };
 	unsigned int outer_count = 0;
-	struct xnu_x86_boot_args args;
+	struct xnu_x86_boot_args args, prepared, zero = { 0 };
+	union { struct xnu_x86_boot_args aligned; unsigned char bytes[sizeof(args) + 8]; } overlap;
 	unsigned char expected_fixup_bytes[16];
 	xnu_boot_u64 *ptd = tables + 2 * PAGE_ENTRIES;
 	xnu_boot_u64 *pt = tables + 6 * PAGE_ENTRIES;
 	unsigned int kernel_page = (KERNEL_VA - OUTER_TEXT_VA) / PAGE_BYTES;
-	xnu_boot_u64 leaf;
+	xnu_boot_u64 leaf, wanted_slide = OWNED_PA, wanted_header = OUTER_PA;
+	int prepare_err;
 	unsigned int i;
 	const xnu_boot_u64 kernel_data_pa = OWNED_PA + (KERNEL_VA - HIGH_ALIAS);
 	struct xnu_x86_pte_object_span placement_objects[] = {
@@ -242,6 +244,38 @@ int main(int argc, char **argv)
 	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &observed_layout) == 0);
 	assert(xnu_macho_x86_64_inspect_outer_segments(collection, sizeof(collection),
 						       outer, 8, &outer_count) == 0);
+
+	/* Revision 1 is published only after the supplied mappings validate. */
+	memset(&prepared, 0xa5, sizeof(prepared));
+	assert(xnu_x86_boot_kc_prepare(&prepared, &args, OUTER_PA, OWNED_PA,
+				       &layout, &snapshot, &observed_layout,
+				       OUTER_TEXT_VA) == 0);
+	assert(args.Revision == 0 && args.KC_hdrs_vaddr == 0);
+	assert(prepared.Revision == 1 && prepared.KC_hdrs_vaddr == OUTER_PA &&
+	       prepared.kslide == OWNED_PA);
+	assert(xnu_x86_boot_kc_prepare(&args, &args, OUTER_PA, OWNED_PA,
+				       &layout, &snapshot, &observed_layout,
+				       OUTER_TEXT_VA) == -EINVAL);
+	memcpy(&overlap.aligned, &args, sizeof(args));
+	assert(xnu_x86_boot_kc_prepare((struct xnu_x86_boot_args *)(void *)(overlap.bytes + 8),
+				       &overlap.aligned, OUTER_PA, OWNED_PA, &layout,
+				       &snapshot, &observed_layout, OUTER_TEXT_VA) == -EINVAL);
+	assert(memcmp(&overlap.aligned, &args, sizeof(args)) == 0);
+	memset(&prepared, 0xa5, sizeof(prepared));
+	assert(xnu_x86_boot_kc_prepare(&prepared, &args, OUTER_PA + PAGE_BYTES,
+				       OWNED_PA, &layout, &snapshot, &observed_layout,
+				       OUTER_TEXT_VA) == -ERANGE);
+	assert(memcmp(&prepared, &zero, sizeof(prepared)) == 0);
+	memset(&prepared, 0xa5, sizeof(prepared));
+	assert(xnu_x86_boot_kc_prepare(&prepared, &args, OUTER_PA, 1ULL << 32,
+				       &layout, &snapshot, &observed_layout,
+				       OUTER_TEXT_VA) == -ERANGE);
+	assert(prepared.Version == 0xa5a5);
+	args.arvRootHashStart = 1;
+	assert(xnu_x86_boot_kc_prepare(&prepared, &args, OUTER_PA, OWNED_PA,
+				       &layout, &snapshot, &observed_layout,
+				       OUTER_TEXT_VA) == -EOPNOTSUPP);
+	args.arvRootHashStart = 0;
 
 	if (argc == 3 && !strcmp(argv[1], "--dump-collection")) {
 		FILE *out = fopen(argv[2], "wb");
@@ -293,11 +327,9 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
-	args.kslide = OWNED_PA;
-	args.KC_hdrs_vaddr = OUTER_PA;
 	if (argc == 5 || argc == 8) {
-		args.kslide = strtoull(argv[1], NULL, 0);
-		args.KC_hdrs_vaddr = strtoull(argv[2], NULL, 0);
+		wanted_slide = strtoull(argv[1], NULL, 0);
+		wanted_header = strtoull(argv[2], NULL, 0);
 		args.kaddr = strtoull(argv[3], NULL, 0);
 		args.ksize = strtoull(argv[4], NULL, 0);
 	} else if (argc != 1) {
@@ -305,7 +337,17 @@ int main(int argc, char **argv)
 	}
 	assert(xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 					&observed_layout, OUTER_TEXT_VA) == -EOPNOTSUPP);
-	args.Revision = 1;
+	prepare_err = xnu_x86_boot_kc_prepare(&prepared, &args, wanted_header,
+					     wanted_slide, &layout, &snapshot,
+					     &observed_layout, OUTER_TEXT_VA);
+	if (argc == 5 || argc == 8)
+		printf("revision1_prepare_result=%d\n", prepare_err);
+	if (prepare_err && (argc == 5 || argc == 8)) {
+		printf("preflight_result=%d\n", prepare_err);
+		return prepare_err == -ERANGE ? 34 : 1;
+	}
+	assert(prepare_err == 0);
+	args = prepared;
 	if (argc == 5 || argc == 8) {
 		int err = xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 						       &observed_layout, OUTER_TEXT_VA);

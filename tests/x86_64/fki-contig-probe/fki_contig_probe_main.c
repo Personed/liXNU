@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Exercise the exported FKI allocator inside a disposable VM. */
 #include <linux/errno.h>
+#include <linux/firmware.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/sizes.h>
@@ -17,6 +18,8 @@ static bool copy_manifest;
 module_param(copy_manifest, bool, 0400);
 static char *manifest_sha256;
 module_param(manifest_sha256, charp, 0400);
+static bool preload_firmware;
+module_param(preload_firmware, bool, 0400);
 
 static int exercise_region(unsigned long requested, unsigned long expected)
 {
@@ -98,42 +101,66 @@ out:
 
 static int __init fki_contig_probe_init(void)
 {
+	const struct firmware *collection = NULL, *manifest = NULL;
 	struct fki_region untouched = { .pa = 123, .size = 456 };
-	int err, i;
+	int err = 0, i;
 
-	if (copy_image && copy_manifest)
+	if ((copy_image && copy_manifest) || (preload_firmware && !copy_manifest))
 		return -EINVAL;
+	if (preload_firmware) {
+		err = request_firmware_direct(&collection, "lixnu/bootkc-collection.bin", NULL);
+		if (err)
+			return err;
+		err = request_firmware_direct(&manifest, "lixnu/bootkc-manifest.bin", NULL);
+		if (err)
+			goto out;
+		if (!collection->size || !manifest->size) {
+			err = -EINVAL;
+			goto out;
+		}
+		pr_info("LIXNU_FKI_BOOTKC firmware_preloaded collection_bytes=%zu manifest_bytes=%zu\n",
+			collection->size, manifest->size);
+	}
 	if (fki_contig_alloc(0, &untouched) != -EINVAL ||
 	    fki_contig_alloc(1, NULL) != -EINVAL ||
 	    fki_contig_alloc(SZ_2G + 1UL, &untouched) != -E2BIG ||
-	    untouched.pa != 123 || untouched.size != 456)
-		return -EINVAL;
+	    untouched.pa != 123 || untouched.size != 456) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	err = exercise_region(PAGE_SIZE - 1, PAGE_SIZE);
 	if (err)
-		return err;
+		goto out;
 	for (i = 0; i < 2; i++) {
 		err = exercise_region(SZ_1M + 1, SZ_2M);
 		if (err)
-			return err;
+			goto out;
 	}
 	if (expect_large) {
 		for (i = 0; i < 2; i++) {
 			err = exercise_region(80 * SZ_1M, SZ_128M);
 			if (err)
-				return err;
+				goto out;
 		}
 	} else {
 		err = fki_contig_alloc(80 * SZ_1M, &untouched);
-		if (err != -EOPNOTSUPP || untouched.pa != 123 || untouched.size != 456)
-			return -EINVAL;
+		if (err != -EOPNOTSUPP || untouched.pa != 123 || untouched.size != 456) {
+			err = -EINVAL;
+			goto out;
+		}
 		pr_info("LIXNU_FKI_CONTIG large_unavailable\n");
 		err = exercise_region(SZ_1M + 1, SZ_2M);
 		if (err)
-			return err;
+			goto out;
 	}
 	pr_info("LIXNU_FKI_CONTIG_VM_PASS\n");
-	return 0;
+out:
+	if (manifest)
+		release_firmware(manifest);
+	if (collection)
+		release_firmware(collection);
+	return err;
 }
 
 static void __exit fki_contig_probe_exit(void) {}

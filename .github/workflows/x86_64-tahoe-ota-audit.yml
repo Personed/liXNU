@@ -204,7 +204,7 @@ jobs:
           FKI_CONTIG_PROBE=1 BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \
             tests/x86_64/test-carveout-vm.sh "$KDIR" full
           FKI_CONTIG_PROBE=1 BOOTKC_MANIFEST=1 tests/x86_64/test-carveout-vm.sh "$KDIR" full
-          FKI_CONTIG_PROBE=1 BOOTKC_SKIP_REAL_GENERIC_NEGATIVE_CASES=1 \
+          FKI_CONTIG_PROBE=1 FKI_PREFETCH_REAL_BOOTKC_FIRMWARE=1 BOOTKC_SKIP_REAL_GENERIC_NEGATIVE_CASES=1 \
             BOOTKC_REAL_INVENTORY="$audit_report" \
             BOOTKC_REAL_COLLECTION="$work/BootKernelExtensions.kc" \
             BOOTKC_REAL_STAGED_SHA256="$staged_sha" \

@@ -47,6 +47,34 @@ int xnu_x86_page_table_audit(const struct xnu_x86_page_table_snapshot *snapshot,
 #define XNU_X86_PAGE_EXEC (1U << 1)
 #define XNU_X86_PAGE_USER (1U << 2)
 
+struct xnu_x86_page_table_range {
+	xnu_boot_u64 va;
+	xnu_boot_u64 pa;
+	xnu_boot_u64 size;
+	xnu_boot_u64 leaf_size;
+	unsigned int permissions;
+};
+
+/*
+ * Check the same snapshot format against the complete expected virtual layout.
+ * Ranges must be sorted by unsigned canonical VA, disjoint in VA, and aligned
+ * (VA, PA and size) to their specified 4 KiB or 2 MiB leaf size. Each leaf must
+ * match the declared PA, size, and effective WRITE/EXEC/USER permissions, and
+ * every range must be mapped in full. Physical aliases, including different
+ * leaf sizes backing the same bytes, require a declaration for each VA.
+ *
+ * Use this when the intended layout is known independently of the snapshot,
+ * for example for the hosted XNU idle kernel alias, physmap and __HIB aliases.
+ * The walk checks containment and structure with the same table visit bound.
+ * It returns -EINVAL for an invalid range list, -ENOENT for a missing leaf,
+ * -ENOEXEC for an unexpected leaf or leaf size, -ERANGE for a mismatched PA,
+ * and -EPERM for a permission mismatch. No leaf tracking allocation is needed.
+ */
+int xnu_x86_page_table_audit_ranges(
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	xnu_boot_u64 owned_pa, xnu_boot_u64 owned_bytes,
+	const struct xnu_x86_page_table_range *ranges, size_t range_count);
+
 struct xnu_x86_expected_mapping {
 	xnu_boot_u64 va;
 	xnu_boot_u64 pa;

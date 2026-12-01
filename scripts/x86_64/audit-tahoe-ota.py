@@ -400,8 +400,8 @@ def parse_kernel_version(value, label):
     return tuple(int(component) for component in value.split("."))
 
 
-def masked_pattern_count(data, find, mask, start=0, end=None):
-    """Count overlapping masked Find matches in a byte range, without applying Replace."""
+def masked_pattern_offsets(data, find, mask, start=0, end=None, *, non_overlapping=False):
+    """Yield masked Find offsets using OpenCore's byte comparison semantics."""
     if not isinstance(find, bytes) or not find:
         raise AuditError("AMD patch Find must be non-empty data")
     if not isinstance(mask, bytes):
@@ -421,7 +421,7 @@ def masked_pattern_count(data, find, mask, start=0, end=None):
     if type(end) is not int or start > end or end > len(data):
         raise AuditError("AMD patch scan range is invalid")
     if end - start < len(find):
-        return 0
+        return
 
     # Anchor candidates on the longest fully specified run, then check every
     # byte with OpenCore's bit-mask comparison. This keeps the scan bounded and
@@ -435,23 +435,39 @@ def masked_pattern_count(data, find, mask, start=0, end=None):
             runs.append((run_start, index))
             run_start = None
     if not runs:
-        raise AuditError("AMD patch Mask has no fully specified byte to anchor the scan")
+        # A partial mask can still be valid OpenCore input. In that uncommon
+        # case, test every candidate directly instead of inventing an anchor.
+        candidate = start
+        last_candidate = end - len(find)
+        while candidate <= last_candidate:
+            matched = all((data[candidate + index] & mask[index]) == find[index]
+                          for index in range(len(find)))
+            if matched:
+                yield candidate
+            candidate += len(find) if matched and non_overlapping else 1
+        return
     anchor_start, anchor_end = max(runs, key=lambda run: run[1] - run[0])
     anchor = find[anchor_start:anchor_end]
     search_end = end - len(find) + anchor_end
-    count = 0
     offset = start + anchor_start
     while True:
         found = data.find(anchor, offset, search_end)
         if found < 0:
-            return count
+            return
         candidate = found - anchor_start
-        offset = found + 1
         if candidate < start or candidate + len(find) > end:
+            offset = found + 1
             continue
-        if all((data[candidate + index] & mask[index]) == (find[index] & mask[index])
-               for index in range(len(find))):
-            count += 1
+        matched = all((data[candidate + index] & mask[index]) == find[index]
+                      for index in range(len(find)))
+        if matched:
+            yield candidate
+        offset = found + (len(find) if matched and non_overlapping else 1)
+
+
+def masked_pattern_count(data, find, mask, start=0, end=None):
+    """Count overlapping masked Find matches in a byte range, without applying Replace."""
+    return sum(1 for _ in masked_pattern_offsets(data, find, mask, start, end))
 
 
 def _macho_u64(value, label):
@@ -625,12 +641,12 @@ def opencore_symbol_table(data, macho_info, image_size, dyld_required):
     return symtab
 
 
-def audit_opencore_scan_windows(collection, fileset, patches):
-    """Resolve AMD patch bases and count Find bytes in OpenCore's bounded scan windows."""
+def resolve_opencore_scan_windows(collection, fileset, patches):
+    """Resolve AMD patch bases and bounded windows without scanning Find bytes."""
     if isinstance(collection, (str, Path)):
         with Path(collection).open("rb") as source:
             with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
-                return audit_opencore_scan_windows(image, fileset, patches)
+                return resolve_opencore_scan_windows(image, fileset, patches)
     requested_names = set()
     for patch in patches:
         base = patch["base_symbol"]
@@ -751,7 +767,7 @@ def audit_opencore_scan_windows(collection, fileset, patches):
             "base_resolution": resolution,
             "configured_limit_bytes": limit,
             "configured_count": patch["configured_count"],
-            "scan_status": "base_unresolved" if scan_start is None else "counted",
+            "scan_status": "base_unresolved" if scan_start is None else "window_resolved",
             "scan_start_fileoff": None if scan_start is None else f"0x{scan_start:016x}",
             "available_scan_bytes": None if scan_start is None else image_size - scan_start,
             "effective_scan_bytes": None,
@@ -761,14 +777,10 @@ def audit_opencore_scan_windows(collection, fileset, patches):
             available = image_size - scan_start
             scan_bytes = available if limit == 0 else min(limit, available)
             item["effective_scan_bytes"] = scan_bytes
-            item["matched_in_opencore_scan_window"] = masked_pattern_count(
-                collection, patch["find"], patch["mask"],
-                start=scan_start, end=scan_start + scan_bytes,
-            )
         results.append(item)
 
     return {
-        "status": "complete" if all(item["scan_status"] == "counted" for item in results)
+        "status": "complete" if all(item["scan_status"] == "window_resolved" for item in results)
             else "unresolved_base_symbols",
         "patcher_source": "acidanthera/OpenCorePkg",
         "patcher_source_commit": "4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e",
@@ -781,12 +793,241 @@ def audit_opencore_scan_windows(collection, fileset, patches):
     }
 
 
-def audit_amd_vanilla_patch_signatures(collection, fileset, kernel_identity,
-                                       patches_plist, verified_bootkc_sha256):
-    """Census pinned AMD_Vanilla patterns and model OpenCore's read-only scan windows.
+def audit_opencore_scan_windows(collection, fileset, patches):
+    """Resolve AMD patch windows and count Find bytes within each one."""
+    if isinstance(collection, (str, Path)):
+        with Path(collection).open("rb") as source:
+            with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                return audit_opencore_scan_windows(image, fileset, patches)
+    report = resolve_opencore_scan_windows(collection, fileset, patches)
+    for patch, window in zip(patches, report["patches"]):
+        if window["scan_status"] == "window_resolved":
+            start = int(window["scan_start_fileoff"], 16)
+            window["matched_in_opencore_scan_window"] = masked_pattern_count(
+                collection, patch["find"], patch["mask"],
+                start=start, end=start + window["effective_scan_bytes"],
+            )
+            window["scan_status"] = "counted"
+    return report
 
-    Neither the OpenCore replacement bytes nor any patch is applied. This is
-    static compatibility evidence, not a loader, AMD execution, or boot check.
+
+def apply_opencore_generic_patch(data, patch, start, end):
+    """Apply one OpenCore generic patch to a writable private image mapping."""
+    find = patch.get("find")
+    replace = patch.get("replace")
+    mask = patch.get("mask", b"")
+    replace_mask = patch.get("replace_mask", b"")
+    skip = patch.get("skip", 0)
+    count = patch.get("configured_count", 0)
+    if (not isinstance(find, bytes) or not find or not isinstance(replace, bytes)
+            or len(replace) != len(find) or not isinstance(mask, bytes)
+            or len(mask) not in (0, len(find)) or not isinstance(replace_mask, bytes)
+            or len(replace_mask) not in (0, len(find)) or type(skip) is not int
+            or skip < 0 or type(count) is not int or count < 0
+            or type(start) is not int or type(end) is not int
+            or start < 0 or start > end or end > len(data)):
+        raise AuditError("invalid OpenCore generic patch application fields")
+
+    matches = list(masked_pattern_offsets(
+        data, find, mask, start=start, end=end, non_overlapping=True,
+    ))
+    eligible = matches[skip:]
+    selected = eligible if count == 0 else eligible[:count]
+    if count > 0 and len(selected) != count:
+        raise AuditError(
+            f"OpenCore patch {patch.get('index')} has fewer matches than configured Count"
+        )
+    if not selected:
+        raise AuditError(f"OpenCore patch {patch.get('index')} has no match to apply")
+
+    # Resolve all validation and Count failures before the first write. This
+    # keeps the private image unchanged when a patch cannot be applied fully.
+    for offset in selected:
+        for index, replacement in enumerate(replace):
+            if replace_mask:
+                mask_byte = replace_mask[index]
+                replacement = ((data[offset + index] & (~mask_byte & 0xFF))
+                               | (replacement & mask_byte))
+            data[offset + index] = replacement
+    return {
+        "matched_non_overlapping_count": len(matches),
+        "skipped_count": min(skip, len(matches)),
+        "applied_offsets": selected,
+        "applied_count": len(selected),
+    }
+
+
+def apply_opencore_reference_patch(data, patch, start, end):
+    """Independent source-oriented translation of pinned OpenCore ApplyPatch."""
+    find = patch.get("find")
+    replace = patch.get("replace")
+    mask = patch.get("mask", b"")
+    replace_mask = patch.get("replace_mask", b"")
+    skip = patch.get("skip", 0)
+    count = patch.get("configured_count", 0)
+    if (not isinstance(find, bytes) or not find or not isinstance(replace, bytes)
+            or len(replace) != len(find) or not isinstance(mask, bytes)
+            or len(mask) not in (0, len(find)) or not isinstance(replace_mask, bytes)
+            or len(replace_mask) not in (0, len(find)) or type(skip) is not int
+            or skip < 0 or type(count) is not int or count < 0
+            or type(start) is not int or type(end) is not int
+            or start < 0 or start > end or end > len(data)):
+        raise AuditError("invalid OpenCore reference patch application fields")
+
+    anchor_index = None if not mask else next(
+        (index for index, byte_mask in enumerate(mask) if byte_mask == 0xFF), None,
+    )
+    last_candidate = end - len(find)
+    data_offset = start
+    applied_offsets = []
+    while data_offset <= last_candidate:
+        if not mask:
+            candidate = data.find(find, data_offset, end)
+            if candidate < 0:
+                break
+        elif anchor_index is not None:
+            anchor = find[anchor_index:anchor_index + 1]
+            found = data.find(
+                anchor, data_offset + anchor_index,
+                end - len(find) + anchor_index + 1,
+            )
+            if found < 0:
+                break
+            candidate = found - anchor_index
+        else:
+            # The pinned plist has fully specified bytes in every selected
+            # mask. Keep a direct source-equivalent fallback for other inputs.
+            candidate = data_offset
+            while candidate <= last_candidate and not all(
+                (data[candidate + index] & mask[index]) == find[index]
+                for index in range(len(find))
+            ):
+                candidate += 1
+            if candidate > last_candidate:
+                break
+
+        matched = all(
+            (data[candidate + index] & (mask[index] if mask else 0xFF)) == find[index]
+            for index in range(len(find))
+        )
+        if not matched:
+            data_offset = candidate + 1
+            continue
+
+        # DataPatcher.c advances by PatternSize for both Skip and replacement,
+        # decrements Count only after a replacement, and treats Count=0 as all.
+        if skip > 0:
+            skip -= 1
+            data_offset = candidate + len(find)
+            continue
+
+        for index, replacement in enumerate(replace):
+            if replace_mask:
+                mask_byte = replace_mask[index]
+                replacement = ((data[candidate + index] & (~mask_byte & 0xFF))
+                               | (replacement & mask_byte))
+            data[candidate + index] = replacement
+        applied_offsets.append(candidate)
+        data_offset = candidate + len(find)
+        if count > 0:
+            count -= 1
+            if count == 0:
+                break
+
+    return applied_offsets
+
+
+def apply_opencore_patches_to_private_copy(collection, fileset, patches,
+                                           expected_bootkc_sha256):
+    """Rehearse pinned OpenCore patches in a discardable copy-on-write mapping."""
+    source_path = Path(collection)
+    source_sha256_before = sha256_file(source_path)
+    if source_sha256_before != expected_bootkc_sha256:
+        raise AuditError("BootKC changed before private AMD patch application")
+
+    fd = os.open(source_path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        before = os.fstat(source.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size <= 0:
+            raise AuditError("private AMD patch input must be a non-empty regular BootKC")
+        with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_COPY) as private_copy:
+            mapped_sha256 = hashlib.sha256(private_copy).hexdigest()
+            if mapped_sha256 != expected_bootkc_sha256:
+                raise AuditError("BootKC changed while opening the private AMD patch copy")
+            reference_copy = bytearray(private_copy)
+            patch_results = []
+            for patch in patches:
+                window_report = resolve_opencore_scan_windows(private_copy, fileset, [patch])
+                window = window_report["patches"][0]
+                if window["scan_status"] != "window_resolved":
+                    raise AuditError(
+                        f"OpenCore patch {patch['index']} Base symbol did not resolve"
+                    )
+                start = int(window["scan_start_fileoff"], 16)
+                end = start + window["effective_scan_bytes"]
+                applied = apply_opencore_generic_patch(
+                    private_copy, patch, start=start, end=end,
+                )
+                reference_offsets = apply_opencore_reference_patch(
+                    reference_copy, patch, start=start, end=end,
+                )
+                if reference_offsets != applied["applied_offsets"]:
+                    raise AuditError(
+                        f"OpenCore patch {patch['index']} offsets disagree with the pinned reference"
+                    )
+                patch_results.append({
+                    "index": patch["index"],
+                    "base_symbol": patch["base_symbol"],
+                    "base_resolution": window["base_resolution"]["status"],
+                    "scan_start_fileoff": window["scan_start_fileoff"],
+                    "effective_scan_bytes": window["effective_scan_bytes"],
+                    "configured_skip": patch.get("skip", 0),
+                    "configured_count": patch["configured_count"],
+                    "matched_non_overlapping_count": applied["matched_non_overlapping_count"],
+                    "skipped_count": applied["skipped_count"],
+                    "applied_count": applied["applied_count"],
+                    "applied_offsets": [
+                        f"0x{offset:016x}" for offset in applied["applied_offsets"]
+                    ],
+                    "opencore_reference_offsets": [
+                        f"0x{offset:016x}" for offset in reference_offsets
+                    ],
+                    "opencore_reference_match": True,
+                })
+            private_sha256_after = hashlib.sha256(private_copy).hexdigest()
+            reference_sha256_after = hashlib.sha256(reference_copy).hexdigest()
+            if reference_sha256_after != private_sha256_after:
+                raise AuditError("private AMD patch output differs from the pinned OpenCore reference")
+
+    source_sha256_after = sha256_file(source_path)
+    if source_sha256_after != expected_bootkc_sha256:
+        raise AuditError("source BootKC changed during private AMD patch application")
+    if source_sha256_after != source_sha256_before:
+        raise AuditError("private AMD patch application changed the source BootKC")
+    return {
+        "status": "all_configured_counts_applied",
+        "scope": "private_copy_only",
+        "mapping": "mmap_copy_on_write",
+        "opencore_reference_source": "acidanthera/OpenCorePkg/Library/OcMiscLib/DataPatcher.c",
+        "opencore_reference_commit": "4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e",
+        "opencore_reference_matches_private_copy": True,
+        "source_sha256_before": source_sha256_before,
+        "private_copy_sha256_after": private_sha256_after,
+        "private_copy_changed": private_sha256_after != source_sha256_before,
+        "source_sha256_after": source_sha256_after,
+        "source_unchanged": True,
+        "private_copy_discarded": True,
+        "patches": patch_results,
+    }
+
+
+def audit_amd_vanilla_patch_signatures(collection, fileset, kernel_identity,
+                                       patches_plist, verified_bootkc_sha256,
+                                       apply_private_copy=False):
+    """Census pinned signatures and optionally rehearse patches in a COW copy.
+
+    The source BootKC remains read-only; private application is static
+    compatibility evidence, not a loader, AMD execution, or boot check.
     """
     patch_path = Path(patches_plist)
     if not patch_path.is_file() or not stat.S_ISREG(patch_path.stat().st_mode):
@@ -871,11 +1112,12 @@ def audit_amd_vanilla_patch_signatures(collection, fileset, kernel_identity,
         mask = entry.get("Mask")
         replace_mask = entry.get("ReplaceMask")
         count_limit = entry.get("Count")
+        skip_count = entry.get("Skip", 0)
         if (not isinstance(find, bytes) or not isinstance(replace, bytes)
                 or not isinstance(mask, bytes) or not isinstance(replace_mask, bytes)
                 or len(find) != len(replace) or len(mask) not in (0, len(find))
                 or len(replace_mask) not in (0, len(find)) or type(count_limit) is not int
-                or count_limit < 0):
+                or count_limit < 0 or type(skip_count) is not int or skip_count < 0):
             raise AuditError(f"invalid AMD_Vanilla patch fields at index {index}")
         comment = entry.get("Comment", "")
         base_symbol = entry.get("Base", "")
@@ -893,12 +1135,15 @@ def audit_amd_vanilla_patch_signatures(collection, fileset, kernel_identity,
             "base_symbol": base_symbol,
             "opencore_base_symbol": opencore_base_symbol,
             "find_bytes": len(find),
+            "configured_skip": skip_count,
             "configured_count": count_limit,
             "matched_in_kernel_text": masked_pattern_count(text, find, mask),
         })
         scan_patches.append({
             "index": index, "base_symbol": opencore_base_symbol, "limit": scan_limit,
-            "configured_count": count_limit, "find": find, "mask": mask,
+            "configured_count": count_limit, "skip": skip_count,
+            "find": find, "mask": mask, "replace": replace,
+            "replace_mask": replace_mask,
         })
     if not matches:
         raise AuditError("AMD_Vanilla has no enabled x86_64 kernel patches for this Darwin release")
@@ -918,6 +1163,11 @@ def audit_amd_vanilla_patch_signatures(collection, fileset, kernel_identity,
     all_base_symbols_resolved = bool(resolved_base_symbols) and all(
         entry["base_resolution"]["status"] == "resolved" for entry in resolved_base_symbols
     )
+    private_application = None
+    if apply_private_copy:
+        private_application = apply_opencore_patches_to_private_copy(
+            collection, fileset, scan_patches, verified_bootkc_sha256,
+        )
     return {
         "status": "all_signatures_present" if not missing else "signatures_missing",
         "source_repository": "AMD-OSX/AMD_Vanilla",
@@ -928,7 +1178,9 @@ def audit_amd_vanilla_patch_signatures(collection, fileset, kernel_identity,
         "bootkc_sha256": actual_bootkc_sha256,
         "kernel_text_fileoff": f"0x{text_offset:016x}",
         "kernel_text_bytes": text_size,
-        "patch_application_verified": False,
+        "patch_application_verified": private_application is not None,
+        "patch_application_scope": "private_copy_only" if private_application else "not_applied",
+        "private_copy_patch_application": private_application,
         "opencore_base_symbols_resolved": all_base_symbols_resolved,
         "opencore_generic_patch_audit": opencore_audit,
         "opencore_scan_window_missing_indices": missing_opencore,
@@ -952,10 +1204,13 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
                             audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
                             audit_kernel_entry=False, audit_fileset_members=False,
                             require_pinned_nlist_counts=False, amd_vanilla_patches=None,
-                            require_primary_file_backed_fixups=False):
+                            require_primary_file_backed_fixups=False,
+                            apply_amd_vanilla_private_copy=False):
     """Copy and inspect the exact OTA boot member, never a patch for the installed System."""
     if require_primary_file_backed_fixups and not audit_fixups:
         raise AuditError("primary file-backed fixup profile requires fixup audit")
+    if apply_amd_vanilla_private_copy and amd_vanilla_patches is None:
+        raise AuditError("private AMD patch application requires the pinned patches plist")
     matches = [entry for entry in archive.infolist() if entry.filename == BOOT_MEMBER]
     if len(matches) != 1:
         raise AuditError("expected exactly one OTA boot collection member")
@@ -1036,6 +1291,7 @@ def inspect_boot_collection(archive, inspector, report, expected_size=BOOT_MEMBE
         if amd_vanilla_patches is not None:
             census = audit_amd_vanilla_patch_signatures(
                 collection, fileset, kernel_identity, amd_vanilla_patches, report["sha256"],
+                apply_private_copy=apply_amd_vanilla_private_copy,
             )
             report["amd_vanilla_patch_signature_census"] = census
         if audit_kernel_entry:
@@ -1149,7 +1405,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
             base_root=None, audit_fixups=False, stage_copy=False, audit_kernel_identity=False,
             audit_kernel_entry=False, require_entry_window=False, audit_fileset_members=False,
             require_pinned_nlist_counts=False, amd_vanilla_patches=None,
-            require_primary_file_backed_fixups=False):
+            require_primary_file_backed_fixups=False,
+            apply_amd_vanilla_private_copy=False):
     if require_primary_file_backed_fixups and (not audit_fixups or inspector is None):
         raise AuditError("primary file-backed fixup profile requires fixup audit and inspector")
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -1187,7 +1444,8 @@ def inspect(path, report, expected_size=OTA_BYTES, expected_sha256=OTA_SHA256, i
                                             audit_fileset_members=audit_fileset_members,
                                             require_pinned_nlist_counts=require_pinned_nlist_counts,
                                             amd_vanilla_patches=amd_vanilla_patches,
-                                            require_primary_file_backed_fixups=require_primary_file_backed_fixups)
+                                            require_primary_file_backed_fixups=require_primary_file_backed_fixups,
+                                            apply_amd_vanilla_private_copy=apply_amd_vanilla_private_copy)
                 except (AuditError, OSError, subprocess.SubprocessError, ValueError, zipfile.BadZipFile) as error:
                     message = str(error) if isinstance(error, AuditError) else "unable to inspect the OTA boot member"
                     result["ota_boot_collection"]["error"] = message
@@ -1248,6 +1506,8 @@ def main():
                         help="require the recorded member and nlist totals for the pinned 25G342 BootKC")
     parser.add_argument("--amd-vanilla-patches", type=Path,
                         help="census pinned AMD_Vanilla Find signatures in the 25G342 embedded kernel __TEXT")
+    parser.add_argument("--apply-amd-vanilla-private-copy", action="store_true",
+                        help="apply the pinned patches only in a discardable private copy of the BootKC")
     parser.add_argument("--rehearse-staging", action="store_true",
                         help="copy the BootKC into a private userspace buffer for readback checks")
     parser.add_argument("--base-system-root", type=Path,
@@ -1270,6 +1530,8 @@ def main():
         parser.error("--require-pinned-fileset-nlist-counts requires --audit-fileset-members")
     if args.amd_vanilla_patches is not None and not args.audit_kernel_identity:
         parser.error("--amd-vanilla-patches requires --audit-kernel-identity")
+    if args.apply_amd_vanilla_private_copy and args.amd_vanilla_patches is None:
+        parser.error("--apply-amd-vanilla-private-copy requires --amd-vanilla-patches")
     if args.rehearse_staging and inspector is None:
         parser.error("--rehearse-staging requires --fileset-inspector")
 
@@ -1291,7 +1553,8 @@ def main():
                     require_entry_window=args.require_entry_window,
                     audit_fileset_members=args.audit_fileset_members,
                     require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts,
-                    amd_vanilla_patches=args.amd_vanilla_patches)
+                    amd_vanilla_patches=args.amd_vanilla_patches,
+                    apply_amd_vanilla_private_copy=args.apply_amd_vanilla_private_copy)
         else:
             with tempfile.TemporaryDirectory(prefix="lixnu-tahoe-ota-") as directory:
                 archive = Path(directory) / "intel-ota.zip"
@@ -1304,7 +1567,8 @@ def main():
                         require_entry_window=args.require_entry_window,
                         audit_fileset_members=args.audit_fileset_members,
                         require_pinned_nlist_counts=args.require_pinned_fileset_nlist_counts,
-                        amd_vanilla_patches=args.amd_vanilla_patches)
+                        amd_vanilla_patches=args.amd_vanilla_patches,
+                        apply_amd_vanilla_private_copy=args.apply_amd_vanilla_private_copy)
     except AuditError as error:
         report.update(status="failed", error=str(error))
     except (OSError, subprocess.SubprocessError, zipfile.BadZipFile):

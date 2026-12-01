@@ -91,6 +91,7 @@ jobs:
             --audit-fileset-members \
             --require-pinned-fileset-nlist-counts \
             --amd-vanilla-patches "$RUNNER_TEMP/amd-vanilla-patches.plist" \
+            --apply-amd-vanilla-private-copy \
             --rehearse-staging \
             --base-system-root / \
             | tee "$RUNNER_TEMP/tahoe-intel-ota.json"

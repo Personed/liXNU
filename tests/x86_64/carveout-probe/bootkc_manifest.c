@@ -281,8 +281,23 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 		u64 source_offset = manifest_u64(entry + 24);
 
 		if (manifest_u32(entry) == MANIFEST_COPY) {
-			if (memcmp(image + destination, collection + source_offset, length) ||
-			    (!complete_image && !collection[source_offset + length - 1])) {
+			if (memcmp(image + destination, collection + source_offset, length)) {
+				u64 mismatch;
+
+				for (mismatch = 0; mismatch < length; mismatch++)
+					if (image[destination + mismatch] !=
+					    collection[source_offset + mismatch])
+						break;
+				pr_info("LIXNU_BOOTKC_MANIFEST_COPY_MISMATCH base=%#llx entry=%u destination=%#llx source=%#llx length=%#llx mismatch=%#llx\n",
+					(unsigned long long)base, i,
+					(unsigned long long)destination,
+					(unsigned long long)source_offset,
+					(unsigned long long)length,
+					(unsigned long long)mismatch);
+				io_reason = "copy-readback";
+				goto io_error;
+			}
+			if (!complete_image && !collection[source_offset + length - 1]) {
 				io_reason = "copy-readback";
 				goto io_error;
 			}

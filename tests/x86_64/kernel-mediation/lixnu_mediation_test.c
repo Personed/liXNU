@@ -53,26 +53,29 @@ static bool lixnu_mediation_exception(struct pt_regs *regs, unsigned int vector,
 				     unsigned long address)
 {
 	struct expected_fault *expected = this_cpu_ptr(&expected_fault);
-	bool matches;
 
 	if (!READ_ONCE(expected->armed) ||
 	    vector != READ_ONCE(expected->vector))
 		return false;
 
-	matches = regs->ip == READ_ONCE(expected->fault_ip);
-	if (vector == X86_TRAP_PF)
-		matches = matches && address == READ_ONCE(expected->expected_address) &&
-			  !(error_code & PF_ERROR_BITS);
-	else
-		matches = matches && error_code == 0;
+	/* Do not redirect unrelated Linux faults while the probe is armed. */
+	if (regs->ip != READ_ONCE(expected->fault_ip))
+		return false;
+
+	if (vector == X86_TRAP_PF) {
+		if (address != READ_ONCE(expected->expected_address) ||
+		    (error_code & PF_ERROR_BITS))
+			return false;
+	} else if (error_code != 0) {
+		return false;
+	}
 
 	WRITE_ONCE(expected->error_code, error_code);
 	WRITE_ONCE(expected->observed_address, address);
-	WRITE_ONCE(expected->matched, matches);
+	WRITE_ONCE(expected->matched, 1);
 	WRITE_ONCE(expected->seen, 1);
 	regs->ip = READ_ONCE(expected->resume_ip);
-	regs->ax = matches ? LIXNU_TEST_MEDIATION_FAULT_RETURN :
-		LIXNU_TEST_MEDIATION_FAULT_REJECT;
+	regs->ax = LIXNU_TEST_MEDIATION_FAULT_RETURN;
 	return true;
 }
 

@@ -11,6 +11,7 @@ REQUIRED = {
     "osfmk/i386/pal_routines.c",
     "osfmk/i386/phys.c",
     "osfmk/kdp/kdp_udp.c",
+    "osfmk/prng/prng_random.c",
     "osfmk/x86_64/loose_ends.c",
     "osfmk/x86_64/copyio.c",
     "osfmk/x86_64/pmap.c",

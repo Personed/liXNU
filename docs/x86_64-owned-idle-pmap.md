@@ -34,6 +34,16 @@ addresses that the owned bootstrap tables do not map. Hosted console output
 needs a separate host-owned transport. This variant does not register the
 serial KDP transport until a host-owned debugger transport is available.
 
+`early_random()` needs boot entropy before `Idle_PTs_init()` installs the
+idle root. The hosted loader must put 256 fresh bytes from the initialized
+Linux RNG in `/chosen/random-seed` in a writable ADT. The pinned XNU reader
+copies and clears these bytes. The four hosted seed blocks come from the
+ADT, and the mixer uses a zeroed supplemental buffer. This avoids the
+native RDSEED/RDRAND feature lookup during this step. The standard x86
+build keeps the 64-byte EFI request and its existing feature lookup.
+The later CPUID initialization and timer mediation require separate work.
+[`prng_random.c`](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/prng/prng_random.c)
+
 `ALLOCPAGES()` refuses writes outside the reservation or allocations
 that would leave the next free pointer at 4 GiB. The initial kernel alias
 starts at the reservation's physical base and stops at the end of the
@@ -88,14 +98,19 @@ reservation and table capacity limits.
 The pinned `start.s` uses the `KERNEL_BASE` alias for the startup stack
 and the `vstart` call target. The fixture models the high continuation and the four-page
 non-KASAN startup stack in `__HIB,__data`. It requires executable text,
-a writable stack, and readable boot arguments, EFI map and ADT at the
+a writable stack and ADT, and readable boot arguments and EFI map at the
 same supervisor VAs with the same physical backing. It checks `BootPTD`
 before running `Idle_PTs_init()` and `IdlePML4` after the simulated CR3 load.
 It verifies that a missing, remapped or read-only stack page, or an NX
 text page, fails the check in the generated idle root.
 [`start.s`](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/x86_64/start.s#L222-L232)
 
-The harness uses a low-memory identity adapter, a deterministic entropy
-value, and stubs for CR3 and IDT operations. Real loader input, ownership
-transfer, register state, XNU entry, return, shutdown and Linux recovery
-require separate runtime evidence.
+The table harness uses a low-memory identity adapter, a deterministic
+entropy value, and stubs for CR3 and IDT operations. A separate fixture
+compiles the pinned `SecureDT` reader and runs the full hosted seed
+initialization with the cryptographic calls stubbed. It checks all four
+seed blocks, the zeroed supplemental inputs, the cleanup bounds and refusal
+on reuse. The standard fixture also runs the full initialization with
+emulated RDRAND, checking the 64-byte request, feature lookup and cleanup
+of all three scratch buffers. Loader input, ownership transfer, register
+state, XNU entry, return, shutdown and Linux recovery require runtime evidence.

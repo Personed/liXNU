@@ -1,3 +1,36 @@
+diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
+index 504b3fa..72dbc27 100644
+--- a/osfmk/prng/prng_random.c
++++ b/osfmk/prng/prng_random.c
+@@ -50,7 +50,7 @@ static SECURITY_READ_ONLY_LATE(int) prng_ready;
+ 
+ #define SEED_SIZE SHA512_DIGEST_LENGTH
+ 
+-#if defined(__x86_64__)
++#if defined(__x86_64__) && !defined(XNU_LINUX_HOSTED_PMAP)
+ 	#define BOOTLOADER_ENTROPY_REQUEST_SIZE 64 // efiboot max
+ #else
+ 	#define BOOTLOADER_ENTROPY_REQUEST_SIZE 4*SEED_SIZE
+@@ -76,7 +76,7 @@ bootseed_init_bootloader(uint32_t request_size, uint8_t *dst)
+ 	}
+ }
+ 
+-#if defined(__x86_64__)
++#if defined(__x86_64__) && !defined(XNU_LINUX_HOSTED_PMAP)
+ #include <i386/cpuid.h>
+ 
+ static void
+@@ -182,8 +182,8 @@ bootseed_init(void)
+ 
+ 	cc_clear(sizeof(combined_input), combined_input);
+ 
+-	cc_clear(BOOTLOADER_ENTROPY_REQUEST_SIZE, bootloader_rand);
+-	cc_clear(BOOTLOADER_ENTROPY_REQUEST_SIZE, native_rand);
++	cc_clear(sizeof(bootloader_rand), bootloader_rand);
++	cc_clear(sizeof(native_rand), native_rand);
+ }
+ 
+ #define EARLY_RANDOM_STATE_STATIC_SIZE (264)
 diff --git a/osfmk/i386/i386_init.c b/osfmk/i386/i386_init.c
 --- a/osfmk/i386/i386_init.c
 +++ b/osfmk/i386/i386_init.c

@@ -186,11 +186,22 @@ artifacts remain on their existing path and are tested independently.
 | ARM64 regression | Pass the existing ARM64 module build and runtime smoke after every shared loader/FKI change. |
 | Distribution | Produce an installable ISO only after at least one supported native profile has reproducible installation, boot, runtime, and recovery behavior; list validated hardware profiles without claiming universal compatibility. |
 
-The current PR #397 mediation probe passes only part of the kernel API test:
-its opt-in Linux 6.12 test hooks dispatch one synthetic syscall and selected
-`#PF`/`#GP` callbacks. They do not prove exclusive CPU ownership, host-state
-transfer, address-space composition, XNU entry, production fault recovery,
-shutdown, or either physical host profile.
+The test-only probes in [#397](https://github.com/Personed/liXNU/pull/397) and
+[#401](https://github.com/Personed/liXNU/pull/401) pass part of the kernel API
+test. PR #397's opt-in Linux 6.12 hooks dispatch one synthetic syscall and
+selected `#PF`/`#GP` callbacks. PR #401's [Linux 6.12 QEMU run
+#46768309609](https://github.com/Personed/liXNU/actions/runs/46768309609)
+exercised a synthetic owner token bound to task, CPU, and generation: matching
+dispatch, refusal for non-owner and wrong-CPU calls, stale and duplicate token
+rejection, owner release, close-time revocation followed by a fresh claim, and
+the no-owner `-ENOSYS` fallback while the test module was loaded. It also
+exercised controlled faults and module unload.
+
+These purpose-built test-kernel hooks do not prove production CPU ownership or
+Linux IPI/TLB progress and quiescence while a CPU is ceded. They also do not
+prove host-state transfer, address-space composition, XNU entry/return,
+production fault recovery or shutdown, a match to Tahoe 26.7.3's target XNU
+source, or either physical Intel or AMD profile.
 
 ## Decision requested by this proposal
 

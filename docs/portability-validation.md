@@ -27,6 +27,8 @@ Native x86_64 Linux hosting of Tahoe 26.7.3 is the project target; the direct AR
 
 PR #144's disposable [QEMU TCG run #7](https://github.com/Personed/liXNU/actions/runs/46027708857) passed controlled `#PF` and segment-load `#GP` recovery on both vCPUs. The workflow ran on an Ubuntu 24.04 GitHub Actions runner and booted a Linux 7.0.0-44 VM with two QEMU vCPUs. It checked the expected error codes (`0` and `0xfff8`), GPR/DS/IDTR/RSP recovery, post-recovery syscalls on each vCPU, test-module cleanup, and normal Linux VM power-off. This boundary probe does not enter XNU, test NMI, validate Linux host integrity during XNU execution, or demonstrate macOS guest shutdown.
 
+PR [#401](https://github.com/Personed/liXNU/pull/401)'s [Linux 6.12 QEMU run #46768309609](https://github.com/Personed/liXNU/actions/runs/46768309609) passed the test-only owner-token checks: task/CPU/generation matching, refusal for non-owner and wrong-CPU calls, stale and duplicate token rejection, owner release, close-time revocation and fresh claim, and the no-owner `-ENOSYS` fallback while loaded. The run also exercised controlled `#PF`/`#GP` callbacks and module unload. This disposable test kernel does not hand production CPU ownership to XNU, demonstrate Linux IPI/TLB progress while ceded, transfer host state, enter XNU, or validate production fault recovery, shutdown, or physical Intel/AMD hardware.
+
 Physical Intel and AMD x86-64 acceptance remain untested. No native minimum CPU, RAM, or Linux kernel requirements have been measured. Keep those two hardware profiles separate and record their requirements from full native-route tests before making support claims.
 
 ### Linux x86_64 build and fail-closed coverage

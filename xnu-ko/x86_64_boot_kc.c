@@ -152,6 +152,28 @@ static int ranges_overlap_u64(xnu_boot_u64 a, xnu_boot_u64 a_size,
 	return a <= b ? b - a < a_size : a - b < b_size;
 }
 
+/* LC_DYSYMTAB local-reloc r_address is a signed displacement from the
+ * first writable outer segment. Its high bit is not the scattered marker in
+ * this table context. */
+static int local_reloc_target_pa(xnu_boot_u64 writable_base,
+				 xnu_boot_u32 raw_address,
+				 xnu_boot_u64 *target_pa)
+{
+	xnu_boot_u64 magnitude;
+
+	if (raw_address & 0x80000000U) {
+		magnitude = (xnu_boot_u64)(~raw_address) + 1ULL;
+		if (writable_base < magnitude)
+			return -ERANGE;
+		*target_pa = writable_base - magnitude;
+		return 0;
+	}
+	if (writable_base > MAX_BOOT_PA - raw_address)
+		return -ERANGE;
+	*target_pa = writable_base + raw_address;
+	return 0;
+}
+
 static void swap_local_reloc_targets(
 	struct xnu_x86_boot_kc_local_reloc_target *a,
 	struct xnu_x86_boot_kc_local_reloc_target *b)
@@ -382,9 +404,9 @@ static int audit_outer_chain_targets(
 					if (!next)
 						break;
 					if (word_end > page_end ||
-					    next * 4U >= page_end - word_offset)
+					    next >= page_end - word_offset)
 						return -ENOEXEC;
-					word_offset += next * 4U;
+					word_offset += next;
 				}
 			}
 		}
@@ -591,7 +613,8 @@ int xnu_x86_boot_kc_preflight_local_relocations(
 	if (writable_base > MAX_BOOT_PA - args->kslide)
 		return -ERANGE;
 	writable_base += args->kslide;
-	if (writable_base > MAX_BOOT_PA || writable_base != args->kaddr)
+	if (writable_base > MAX_BOOT_PA || writable_base < args->kaddr ||
+	    writable_base - args->kaddr >= staged_image_size)
 		return -ERANGE;
 
 	for (i = 0; i < relocs->count; i++) {
@@ -603,18 +626,15 @@ int xnu_x86_boot_kc_preflight_local_relocations(
 		unsigned int j, matches = 0;
 		unsigned long source_offset = 0, staged_offset;
 
-		/* Bit 31 is R_SCATTERED in relocation_info's first word. */
-		if (raw_address & 0x80000000U)
-			return -EOPNOTSUPP;
 		if ((bits & 0x00ffffffU) || (bits & (1U << 24)) ||
 		    (bits & (1U << 27)) || (bits >> 28))
 			return -EOPNOTSUPP;
 		if (length != 2U && length != 3U)
 			return -EOPNOTSUPP;
 		width = 1ULL << length;
-		if (writable_base > MAX_BOOT_PA - raw_address)
-			return -ERANGE;
-		target_pa = writable_base + raw_address;
+		err = local_reloc_target_pa(writable_base, raw_address, &target_pa);
+		if (err)
+			return err;
 		for (j = 0; j < outer_segment_count; j++) {
 			const struct xnu_macho_x86_64_segment *segment = &outer_segments[j];
 			xnu_boot_u64 segment_pa = (xnu_boot_u32)segment->vmaddr;

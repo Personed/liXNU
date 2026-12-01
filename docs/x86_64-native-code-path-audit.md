@@ -83,18 +83,18 @@ the target's base.
 
 The pinned [OTA run #204](https://github.com/Personed/liXNU/actions/runs/46735761770)
 applied the actual 25G342 table in a `MAP_PRIVATE` staged image: 65,317 records
-(14 width-32, 65,303 width-64), with chain disjointness reported. For one
-record of each width, the verifier compared the post-apply value at a
-preflight-selected target with immutable source bytes plus `kslide`; both
-samples passed and the staged file SHA-256 remained unchanged. A follow-up
-review noted that this did not independently recalculate the target address.
-The current PR #389 revision now decodes the raw record, recalculates its
-destination through outer segment metadata, confirms the destination matches
-the preflight output, and checks the value at that derived offset. This dev
-verifier reuses parsed outer segment metadata; it is not a second Mach-O
-parser. Validation of the stronger destination check against the OTA is
-pending. Even after it passes, the sample checks do not establish that the
-whole collection is executable, enter XNU, or validate native boot.
+(14 width-32, 65,303 width-64), with chain disjointness reported. Its samples
+checked post-apply values at preflight-selected offsets. The follow-up [OTA run
+#206](https://github.com/Personed/liXNU/actions/runs/46737757117) decoded each
+selected raw record, recalculated its destination through outer segment
+metadata, confirmed the destination matches preflight, and verified the
+post-apply value at that derived offset. Both samples passed and the staged
+file SHA-256 remained unchanged. This dev verifier reuses parsed outer
+segment metadata; it is not a second Mach-O parser. The current revision also
+adds known-destination fixtures for positive and negative `r_address` values,
+plus overflow and underflow; the next OTA run will execute them. Even after
+they pass, the sample checks do not establish that the whole collection is
+executable, enter XNU, or validate native boot.
 
 The private local-relocation application in [OTA workflow run #196](https://github.com/Personed/liXNU/actions/runs/46709438747)
 processed the actual 25G342 table: 65,317 records, including 14 width-32 and

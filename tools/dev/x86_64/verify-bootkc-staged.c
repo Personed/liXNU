@@ -63,6 +63,30 @@ static int sample_local_reloc_target_pa(uint64_t writable_base,
 	return 0;
 }
 
+static int test_sample_local_reloc_target_pa(void)
+{
+	uint64_t target;
+	int err;
+
+	err = sample_local_reloc_target_pa(0x10000000ULL, 0x00001234U,
+					   &target);
+	if (err || target != 0x10001234ULL)
+		return -EIO;
+	err = sample_local_reloc_target_pa(0x10000000ULL, 0xfffffff0U,
+					   &target);
+	if (err || target != 0x0ffffff0ULL)
+		return -EIO;
+	err = sample_local_reloc_target_pa(0x90000000ULL, 0x80000000U,
+					   &target);
+	if (err || target != 0x10000000ULL)
+		return -EIO;
+	if (sample_local_reloc_target_pa(0xfffffff0ULL, 0x20U, &target) != -ERANGE)
+		return -EIO;
+	if (sample_local_reloc_target_pa(0x10ULL, 0xffffffe0U, &target) != -ERANGE)
+		return -EIO;
+	return 0;
+}
+
 static int capture_relocation_sample(unsigned int width,
 				     uint64_t file_offset, uint64_t staged_offset,
 				     const struct mapped_file *source,
@@ -290,6 +314,15 @@ int main(int argc, char **argv)
 	int apply_relocations = 0;
 	int err;
 
+	if (argc == 2 && !strcmp(argv[1], "--self-test-local-reloc-map")) {
+		err = test_sample_local_reloc_target_pa();
+		if (err) {
+			fprintf(stderr, "local-relocation destination fixtures failed: %d\n", err);
+			return 1;
+		}
+		puts("BOOTKC_LOCAL_RELOCATION_MAP_FIXTURES positive=pass negative=pass overflow=pass");
+		return 0;
+	}
 	if (argc == 8 && !strcmp(argv[1], "--apply-local-relocations")) {
 		apply_relocations = 1;
 		file_argument = 2;

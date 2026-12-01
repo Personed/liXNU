@@ -151,6 +151,10 @@ jobs:
             xnu-ko/x86_64_boot_args.c xnu-ko/x86_64_boot_layout.c \
             xnu-ko/x86_64_boot_kc.c xnu-ko/x86_64_page_table_audit.c \
             -o "$work/verify-bootkc-staged"
+          "$work/verify-bootkc-staged" --self-test-local-reloc-map \
+            | tee "$work/local-relocation-map-fixtures.txt"
+          grep -qx 'BOOTKC_LOCAL_RELOCATION_MAP_FIXTURES positive=pass negative=pass overflow=pass' \
+            "$work/local-relocation-map-fixtures.txt"
           mapfile -t boot_fields < <(python3 - "$work/staging-plan.json" <<'PY'
           import json
           import sys

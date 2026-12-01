@@ -10,7 +10,8 @@ kdir=$(cd "$1" && pwd)
 profile=$2
 case "$profile" in
   small) bytes=2097152; guest_mib=768 ;;
-  full) bytes=134217728; guest_mib=1536 ;;
+  # Keep a 128 MiB candidate inside XNU's early physical mapping window.
+  full) bytes=134217728; guest_mib=1024 ;;
   *) echo "invalid carveout profile: $profile" >&2; exit 2 ;;
 esac
 manifest_profile=

@@ -124,6 +124,7 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 	u32 count, version, header_size, entry_size, layout_version, plan_version;
 	u32 i, j;
 	bool complete_image;
+	const char *io_reason = "unknown";
 	int err = -EINVAL;
 
 	if (bytes != SZ_128M)
@@ -264,8 +265,10 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 
 		if (manifest_u32(entry) == MANIFEST_COPY) {
 			memcpy(image + destination, collection + source_offset, length - 1);
-			if (!memcmp(image + destination, collection + source_offset, length))
+			if (!memcmp(image + destination, collection + source_offset, length)) {
+				io_reason = "copy-omission-not-detected";
 				goto io_error;
+			}
 			image[destination + length - 1] = collection[source_offset + length - 1];
 		} else {
 			memset(image + destination, 0, length);
@@ -279,9 +282,12 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 
 		if (manifest_u32(entry) == MANIFEST_COPY) {
 			if (memcmp(image + destination, collection + source_offset, length) ||
-			    (!complete_image && !collection[source_offset + length - 1]))
+			    (!complete_image && !collection[source_offset + length - 1])) {
+				io_reason = "copy-readback";
 				goto io_error;
+			}
 		} else if (memchr_inv(image + destination, 0, length)) {
+			io_reason = "zero-fill-readback";
 			goto io_error;
 		}
 	}
@@ -294,17 +300,26 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 		if (manifest_u32(entry) != MANIFEST_COPY)
 			continue;
 		image[destination] ^= 1;
-		if (!memcmp(image + destination, collection + source_offset, length))
+		if (!memcmp(image + destination, collection + source_offset, length)) {
+			io_reason = "corruption-not-detected";
 			goto io_error;
+		}
 		image[destination] ^= 1;
-		if (memcmp(image + destination, collection + source_offset, length))
+		if (memcmp(image + destination, collection + source_offset, length)) {
+			io_reason = "corruption-restore";
 			goto io_error;
+		}
 		break;
 	}
 	if (complete_image) {
 		sha256(image, image_size, digest);
-		if (memcmp(digest, manifest->data + 152, sizeof(digest)))
+		if (memcmp(digest, manifest->data + 152, sizeof(digest))) {
+			io_reason = "image-digest";
+			pr_info("LIXNU_BOOTKC_MANIFEST_IMAGE_DIGEST_MISMATCH base=%#llx expected=%*phN actual=%*phN\n",
+				(unsigned long long)base, (int)sizeof(digest), manifest->data + 152,
+				(int)sizeof(digest), digest);
 			goto io_error;
+		}
 		pr_info("LIXNU_BOOTKC_V2_IMAGE base=%#llx entries=%u image_digest=matched\n",
 			(unsigned long long)base, count);
 	}
@@ -313,6 +328,8 @@ int test_stage_bootkc_manifest(void *memory, u64 base, u64 bytes, bool *written,
 	err = 0;
 	goto out;
 io_error:
+	pr_info("LIXNU_BOOTKC_MANIFEST_IO_ERROR base=%#llx reason=%s\n",
+		(unsigned long long)base, io_reason);
 	err = -EIO;
 out:
 	if (manifest)

@@ -10,8 +10,7 @@ kdir=$(cd "$1" && pwd)
 profile=$2
 case "$profile" in
   small) bytes=2097152; guest_mib=768 ;;
-  # Keep a 128 MiB candidate inside XNU's early physical mapping window.
-  full) bytes=134217728; guest_mib=1024 ;;
+  full) bytes=134217728; guest_mib=1536 ;;
   *) echo "invalid carveout profile: $profile" >&2; exit 2 ;;
 esac
 manifest_profile=
@@ -209,7 +208,8 @@ if [ -f /collection.sha256 ]; then
   echo "LIXNU_BOOTKC_COLLECTION sha256=$actual"
   manifest_sum=$(/bin/busybox sha256sum /manifest-cases/valid)
   stage_arg="stage_manifest=1 manifest_sha256=${manifest_sum%% *}"
-  fki_copy_arg="copy_manifest=1 manifest_sha256=${manifest_sum%% *}"
+  # The carveout probe below stages this manifest in a layout-validated base.
+  # Keep the generic FKI probe focused on contiguous allocation and ownership.
 fi
 
 if [ "$bytes" = 2097152 ]; then

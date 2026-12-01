@@ -138,7 +138,7 @@ static const struct file_operations lixnu_mediation_fops = {
 	.open = lixnu_mediation_open,
 	.release = lixnu_mediation_release_file,
 	.unlocked_ioctl = lixnu_mediation_ioctl,
-	.llseek = no_llseek,
+	.llseek = noop_llseek,
 };
 
 static struct miscdevice lixnu_mediation_device = {

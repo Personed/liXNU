@@ -55,6 +55,7 @@ grep -F 'LIXNU_TEST_MEDIATION_MODULE_PASS syscall=#19544 pf=14 gp=13' \
 	/mediation-dmesg.log
 grep -F 'lixnu-test-mediation: vector=14 ' /mediation-dmesg.log
 grep -F 'lixnu-test-mediation: vector=13 ' /mediation-dmesg.log
+grep -F 'owner_cpu=' /mediation-dmesg.log
 grep -F 'LIXNU_TEST_MEDIATION_MODULE_UNLOADED' /mediation-dmesg.log
 echo LIXNU_TEST_MEDIATION_VM_PASS
 sync
@@ -78,6 +79,7 @@ set -e
 tr -d '\r' < "$stage/qemu.log" > "$stage/qemu.txt"
 if (( status != 0 )) || \
 	! grep -Fx 'LIXNU_TEST_MEDIATION_USER_LOADED_PASS' "$stage/qemu.txt" >/dev/null || \
+	! grep -Fx 'LIXNU_TEST_MEDIATION_OWNER_PASS' "$stage/qemu.txt" >/dev/null || \
 	! grep -Fx 'LIXNU_TEST_MEDIATION_USER_UNLOADED_PASS' "$stage/qemu.txt" >/dev/null || \
 	! grep -Fx 'LIXNU_TEST_MEDIATION_VM_PASS' "$stage/qemu.txt" >/dev/null || \
 	! grep -F 'reboot: Power down' "$stage/qemu.txt" >/dev/null; then

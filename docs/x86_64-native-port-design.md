@@ -18,6 +18,11 @@ vendors other than `GenuineIntel`; that refusal is only a guard and does not est
 AMD support requires a vendor-aware CPU path and separate physical acceptance after the native entry, host-integrity,
 boot, and shutdown gates pass. Until then, AMD hosts remain unsupported by the native x86_64 runtime.
 
+The [AMD_Vanilla compatibility audit](x86_64-amd-vanilla-compatibility-audit.md) now checks the selected patch windows,
+counts, applied offsets, and private-copy result against pinned OpenCore behavior on the Tahoe 25G342 BootKC. This is
+offline artifact evidence only: it does not modify the OTA or installed System, implement AMD CPU handling, execute XNU,
+or validate a boot. AMD remains an unsupported native host profile.
+
 The pinned XNU source includes `osfmk/i386` and `mach-o/x86_64`, but this repository's current machine patches and
 loader target ARM64. An x86_64 Tahoe kernel collection and matching entry ABI must be built and checked; the presence
 of Intel source files alone does not prove compatibility with the target artifact.

@@ -17,8 +17,9 @@ execute its code.
 This measures only the generic Linux call-function IPI path in a modified
 disposable kernel under QEMU TCG. It does not trigger a TLB shootdown, establish
 a service path while XNU owns the CPU, enter XNU, validate host recovery, or
-prove physical Intel or AMD acceptance. The normal x86_64 runtime remains
-fail-closed and experimental.
+prove physical Intel or AMD acceptance. The harness powers off its disposable
+Linux test guest; this does not test XNU-initiated shutdown of a Tahoe guest.
+The normal x86_64 runtime remains fail-closed and experimental.
 
 Run the end-to-end check with
 tests/x86_64/test-kernel-ipi-progress-vm.sh after building the pinned kernel

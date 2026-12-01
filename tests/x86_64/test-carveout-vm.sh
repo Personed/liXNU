@@ -208,8 +208,7 @@ if [ -f /collection.sha256 ]; then
   echo "LIXNU_BOOTKC_COLLECTION sha256=$actual"
   manifest_sum=$(/bin/busybox sha256sum /manifest-cases/valid)
   stage_arg="stage_manifest=1 manifest_sha256=${manifest_sum%% *}"
-  # The carveout probe below stages this manifest in a layout-validated base.
-  # Keep the generic FKI probe focused on contiguous allocation and ownership.
+  fki_copy_arg="copy_manifest=1 manifest_sha256=${manifest_sum%% *}"
 fi
 
 if [ "$bytes" = 2097152 ]; then

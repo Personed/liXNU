@@ -33,15 +33,54 @@ This is a single-CPU proposal. It does not include XNU AP bring-up, CPU
 hotplug, migration of the XNU owner, or simultaneous XNU execution on
 multiple CPUs. Those require later contracts and separate evidence.
 
+### Linux progress while the owner CPU is ceded
+
+Keeping the other CPUs in Linux does not guarantee forward progress. Linux
+cross-CPU TLB invalidations, stop-machine rendezvous, CPU-hotplug operations,
+and other IPI-based work may wait for an acknowledgement from the designated
+CPU. If that CPU cannot service Linux-owned requests safely while XNU state is
+active, a waiter may stall or the host may continue with stale translations.
+This proposal does not claim that Linux makes progress while the owner CPU
+executes XNU.
+
+Before XNU entry is implemented or authorized, a design pinned to an exact
+Linux source and configuration must choose and prove one of these mechanisms:
+
+- A Linux-owned IPI service path with a reviewed switch/restore sequence that
+  services every in-scope vector and acknowledgement without running general
+  Linux C under XNU CR3, GS, or stack state; or
+- An enforced quiescence protocol that prevents every operation requiring
+  service from the ceded CPU, including TLB shootdowns, and proves its
+  timeout and memory-safety behavior.
+
+Neither mechanism is defined or validated by this proposal or PR #397. The
+kernel API and synthetic-entry gates must enumerate the relevant IPI vectors
+and wait paths, then demonstrate bounded completion and host-memory safety
+under SMP stress. Until one mechanism passes design review and tests, entry
+remains disabled. Keeping other CPUs scheduled is not sufficient evidence.
+
 | Resource | Linux mode | XNU mode | Return requirement |
 | --- | --- | --- | --- |
 | CPU and Linux task identity | Linux owns both; the worker is pinned to the selected online CPU. | The cooperation layer retains the Linux owner record; XNU runs on that CPU. | Resume on the same CPU and Linux task, or abort before entry. |
-| Physical pages | Linux owns all backing and the reserved XNU extent. | XNU may use only the validated extent and explicitly shared handoff pages. | Tear down translations, scrub the lease, then release the exact lease generation. |
-| CR3/PCID and page tables | Linux owns the active root and PCID state. | XNU owns a separately validated root; a minimal return trampoline and handoff control block remain reachable. | Switch to the saved Linux root, invalidate the required translations, and verify root plus PCID before Linux code resumes. |
+| Physical pages | Linux owns all backing and the reserved XNU extent. | XNU may use only the validated extent and the dedicated shared handoff allocation. | Tear down translations, scrub the lease, then release the exact lease generation; keep handoff backing pinned through return. |
+| Handoff pages | Linux cooperation layer owns and pins a dedicated, page-aligned allocation outside the XNU reservation, image, stacks, and scratch. | The trampoline is executable; the separate host-control page is read-only to XNU; XNU writes only its dedicated stop-record page while it owns the CPU. | Linux consumes the stop record only after restoring and verifying its own state, then releases the exact allocation generation. |
+| CR3/PCID and page tables | Linux owns the active root and PCID state. | XNU owns a separately validated root; only the reviewed shared handoff allocation and XNU reservation remain mapped. | Switch to the saved Linux root, invalidate the required translations, and verify root plus PCID before Linux code resumes. |
 | GS and syscall MSRs | Linux owns per-CPU GS and syscall-entry MSRs. | XNU owns its pinned per-CPU data and syscall-entry state for its run. | Restore all saved bases and MSRs before invoking Linux C or returning to the worker. |
 | IDT and synchronous exceptions | Linux owns the IDT. | XNU handles only the vectors required by its reviewed source ABI. The cooperation layer owns the escape path for classified fatal faults. | Restore and compare the original IDT image before releasing control state. |
 | XSAVE and debug state | Linux task state is authoritative. | XNU may use only the feature mask and state format explicitly negotiated for the selected CPU. | Restore the complete saved host image and verify it before return. |
 | IRQ, NMI and machine check | Linux owns normal host delivery. | The reviewed design must name the active owner and stack for each event. | An unowned event is terminal; it must not fall through into Linux with XNU CR3/GS active. |
+
+The shared handoff allocation has a fixed, reviewed virtual layout in the
+Linux and XNU roots. Its Linux-owned control page holds the immutable owner
+token, CPU/task identity, lease generation, and saved-state handle; Linux
+initializes it and XNU maps it read-only. A distinct stop-record page is
+writable by XNU only while the owner CPU is ceded; the host does not read or
+change it until the return trampoline has restored and verified Linux state.
+The Linux cooperation layer keeps both pages pinned and disjoint from the XNU
+reservation, source bytes, staged image, stacks, and verifier scratch. The
+page-table verifier must check each allowed virtual and physical range,
+permissions, and aliases. This layout is a requirement for review, not
+evidence that the current Linux/XNU mappings can safely be composed.
 
 The proposal does not assume that copying Linux kernel mappings into the XNU
 root is safe. The mapping composition, trampoline placement, TLB/PCID
@@ -70,9 +109,12 @@ must perform these steps in order:
    The final state list must be pinned to a Linux kernel build and XNU source
    revision; this proposal does not claim the list is already complete.
 4. Validate the owned XNU reservation and the complete page-table plan.
-   Require disjoint backing for source bytes, staged image, control memory,
-   and verifier scratch. Reject writable/executable aliasing and any mapping
-   outside the reviewed shared trampoline and reserved XNU extent.
+   Require disjoint backing for source bytes, staged image, XNU stacks, the
+   shared handoff allocation (trampoline, host-control page, and stop-record
+   page), and verifier scratch. Permit in the XNU root only the explicitly
+   reviewed handoff mappings and reserved XNU extent. Verify every allowed
+   virtual and physical range and its permissions; reject writable/executable
+   aliases and every unreviewed mapping.
 5. Install the reviewed per-CPU entry/exception state and switch address
    spaces in a fixed order. Keep an assembly-only return path reachable from
    both roots. Do not call Linux C while foreign CR3, GS, stack, or extended
@@ -89,10 +131,13 @@ review artifact before executable entry work begins.
 ## Return, faults, and shutdown
 
 Normal return is an explicit XNU-to-host handoff through the shared assembly
-trampoline. It carries a versioned stop record containing the owner token,
-CPU/task identity, stop kind, exact RIP/RSP, vector/error/address metadata,
-and the XNU build identity. The host validates the complete record before
-restoring Linux. An unknown, duplicate, nested, or stale stop is terminal.
+trampoline. XNU publishes a versioned stop record in the dedicated stop-record
+page at its fixed, reviewed virtual address. It contains the owner token,
+CPU/task identity, lease generation, stop kind, exact RIP/RSP,
+vector/error/address metadata, and XNU build identity. The trampoline switches
+to the saved Linux root and restores the host execution context before Linux
+validates the complete record or resumes the worker. An unknown, duplicate,
+nested, or stale stop is terminal.
 
 Recoverable XNU faults remain inside the source-pinned XNU exception path.
 The cooperation layer may accept only specifically reviewed host-return
@@ -130,9 +175,10 @@ artifacts remain on their existing path and are tested independently.
 
 | Gate | Required evidence before advancing |
 | --- | --- |
-| Design review | Review the owner model, complete state list, CR3/PCID composition, syscall/exception/MSR rules, NMI/IRQ/MCE ownership, stop ABI, and reverse-order rollback against the pinned Linux and XNU sources. Reject the proposal if any event has no safe owner. |
-| Kernel API test | On a disposable VM, validate ABI/version refusal, exclusive CPU ownership, same-task/same-CPU enforcement, registration removal, stale/duplicate stop rejection, and callback/module lifetime. This is still not XNU execution. |
-| Synthetic entry | Use the reviewed cooperation entry to run a test-owned shim through normal return, abort, controlled recoverable faults, fatal faults, and shutdown classification. Compare the full saved Linux state and prove the host remains usable. |
+| Design review | Review the owner model, complete state list, shared handoff allocation and permissions, CR3/PCID composition, syscall/exception/MSR rules, NMI/IRQ/MCE ownership, stop ABI, IPI/TLB progress, and reverse-order rollback against pinned Linux and XNU sources. Reject the proposal if any event lacks a safe owner. |
+| Linux progress while ceded | Against the pinned Linux build, prove every in-scope IPI/TLB wait path completes through a reviewed service path or enforced quiescence protocol, with bounded behavior and no stale translations. If this is unresolved, XNU entry remains disabled. |
+| Kernel API test | On a disposable VM, validate ABI/version refusal, exclusive CPU ownership, same-task/same-CPU enforcement, registration removal, stale/duplicate stop rejection, and callback/module lifetime. Exercise the selected IPI/TLB progress mechanism under SMP stress. This is still not XNU execution. |
+| Synthetic entry | Use the reviewed cooperation entry to run a test-owned shim through normal return, abort, controlled recoverable faults, fatal faults, and shutdown classification. Exercise Linux cross-CPU IPI/TLB operations while the shim runs. Compare the full saved Linux state and prove the host remains usable. |
 | Target artifact and ABI | Obtain or independently pin XNU source/configuration matching Tahoe 26.7.3, then bind the target BootKC, handoff symbol, boot arguments, and fixup rules to that source. |
 | XNU test boot | Only after the prior gates pass, use a separately named test artifact in a disposable VM to reach a recorded XNU console and clean XNU-initiated shutdown. Preserve the normal refusal path. |
 | Physical Intel | Complete the full native route and host-integrity record on one identified physical Intel Linux PC. |
@@ -151,6 +197,8 @@ shutdown, or either physical host profile.
 Review whether a version-pinned Linux cooperation layer with single-CPU
 ownership is the project route for native x86_64 hosting. If accepted, the
 next implementation unit is the kernel-owned owner-token and entry/return
-ABI in a disposable test kernel; no production FKI capability or XNU loader
-integration follows automatically. If rejected, the project needs a different
-native design before those implementation gates can be satisfied.
+ABI in a disposable test kernel, with the shared-page and IPI/TLB gates above
+kept closed until they pass. This does not authorize production entry,
+production FKI capability, or XNU loader integration. If the pinned Linux
+build cannot safely service or quiesce the ceded CPU, the project needs a
+different native design before entry work can proceed.

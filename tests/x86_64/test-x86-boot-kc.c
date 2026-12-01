@@ -472,9 +472,9 @@ int main(int argc, char **argv)
 			assert(memcmp(saved_targets, image + hib_offset + 0x100U, 4) == 0);
 			assert(memcmp(saved_targets + 4, image +
 			       (KERNEL_VA - HIB_VA), 8) == 0);
-			/* Hit only the second word, proving byte-stride chain traversal. */
+			/* The initial chain word must also be protected. */
 			put_u32(first_record, (xnu_boot_u32)(HIB_VA +
-				FIXUPS_CHAIN_WORD_OFFSET + 8U - KERNEL_VA));
+				FIXUPS_CHAIN_WORD_OFFSET - KERNEL_VA));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
@@ -552,6 +552,7 @@ int main(int argc, char **argv)
 				       collection, sizeof(collection), image, args.ksize,
 				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
 			put_u32(first_record, saved_address);
+			/* Hit only the second word, proving byte-stride chain traversal. */
 			put_u32(first_record, (xnu_boot_u32)(HIB_VA +
 				FIXUPS_CHAIN_WORD_OFFSET + 8U - KERNEL_VA));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(

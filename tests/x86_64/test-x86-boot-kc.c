@@ -147,9 +147,12 @@ static void make_outer_commands(void)
 	memcpy(entry + 32, "com.apple.kernel", sizeof("com.apple.kernel"));
 	put_segment(text, "__TEXT", OUTER_TEXT_VA, OUTER_TEXT_BYTES, 0, OUTER_TEXT_BYTES);
 	put_segment(hib, "__HIB", HIB_VA, HIB_BYTES, HIB_FILEOFF, HIB_BYTES);
-	put_u32(hib + 56, 7);
-	put_u32(hib + 60, 7);
+	/* The writable relocation base is after __HIB, as in the Tahoe layout. */
+	put_u32(hib + 56, 5);
+	put_u32(hib + 60, 5);
 	put_segment(data, "__DATA", KERNEL_VA, DATA_VMSIZE, KERNEL_FILEOFF, DATA_FILESIZE);
+	put_u32(data + 56, 7);
+	put_u32(data + 60, 7);
 	put_segment(linkedit, "__LINKEDIT", LINKEDIT_VA, LINKEDIT_BYTES,
 		    LINKEDIT_FILEOFF, LINKEDIT_BYTES);
 	put_u32(dysymtab, 0xb); /* LC_DYSYMTAB */
@@ -187,17 +190,21 @@ static void make_outer_commands(void)
 		FIXUPS_CHAIN_RECORD_OFFSET + 20, 1);
 	put_u16(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET +
 		FIXUPS_CHAIN_RECORD_OFFSET + 22, FIXUPS_CHAIN_WORD_OFFSET);
+	/* Format 11's next field is a byte distance, so visit both words. */
+	put_u64(collection + HIB_FILEOFF + FIXUPS_CHAIN_WORD_OFFSET,
+		(xnu_boot_u64)8U << 51);
+	put_u64(collection + HIB_FILEOFF + FIXUPS_CHAIN_WORD_OFFSET + 8U, 0);
 	put_u32(thread, 5); /* LC_UNIXTHREAD */
 	put_u32(thread + 4, THREAD_COMMAND_BYTES);
 	put_u32(thread + 8, 4); /* x86_THREAD_STATE64 */
 	put_u32(thread + 12, 42);
 	put_u64(thread + 16 + 16 * 8, HIB_VA);
 	for (unsigned int i = 0; i < LOCAL_HIB_RELOC_COUNT; i++) {
-		put_u32(collection + LOCAL_RELOC_FILEOFF + i * 8U, 0x100U + i * 8U);
+		put_u32(collection + LOCAL_RELOC_FILEOFF + i * 8U,
+			(xnu_boot_u32)(HIB_VA + 0x100U + i * 8U - KERNEL_VA));
 		put_u32(collection + LOCAL_RELOC_FILEOFF + i * 8U + 4U, 2U << 25);
 	}
-	put_u32(collection + LOCAL_RELOC_FILEOFF + LOCAL_HIB_RELOC_COUNT * 8U,
-		(xnu_boot_u32)(KERNEL_VA - HIB_VA));
+	put_u32(collection + LOCAL_RELOC_FILEOFF + LOCAL_HIB_RELOC_COUNT * 8U, 0);
 	put_u32(collection + LOCAL_RELOC_FILEOFF + LOCAL_HIB_RELOC_COUNT * 8U + 4U,
 		3U << 25);
 	collection[OUTER_TEXT_BYTES - 1] = 0x31;
@@ -465,11 +472,20 @@ int main(int argc, char **argv)
 			assert(memcmp(saved_targets, image + hib_offset + 0x100U, 4) == 0);
 			assert(memcmp(saved_targets + 4, image +
 			       (KERNEL_VA - HIB_VA), 8) == 0);
+			/* Hit only the second word, proving byte-stride chain traversal. */
+			put_u32(first_record, (xnu_boot_u32)(HIB_VA +
+				FIXUPS_CHAIN_WORD_OFFSET + 8U - KERNEL_VA));
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
+			put_u32(first_record, saved_address);
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize - 1,
 				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EINVAL);
-			put_u32(last_record, 0x100U);
+			put_u32(last_record,
+				(xnu_boot_u32)(HIB_VA + 0x100U - KERNEL_VA));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
@@ -492,12 +508,12 @@ int main(int argc, char **argv)
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
-				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EOPNOTSUPP);
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ERANGE);
 			put_u32(first_record, 0xffffffffU);
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
-				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EOPNOTSUPP);
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
 			put_u32(first_record, saved_address);
 			put_u32(first_record + 4, saved_bits | (1U << 27));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
@@ -521,21 +537,23 @@ int main(int argc, char **argv)
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, changed_outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
-				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ERANGE);
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
 			changed_outer[1] = outer[1];
-			changed_outer[1].vmaddr += PAGE_BYTES;
+			changed_outer[2].vmaddr += PAGE_BYTES;
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, changed_outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
-				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ERANGE);
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
 			memcpy(changed_outer, outer, sizeof(outer));
-			put_u32(first_record, (xnu_boot_u32)(FIXUPS_PA - IMAGE_PA));
+			put_u32(first_record, (xnu_boot_u32)(FIXUPS_PA -
+				((xnu_boot_u32)KERNEL_VA + args.kslide)));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
 				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
 			put_u32(first_record, saved_address);
-			put_u32(first_record, FIXUPS_CHAIN_WORD_OFFSET);
+			put_u32(first_record, (xnu_boot_u32)(HIB_VA +
+				FIXUPS_CHAIN_WORD_OFFSET + 8U - KERNEL_VA));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,

@@ -90,11 +90,15 @@ selected raw record, recalculated its destination through outer segment
 metadata, confirmed the destination matches preflight, and verified the
 post-apply value at that derived offset. Both samples passed and the staged
 file SHA-256 remained unchanged. This dev verifier reuses parsed outer
-segment metadata; it is not a second Mach-O parser. The current revision also
-adds known-destination fixtures for positive and negative `r_address` values,
-plus overflow and underflow; the next OTA run will execute them. Even after
-they pass, the sample checks do not establish that the whole collection is
-executable, enter XNU, or validate native boot.
+segment metadata; it is not a second Mach-O parser. The current revision adds
+known-destination fixtures to `tests/x86_64/test-bootkc-synthetic-copy.py`.
+The fixtures call the verifier without a preflight target list and check the
+fixed (file, staged) offset pairs `(36, 4)` for a negative displacement and
+`(104, 0x2008)` for a positive displacement, plus overflow, underflow, and
+no-op refusal. The synthetic-copy suite passed locally; CI for the updated
+head is pending. Even after those fixtures pass in CI, the sample checks do
+not establish that the whole collection is executable, enter XNU, or validate
+native boot.
 
 The private local-relocation application in [OTA workflow run #196](https://github.com/Personed/liXNU/actions/runs/46709438747)
 processed the actual 25G342 table: 65,317 records, including 14 width-32 and

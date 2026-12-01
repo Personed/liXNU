@@ -42,6 +42,20 @@ static uint64_t sample_read_u64le(const unsigned char *p)
 	       ((uint64_t)sample_read_u32le(p + 4) << 32);
 }
 
+static void sample_write_u32le(unsigned char *p, uint32_t value)
+{
+	p[0] = (unsigned char)value;
+	p[1] = (unsigned char)(value >> 8);
+	p[2] = (unsigned char)(value >> 16);
+	p[3] = (unsigned char)(value >> 24);
+}
+
+static void sample_write_u64le(unsigned char *p, uint64_t value)
+{
+	sample_write_u32le(p, (uint32_t)value);
+	sample_write_u32le(p + 4, (uint32_t)(value >> 32));
+}
+
 static int sample_local_reloc_target_pa(uint64_t writable_base,
 					uint32_t raw_address,
 					uint64_t *target_pa)
@@ -161,7 +175,8 @@ static int capture_relocation_samples(
 	unsigned int i;
 	int err;
 
-	if (!fileset || !segments || !segment_count || !targets || !target_count ||
+	if (!fileset || !segments || !segment_count ||
+	    (targets && !target_count) || (!targets && target_count) ||
 	    !source || !image || !sample32 || !sample64 || !slide ||
 	    slide > UINT32_MAX)
 		return -EINVAL;
@@ -231,7 +246,7 @@ static int capture_relocation_samples(
 		staged_offset = target_pa - image_pa;
 		err = capture_relocation_sample(width, file_offset, staged_offset,
 						 source, image, slide, sample);
-		if (!err)
+		if (!err && targets)
 			err = preflight_target_matches(targets, target_count, sample);
 		if (err)
 			return err;
@@ -256,6 +271,57 @@ static int check_relocation_sample(const struct relocation_sample *sample,
 	else
 		return -EOPNOTSUPP;
 	return actual == sample->expected && actual != sample->original ? 0 : -EIO;
+}
+
+static int test_sample_relocation_destinations(void)
+{
+	unsigned char source_bytes[128] = { 0 };
+	unsigned char image_bytes[0x3000] = { 0 };
+	struct mapped_file source = { .data = source_bytes, .size = sizeof(source_bytes) };
+	struct mapped_file image = { .data = image_bytes, .size = sizeof(image_bytes) };
+	struct xnu_macho_x86_64_info fileset = { 0 };
+	struct xnu_macho_x86_64_segment segments[3] = {
+		{ .vmaddr = 0x2000, .vmsize = 16, .fileoff = 0, .filesize = 16,
+		  .initprot = 2 },
+		{ .vmaddr = 0x1000, .vmsize = 16, .fileoff = 32, .filesize = 16,
+		  .initprot = 7 },
+		{ .vmaddr = 0x3000, .vmsize = 16, .fileoff = 96, .filesize = 16,
+		  .initprot = 7 },
+	};
+	struct relocation_sample sample32 = { 0 }, sample64 = { 0 };
+	const uint32_t original32 = 0x1000U;
+	const uint64_t original64 = 0x100000000ULL;
+	int err;
+
+	fileset.fileset_local_relocs.command_present = 1;
+	fileset.fileset_local_relocs.dataoff = 112;
+	fileset.fileset_local_relocs.count = 2;
+	sample_write_u32le(source_bytes + 112, 0xfffff004U);
+	sample_write_u32le(source_bytes + 116, 2U << 25);
+	sample_write_u32le(source_bytes + 120, 0x00001008U);
+	sample_write_u32le(source_bytes + 124, 3U << 25);
+	sample_write_u32le(source_bytes + 36, original32);
+	sample_write_u64le(source_bytes + 104, original64);
+	sample_write_u32le(image_bytes + 4, original32);
+	sample_write_u64le(image_bytes + 0x2008, original64);
+
+	err = capture_relocation_samples(&fileset, segments, 3, NULL, 0,
+					 &source, &image, 0x5000, 0x4000,
+					 &sample32, &sample64);
+	if (err || sample32.file_offset != 36 || sample32.staged_offset != 4 ||
+	    sample32.width != 4U || sample64.file_offset != 104 ||
+	    sample64.staged_offset != 0x2008 || sample64.width != 8U)
+		return -EIO;
+	if (check_relocation_sample(&sample32, &image) != -EIO ||
+	    check_relocation_sample(&sample64, &image) != -EIO)
+		return -EIO;
+	sample_write_u32le(image_bytes + sample32.staged_offset,
+			   (uint32_t)sample32.expected);
+	sample_write_u64le(image_bytes + sample64.staged_offset, sample64.expected);
+	if (check_relocation_sample(&sample32, &image) ||
+	    check_relocation_sample(&sample64, &image))
+		return -EIO;
+	return 0;
 }
 
 static int map_file(const char *path, int writable, struct mapped_file *file)
@@ -316,11 +382,13 @@ int main(int argc, char **argv)
 
 	if (argc == 2 && !strcmp(argv[1], "--self-test-local-reloc-map")) {
 		err = test_sample_local_reloc_target_pa();
+		if (!err)
+			err = test_sample_relocation_destinations();
 		if (err) {
 			fprintf(stderr, "local-relocation destination fixtures failed: %d\n", err);
 			return 1;
 		}
-		puts("BOOTKC_LOCAL_RELOCATION_MAP_FIXTURES positive=pass negative=pass overflow=pass");
+		puts("BOOTKC_LOCAL_RELOCATION_MAP_FIXTURES destination_pairs=pass positive=pass negative=pass overflow=pass no_op=detected");
 		return 0;
 	}
 	if (argc == 8 && !strcmp(argv[1], "--apply-local-relocations")) {

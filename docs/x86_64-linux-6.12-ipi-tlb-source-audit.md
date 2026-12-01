@@ -1,0 +1,72 @@
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+# x86_64 Linux v6.12 IPI and TLB source audit
+
+## Status and scope
+
+This is a read-only source audit for the Linux progress gate in the
+[kernel-cooperation proposal](x86_64-kernel-cooperation-proposal.md#linux-progress-while-the-owner-cpu-is-ceded).
+It identifies the v6.12 TLB and cross-CPU callback behavior that a future
+cooperation design must preserve or quiesce. It does not implement a service
+path, CPU-offline protocol, entry transaction, or authorization to execute
+XNU.
+
+The inspected input is upstream Linux v6.12. The source archive SHA-256 is
+`c148131ddf77ec5252eb1067cad8ed62b498c4bee79cc46b44659f2348cbd494`, the
+digest checked by the [test-kernel mediation workflow](../.github/workflows/x86_64-kernel-mediation.yml).
+This pins the disposable probe source; it does not declare v6.12 a supported
+production host kernel or establish compatibility with the Tahoe target XNU.
+
+## Observed source paths
+
+| Path | Linux v6.12 behavior | Consequence for a ceded CPU |
+| --- | --- | --- |
+| Remote TLB invalidation: [`native_flush_tlb_multi()`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/mm/tlb.c#L903-L933) | When page-table pages are freed, Linux calls `on_each_cpu_mask(..., wait=true)` so every CPU in the supplied mask is included. Otherwise it calls `on_each_cpu_cond_mask(..., wait=true)` and skips CPUs marked lazy, which Linux expects to flush on their next context switch. | An online CPU in the target mask must complete the callback before the caller can proceed. The lazy-CPU exception relies on a later Linux context switch; it cannot be assumed for a CPU executing XNU. A freed page-table page must not be reclaimed before all required acknowledgements. |
+| Cross-CPU call queue: [`smp_call_function_many_cond()`](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L785-L887) | Linux intersects the requested mask with `cpu_online_mask`, queues per-CPU callbacks, sends a call-function IPI, and, for synchronous calls, waits on each target's CSD lock. `on_each_cpu_cond_mask()` passes the wait flag through to this path. | If the owner remains online and is in the requested mask, Linux may send work to it and wait for completion. The ordinary wait path has no timeout or abort; the debug path can report a stuck CSD but continues waiting. A task/CPU/generation token does not change mask membership or complete the callback. |
+| Call-function IPI handlers: [`sysvec_call_function()` and `sysvec_call_function_single()`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/smp.c#L257-L273) and [`__flush_smp_call_function_queue()`](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L450-L619) | The x86 handlers acknowledge the APIC vector and enter Linux's generic queue processing. The queue handles synchronous and asynchronous callbacks, IRQ work, and task-wakeup callbacks. | A service path cannot treat the vector as an acknowledgement-only event. It must run the required Linux work with valid host entry state, or the design must prevent such work from targeting the ceded CPU. Running these callbacks under XNU CR3, GS, or stack state is unproven. |
+| Reschedule IPI: [`sysvec_reschedule_ipi()`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/smp.c#L244-L255) | The handler enters `scheduler_ipi()` after APIC acknowledgement. | Reschedule IPIs also depend on Linux scheduler and per-CPU state. They are not covered by the owner-token test. |
+| Stop-machine and CPU hotplug: [`stop_machine_cpuslocked()`](https://github.com/torvalds/linux/blob/v6.12/kernel/stop_machine.c#L586-L630), [`takedown_cpu()`](https://github.com/torvalds/linux/blob/v6.12/kernel/cpu.c#L1295-L1347) | Stop-machine rendezvous targets the online CPU set. CPU teardown parks per-CPU threads, runs a stop-machine callback, removes the CPU from the online state, waits for the AP thread to die, and then invokes architecture CPU removal. | Clearing a bit in `cpu_online_mask` is not a CPU-ownership protocol. Linux hotplug is a larger teardown and re-online lifecycle and does not authorize leaving XNU running on a logically offline CPU. |
+
+## Assessment
+
+Linux v6.12 does not provide evidence that a CPU can remain a normal online
+Linux CPU while executing XNU and still service arbitrary Linux work safely.
+In particular, a synchronous TLB or SMP operation can wait on a target CPU's
+callback completion. If the CPU cannot enter the Linux handler with the
+required Linux state, the wait has no built-in completion bound. The
+page-table-freeing TLB path also cannot skip a target merely because it is in
+lazy mode.
+
+The alternative of excluding the owner from `cpu_online_mask` is not
+established by the mediation probe. The v6.12 CPU-hotplug path performs
+scheduler, interrupt, stop-machine, RCU, and architecture teardown work; its
+offline state does not transfer physical CPU ownership or define a safe path
+to execute and later resume XNU.
+
+PR [#401](https://github.com/Personed/liXNU/pull/401) validates synthetic
+task/CPU/generation token checks in a disposable test kernel. It does not
+change Linux TLB targeting, service the Linux call-function or reschedule
+vectors while an XNU context is active, alter CPU-hotplug state, or exercise
+XNU entry. The test therefore does not close this gate.
+
+## Evidence required before XNU entry
+
+A design pinned to a Linux source, configuration, and CPU profile must choose
+and validate one route:
+
+1. **Linux-owned service:** define the exact interrupt and callback set that
+   can arrive while the CPU is ceded, with a reviewed entry/restore sequence
+   that makes Linux state valid before any Linux handler or callback runs.
+2. **Enforced quiescence:** integrate with Linux scheduler, MM/TLB, interrupt,
+   and CPU-hotplug ownership so no operation waits on the ceded CPU and no
+   host mapping or page-table memory is reclaimed before safe completion.
+
+For either route, the test plan must cover TLB invalidations both with and
+without page-table freeing, synchronous cross-CPU callbacks, reschedule and
+other in-scope IPI work, timeouts, and rollback. It must prove bounded
+completion, absence of stale host translations, and preservation of Linux
+state. Passing a QEMU shim would be test-kernel evidence only; production XNU
+entry, fault recovery, shutdown, and physical Intel and AMD acceptance remain
+separate gates.
+
+Until a route passes design review and its tests, native x86_64 XNU entry
+remains disabled and the normal `xnu.ko` refusal path remains in force.

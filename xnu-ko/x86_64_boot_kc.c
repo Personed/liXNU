@@ -591,7 +591,7 @@ int xnu_x86_boot_kc_preflight_local_relocations(
 	if (writable_base > MAX_BOOT_PA - args->kslide)
 		return -ERANGE;
 	writable_base += args->kslide;
-	if (writable_base > MAX_BOOT_PA)
+	if (writable_base > MAX_BOOT_PA || writable_base != args->kaddr)
 		return -ERANGE;
 
 	for (i = 0; i < relocs->count; i++) {

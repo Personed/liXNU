@@ -522,6 +522,12 @@ int main(int argc, char **argv)
 				       &args, &observed_layout, changed_outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
 				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ERANGE);
+			changed_outer[1] = outer[1];
+			changed_outer[1].vmaddr += PAGE_BYTES;
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, changed_outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ERANGE);
 			memcpy(changed_outer, outer, sizeof(outer));
 			put_u32(first_record, (xnu_boot_u32)(FIXUPS_PA - IMAGE_PA));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(

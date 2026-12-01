@@ -40,14 +40,14 @@ The synthetic entry-envelope gate is intentionally narrower than an XNU run. It 
 
 ## Status of disposable-VM gates
 
-The following evidence was recorded on PR #389 head `a013cb3` on 2026-12-01. These results describe test-only Linux shims; they do not mean the PR is merged or that XNU ran.
+The following evidence was recorded on PR #394 head `34ad21b` on 2026-12-01. These results describe test-only Linux shims; the PR is not merged and XNU did not run.
 
 | Gate | Result | Evidence and limit |
 | --- | --- | --- |
-| Linux boundary baseline and synthetic entry/return envelope | Passed in the two-vCPU disposable QEMU VM in [boundary-probe run #1324](https://github.com/Personed/liXNU/actions/runs/46740470495). The logs show normal return, software abort, shutdown classification, stack canaries, host-state/XSAVE checks, and task-continuation cases on both vCPUs. The shim uses Linux's current address space and does not enter XNU. |
-| Controlled test-only `#PF` and `#GP` recovery | Passed in [exception-recovery run #833](https://github.com/Personed/liXNU/actions/runs/46740470932). The QEMU lane checked vectors 14 and 13, fault RIPs, error codes, `CR2`, a single accepted recovery, register/stack/IDTR restoration, post-recovery syscalls, module cleanup, and guest power-off on both vCPUs. The Debian lane also passed its kernel/header mismatch refusal cases. |
-| Test-only NMI callback and return | Passed with one QMP-injected NMI in the disposable one-vCPU VM in [NMI-boundary run #785](https://github.com/Personed/liXNU/actions/runs/46740470706). It retains Linux's IDT and uses Linux's NMI callback API; it does not route an NMI to XNU or prove production exception ownership. |
-| Test-only stop classification and guest cleanup | Passed as part of [boundary-probe run #1324](https://github.com/Personed/liXNU/actions/runs/46740470495). The halt/restart modes classify a synthetic stop and the disposable guest later powers off. This is not XNU shutdown, host power management, or a real reboot. |
+| Linux boundary baseline and synthetic entry/return envelope | Passed in the two-vCPU disposable QEMU VM in [boundary-probe run #1326](https://github.com/Personed/liXNU/actions/runs/46746390432). Normal return, software abort, cooperative reply/timeout, and halt/restart classification run on both vCPUs. The separate continuation case fixes `owner_cpu=0` and `responder_cpu=1`; it does not test vCPU 1 as owner. The shim uses Linux's current address space and does not enter XNU. |
+| Controlled test-only `#PF` and `#GP` recovery | Passed in [exception-recovery run #835](https://github.com/Personed/liXNU/actions/runs/46746390349). The QEMU lane checked vectors 14 and 13, fault RIPs, error codes, `CR2`, a single accepted recovery, register/stack/IDTR restoration, post-recovery syscalls, module cleanup, and guest power-off on both vCPUs. The Debian lane also passed its kernel/header mismatch refusal cases. |
+| Test-only NMI callback and return | Passed in [NMI-boundary run #787](https://github.com/Personed/liXNU/actions/runs/46746390584) using two disposable one-vCPU TCG VMs: `linux-root` and `private-root`. Each VM received one QMP-injected NMI and powered off cleanly. Both retain Linux's IDT and use Linux's NMI callback API; neither routes an NMI to XNU nor proves production exception ownership. |
+| Test-only stop classification and guest cleanup | Passed as part of [boundary-probe run #1326](https://github.com/Personed/liXNU/actions/runs/46746390432). The halt/restart modes classify a synthetic stop and the disposable guest later powers off. This is not XNU shutdown, host power management, or a real reboot. |
 | Production XNU entry, exception ownership, and shutdown | Not implemented. The x86_64 XNU module remains fail-closed and `fki_caps() == 0`; the source/ABI, memory and CR3 composition, syscall/exception mediation, rollback, and hardware acceptance gates below remain open. |
 
 ## Evidence currently missing

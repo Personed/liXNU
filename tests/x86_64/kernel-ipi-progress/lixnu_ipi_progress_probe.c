@@ -13,6 +13,7 @@
 #include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/preempt.h>
+#include <linux/sched.h>
 #include <linux/smp.h>
 #include <linux/string.h>
 #include <linux/timekeeping.h>
@@ -62,6 +63,13 @@ static int lixnu_find_other_online_cpu(unsigned int owner_cpu)
 	return -EOPNOTSUPP;
 }
 
+/* Keep the task's kthread state alive until its owner calls kthread_stop(). */
+static void lixnu_ipi_wait_for_stop(void)
+{
+	while (!kthread_should_stop())
+		schedule_timeout_interruptible(HZ);
+}
+
 static void lixnu_ipi_progress_callback(void *opaque)
 {
 	struct lixnu_ipi_progress_probe *probe = opaque;
@@ -81,11 +89,13 @@ static int lixnu_ipi_remote_thread(void *opaque)
 					 msecs_to_jiffies(IPI_WORKER_TIMEOUT_MS))) {
 		probe->remote_error = -ETIMEDOUT;
 		complete(&probe->remote_done);
+		lixnu_ipi_wait_for_stop();
 		return probe->remote_error;
 	}
 	if (kthread_should_stop()) {
 		probe->remote_error = -ECANCELED;
 		complete(&probe->remote_done);
+		lixnu_ipi_wait_for_stop();
 		return probe->remote_error;
 	}
 
@@ -93,6 +103,7 @@ static int lixnu_ipi_remote_thread(void *opaque)
 					lixnu_ipi_progress_callback, probe, 0);
 	if (probe->remote_error) {
 		complete(&probe->remote_done);
+		lixnu_ipi_wait_for_stop();
 		return probe->remote_error;
 	}
 	atomic_set(&probe->ipi_queued, 1);
@@ -104,6 +115,7 @@ static int lixnu_ipi_remote_thread(void *opaque)
 	}
 	atomic_set(&probe->remote_completed, 1);
 	complete(&probe->remote_done);
+	lixnu_ipi_wait_for_stop();
 	return probe->remote_error;
 }
 
@@ -240,6 +252,7 @@ release_owner:
 out:
 	probe->owner_error = error;
 	complete(&probe->owner_done);
+	lixnu_ipi_wait_for_stop();
 	return error;
 }
 

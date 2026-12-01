@@ -40,6 +40,8 @@ jobs:
           bash tests/x86_64/test-x86-boot-kc.sh
       - name: Run source-pinned x86 CPU eligibility fixtures
         run: tests/x86_64/test-x86-cpu-compat.sh
+      - name: Check old and split Linux CPUID headers
+        run: bash tests/x86_64/test-x86-cpuid-headers.sh
       - name: Run read-only Mach-O artifact inspector fixtures
         run: tests/x86_64/test-macho-inspect.sh
       - name: Check Intel BootKC physical staging plan

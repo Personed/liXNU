@@ -1,10 +1,12 @@
-name: Tahoe Intel OTA inventory
+name: Tahoe OTA and AMD compatibility inventory
 
 on:
   pull_request:
     paths:
       - ".github/workflows/x86_64-tahoe-ota-audit.yml"
       - "scripts/x86_64/audit-tahoe-ota.py"
+      - "tests/x86_64/test-audit-amd-vanilla.py"
+      - "docs/x86_64-amd-vanilla-compatibility-audit.md"
       - "scripts/x86_64/audit-tahoe-system-volume.py"
       - "scripts/x86_64/inspect_bootkc_fixups.py"
       - "tests/x86_64/test-audit-tahoe-ota.py"
@@ -13,6 +15,7 @@ on:
       - "tests/x86_64/fileset_member_audit_test.c"
       - "tests/x86_64/test-fileset-member-audit.sh"
       - "tests/x86_64/test-plan-bootkc-stage.py"
+      - "tests/x86_64/test-bootkc-planner-preflight.py"
       - "tests/x86_64/test-carveout-vm.sh"
       - "tests/x86_64/build-bootkc-manifest.py"
       - "tests/x86_64/test-build-bootkc-manifest.py"
@@ -27,8 +30,12 @@ on:
       - "tools/dev/x86_64/verify-bootkc-staged.c"
       - "tests/x86_64/test-bootkc-synthetic-copy.py"
       - "tests/x86_64/test-x86-boot-kc.c"
+      - "tests/x86_64/verify-real-bootkc-chains.c"
+      - "tests/x86_64/test-real-bootkc-chain-tool.py"
+      - "xnu-ko/x86_64_boot_ptd.*"
       - "xnu-ko/x86_64_boot_kc.*"
       - "xnu-ko/x86_64_page_table_audit.*"
+      - "xnu-ko/x86_64_pte_placement.*"
       - "tools/dev/x86_64/xnu-fileset-metadata.c"
       - "xnu-ko/macho_parse_x86_64.c"
       - "xnu-ko/macho_parse_x86_64.h"
@@ -43,17 +50,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/x86_64/test-audit-tahoe-ota.py
+      - run: python3 tests/x86_64/test-audit-amd-vanilla.py
       - run: tests/x86_64/test-fileset-member-audit.sh
       - run: python3 tests/x86_64/test-inspect-bootkc-fixups.py
       - run: python3 tests/x86_64/test-plan-bootkc-stage.py
       - run: python3 tests/x86_64/test-build-bootkc-manifest.py
       - run: python3 tests/x86_64/test-bootkc-synthetic-copy.py
+      - run: python3 tests/x86_64/test-real-bootkc-chain-tool.py
 
   inventory-pinned-intel-ota:
     runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the pinned AMD_Vanilla patch inventory
+        run: |
+          set -euo pipefail
+          patches="$RUNNER_TEMP/amd-vanilla-patches.plist"
+          curl -fsSL --retry 3 \
+            https://raw.githubusercontent.com/AMD-OSX/AMD_Vanilla/eaf52ef292abf4ebec899df6d48626569ba50cc6/patches.plist \
+            -o "$patches"
+          printf '%s  %s\n' \
+            4bc820109b3d020c3c547fa23c49e0098e4f4a2c625ed6184dd54e390e84e1ab \
+            "$patches" | shasum -a 256 --check --status
       - name: Build the read-only fileset inspector
         run: |
           cc -std=c11 -Wall -Wextra -Werror \
@@ -71,6 +90,7 @@ jobs:
             --require-entry-window \
             --audit-fileset-members \
             --require-pinned-fileset-nlist-counts \
+            --amd-vanilla-patches "$RUNNER_TEMP/amd-vanilla-patches.plist" \
             --rehearse-staging \
             --base-system-root / \
             | tee "$RUNNER_TEMP/tahoe-intel-ota.json"
@@ -164,6 +184,22 @@ jobs:
           test "${#boot_fields[@]}" -eq 4
           "$work/verify-bootkc-staged" "$work/BootKernelExtensions.kc" \
             "$work/staged.bin" "${boot_fields[@]}"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -I xnu-ko \
+            tests/x86_64/verify-real-bootkc-chains.c xnu-ko/macho_parse_x86_64.c \
+            xnu-ko/x86_64_boot_args.c xnu-ko/x86_64_boot_layout.c \
+            xnu-ko/x86_64_boot_kc.c xnu-ko/x86_64_boot_ptd.c \
+            xnu-ko/x86_64_page_table_audit.c -o "$work/verify-bootkc-chains"
+          chain_report=$(timeout 180 "$work/verify-bootkc-chains" "$work/BootKernelExtensions.kc" \
+            "${boot_fields[@]}")
+          python3 - "$audit_report" "$chain_report" <<'PY'
+          import json
+          import sys
+          expected = json.load(open(sys.argv[1]))['ota_boot_collection']['outer_chained_fixups']['chain_words']
+          marker = 'BOOTKC_PRIMARY_CHAINS_VALIDATED_SYNTHETIC_ROOT='
+          assert type(expected) is int and expected > 0
+          assert sys.argv[2] == marker + str(expected), (sys.argv[2], expected)
+          print(sys.argv[2])
+          PY
           cp -- "$work/staged.bin" "$work/staged-corrupt.bin"
           python3 - "$work/staging-plan.json" "$work/staged-corrupt.bin" <<'PY'
           import json
@@ -191,7 +227,7 @@ jobs:
           FKI_CONTIG_PROBE=1 BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \
             tests/x86_64/test-carveout-vm.sh "$KDIR" full
           FKI_CONTIG_PROBE=1 BOOTKC_MANIFEST=1 tests/x86_64/test-carveout-vm.sh "$KDIR" full
-          FKI_CONTIG_PROBE=1 BOOTKC_SKIP_REAL_GENERIC_NEGATIVE_CASES=1 \
+          FKI_CONTIG_PROBE=1 FKI_PREFETCH_REAL_BOOTKC_FIRMWARE=1 BOOTKC_SKIP_REAL_GENERIC_NEGATIVE_CASES=1 \
             BOOTKC_REAL_INVENTORY="$audit_report" \
             BOOTKC_REAL_COLLECTION="$work/BootKernelExtensions.kc" \
             BOOTKC_REAL_STAGED_SHA256="$staged_sha" \

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/atomic.h>
+#include <linux/cc_platform.h>
+#include <linux/cpumask.h>
 #include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/sched.h>
@@ -11,8 +14,11 @@
 #include <asm/cpufeature.h>
 #include <asm/desc.h>
 #include <asm/nmi.h>
+#include <asm/processor.h>
 #include <asm/ptrace.h>
+#include <asm/special_insns.h>
 
+#include "fki_x86_64_cr3.h"
 #include "nmi_boundary_uapi.h"
 
 #define DEVICE_NAME "x86-nmi-boundary"
@@ -78,6 +84,9 @@ static atomic_t duplicate_count = ATOMIC_INIT(0);
 static atomic_t unexpected_count = ATOMIC_INIT(0);
 static struct x86_nmi_boundary_result probe_result;
 static struct task_struct *probe_task;
+static unsigned long probe_window_cr3;
+static bool private_root;
+module_param(private_root, bool, 0400);
 static bool handler_registered;
 static bool run_started;
 static bool run_finalized;
@@ -126,6 +135,45 @@ static __always_inline unsigned long read_host_cr3(void)
 
 	asm volatile("mov %%cr3, %0" : "=r"(cr3) :: "memory");
 	return cr3;
+}
+
+static bool private_root_supported(void)
+{
+	unsigned long unsupported = X86_CR4_PCIDE | X86_CR4_LA57;
+	unsigned int vendor[3], max_leaf;
+
+#ifdef X86_CR4_LAM_SUP
+	unsupported |= X86_CR4_LAM_SUP;
+#endif
+#ifdef X86_CR4_LASS
+	unsupported |= X86_CR4_LASS;
+#endif
+	if (num_possible_cpus() != 1 || PAGE_SIZE != FKI_X86_CR3_PAGE_SIZE ||
+	    boot_cpu_has(X86_FEATURE_PTI) || cc_platform_has(CC_ATTR_MEM_ENCRYPT) ||
+	    (__read_cr4() & unsupported))
+		return false;
+	cpuid(0x40000000, &max_leaf, &vendor[0], &vendor[1], &vendor[2]);
+	return max_leaf >= 0x40000000 &&
+	       !memcmp(vendor, "TCGTCGTCGTCG", sizeof(vendor));
+}
+
+static int copy_linux_root(struct page *root, unsigned long saved_cr3,
+			   unsigned long *window_cr3)
+{
+	struct fki_x86_cr3 saved;
+	int err;
+
+	err = fki_x86_decode_cr3(saved_cr3, boot_cpu_data.x86_phys_bits, false,
+				 false, &saved);
+	if (err)
+		return err;
+	if (!saved.root_pa || !pfn_valid(saved.root_pa >> PAGE_SHIFT))
+		return -EFAULT;
+
+	/* One possible CPU and disabled IRQs keep the Linux root stable. */
+	memcpy(page_address(root), __va(saved.root_pa), PAGE_SIZE);
+	*window_cr3 = page_to_phys(root) | saved.cache_flags;
+	return 0;
 }
 
 static notrace int nmi_boundary_handler(unsigned int type, struct pt_regs *regs)
@@ -180,7 +228,7 @@ static notrace int nmi_boundary_handler(unsigned int type, struct pt_regs *regs)
 		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_IDTR;
 	if (current != READ_ONCE(probe_task) ||
 	    current->pid != READ_ONCE(probe_result.task_pid_before) ||
-	    probe_result.cr3_nmi != READ_ONCE(probe_result.cr3_before))
+	    probe_result.cr3_nmi != READ_ONCE(probe_window_cr3))
 		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_HOST_STATE;
 
 	smp_wmb();
@@ -233,7 +281,8 @@ static void evaluate_result(bool check_syscall)
 	if (probe_result.task_pid_before <= 0 ||
 	    probe_result.task_pid_nmi != probe_result.task_pid_before ||
 	    probe_result.task_pid_after != probe_result.task_pid_before ||
-	    probe_result.cr3_before != probe_result.cr3_nmi ||
+	    probe_result.cr3_nmi != READ_ONCE(probe_window_cr3) ||
+	    probe_result.cr3_return != READ_ONCE(probe_window_cr3) ||
 	    probe_result.cr3_before != probe_result.cr3_after)
 		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_HOST_STATE;
 	if (check_syscall &&
@@ -241,12 +290,55 @@ static void evaluate_result(bool check_syscall)
 		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_SYSCALL;
 }
 
+static int run_probe_window(struct page *root)
+{
+	unsigned long irq_flags, rsp_before, rsp_after;
+	unsigned long window_cr3, returned_cr3;
+	int ret = 0;
+
+	preempt_disable();
+	probe_result.cpu_before = raw_smp_processor_id();
+	if (probe_result.cpu_before != 0) {
+		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_CPU;
+		ret = -EXDEV;
+		goto out_preempt;
+	}
+
+	local_irq_save(irq_flags);
+	probe_result.cr3_before = read_host_cr3();
+	window_cr3 = probe_result.cr3_before;
+	if (root) {
+		ret = copy_linux_root(root, probe_result.cr3_before, &window_cr3);
+		if (ret)
+			goto out_irq;
+		native_write_cr3(window_cr3);
+	}
+	WRITE_ONCE(probe_window_cr3, window_cr3);
+	asm volatile("mov %%rsp, %0" : "=r"(rsp_before) :: "memory");
+	x86_nmi_probe_wait();
+	asm volatile("mov %%rsp, %0" : "=r"(rsp_after) :: "memory");
+	returned_cr3 = read_host_cr3();
+	probe_result.cr3_return = returned_cr3;
+	if (root)
+		native_write_cr3(probe_result.cr3_before);
+	probe_result.cr3_after = read_host_cr3();
+	if (root && probe_result.cr3_after != probe_result.cr3_before)
+		panic("x86-nmi-boundary: Linux CR3 restoration failed");
+	if (returned_cr3 != window_cr3 || current != READ_ONCE(probe_task))
+		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_HOST_STATE;
+	if (rsp_before != rsp_after)
+		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_RSP;
+	probe_result.task_pid_after = current->pid;
+out_irq:
+	local_irq_restore(irq_flags);
+out_preempt:
+	preempt_enable();
+	return ret;
+}
+
 static long run_probe(void __user *arg)
 {
-	unsigned long irq_flags;
-	unsigned long rsp_before;
-	unsigned long rsp_after;
-	int cpu;
+	struct page *root = NULL;
 	int ret;
 
 	if (READ_ONCE(run_started))
@@ -257,7 +349,6 @@ static long run_probe(void __user *arg)
 	probe_result.version = X86_NMI_BOUNDARY_VERSION;
 	probe_task = current;
 	probe_result.task_pid_before = current->pid;
-	probe_result.cr3_before = read_host_cr3();
 	atomic_set(&nmi_count, 0);
 	atomic_set(&duplicate_count, 0);
 	atomic_set(&unexpected_count, 0);
@@ -289,37 +380,31 @@ static long run_probe(void __user *arg)
 		ret = -EPERM;
 		goto copy_result;
 	}
+	if (private_root) {
+		if (!private_root_supported()) {
+			probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_ENVIRONMENT;
+			ret = -EOPNOTSUPP;
+			goto copy_result;
+		}
+		root = alloc_page(GFP_KERNEL);
+		if (!root) {
+			ret = -ENOMEM;
+			goto copy_result;
+		}
+	}
 
 	ret = register_nmi_handler(NMI_LOCAL, nmi_boundary_handler, 0,
 				    NMI_HANDLER_NAME);
+	if (!ret) {
+		handler_registered = true;
+		run_started = true;
+		ret = run_probe_window(root);
+	}
+	if (root)
+		__free_page(root);
 	if (ret)
 		goto copy_result;
-	handler_registered = true;
-	run_started = true;
-
-	preempt_disable();
-	cpu = raw_smp_processor_id();
-	probe_result.cpu_before = cpu;
-	if (cpu != 0) {
-		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_CPU;
-		preempt_enable();
-		ret = -EXDEV;
-		goto copy_result;
-	}
-
-	local_irq_save(irq_flags);
-	asm volatile("mov %%rsp, %0" : "=r"(rsp_before) :: "memory");
-	x86_nmi_probe_wait();
-	asm volatile("mov %%rsp, %0" : "=r"(rsp_after) :: "memory");
-	local_irq_restore(irq_flags);
 	probe_result.expected_rsp = READ_ONCE(x86_nmi_probe_expected_rsp);
-	if (rsp_before != rsp_after)
-		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_RSP;
-	probe_result.task_pid_after = current->pid;
-	probe_result.cr3_after = read_host_cr3();
-	if (current != READ_ONCE(probe_task))
-		probe_result.failure_flags |= X86_NMI_BOUNDARY_FAIL_HOST_STATE;
-	preempt_enable();
 
 	WRITE_ONCE(x86_nmi_probe_phase, NMI_PHASE_DRAIN);
 	msleep(50);

@@ -68,6 +68,12 @@ static const struct xnu_x86_page_table_snapshot snapshot = {
 	.physical_bits = 46,
 };
 
+static void put_u16(unsigned char *out, xnu_boot_u16 value)
+{
+	out[0] = value;
+	out[1] = value >> 8;
+}
+
 static void put_u32(unsigned char *out, xnu_boot_u32 value)
 {
 	unsigned int i;
@@ -197,7 +203,7 @@ int main(int argc, char **argv)
 	struct xnu_macho_x86_64_info observed_layout, changed;
 	struct xnu_macho_x86_64_segment outer[8] = { 0 }, changed_outer[8] = { 0 };
 	unsigned int outer_count = 0;
-	struct xnu_x86_boot_args args, prepared, zero = { 0 };
+	struct xnu_x86_boot_args args, prepared, expected, zero = { 0 };
 	union { struct xnu_x86_boot_args aligned; unsigned char bytes[sizeof(args) + 8]; } overlap;
 	unsigned char expected_fixup_bytes[16];
 	xnu_boot_u64 *ptd = tables + 2 * PAGE_ENTRIES;
@@ -255,6 +261,11 @@ int main(int argc, char **argv)
 	assert(args.Revision == 0 && args.KC_hdrs_vaddr == 0);
 	assert(prepared.Revision == 1 && prepared.KC_hdrs_vaddr == OUTER_PA &&
 	       prepared.kslide == OWNED_PA);
+	expected = args;
+	expected.Revision = 1;
+	expected.KC_hdrs_vaddr = OUTER_PA;
+	expected.kslide = OWNED_PA;
+	assert(memcmp(&prepared, &expected, sizeof(prepared)) == 0);
 	assert(xnu_x86_boot_kc_prepare(&args, &args, OUTER_PA, OWNED_PA,
 				       &layout, &snapshot, &observed_layout,
 				       OUTER_TEXT_VA) == -EINVAL);
@@ -278,6 +289,20 @@ int main(int argc, char **argv)
 				       &layout, &snapshot, &observed_layout,
 				       OUTER_TEXT_VA) == -EOPNOTSUPP);
 	args.arvRootHashStart = 0;
+
+	if (argc == 3 && !strcmp(argv[1], "--check-primary-target")) {
+		xnu_boot_u64 word = strtoull(argv[2], NULL, 0);
+		int result;
+
+		result = xnu_x86_boot_kc_prepare(&prepared, &args, OUTER_PA, OWNED_PA,
+						&layout, &snapshot, &observed_layout, OUTER_TEXT_VA);
+		if (!result)
+			result = xnu_x86_boot_kc_validate_primary_target(&prepared, &layout, &snapshot,
+									   outer, outer_count, sizeof(collection),
+									   word, 1, 0);
+		printf("primary_target_result=%d\n", result);
+		return result ? 1 : 0;
+	}
 
 	if (argc == 3 && !strcmp(argv[1], "--dump-collection")) {
 		FILE *out = fopen(argv[2], "wb");
@@ -421,16 +446,252 @@ int main(int argc, char **argv)
 		}
 		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
 						     image, args.ksize, scratch, 8) == 0);
+		/* The source and image agree, but header ownership must be __TEXT. */
+		{
+			unsigned char *text_name = collection + MACH_HEADER_BYTES + FILESET_ENTRY_BYTES + 8;
+			unsigned char *hib_name = text_name + SEGMENT_COMMAND_BYTES;
+			xnu_boot_u64 outer_offset = OUTER_PA - args.kaddr;
+
+			memcpy(text_name, "__DATA", 6);
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+							     image, args.ksize, scratch, 8) == -ENOEXEC);
+			memcpy(text_name, "__TEXT", 6);
+			memset(hib_name, 0, 16);
+			memcpy(hib_name, "__TEXT", 6);
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+							     image, args.ksize, scratch, 8) == -ENOEXEC);
+			memset(hib_name, 0, 16);
+			memcpy(hib_name, "__HIB", 5);
+			text_name[7] = 'X';
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+							     image, args.ksize, scratch, 8) == -ENOEXEC);
+			text_name[7] = 0;
+			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
+		}
+		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
+						     image, args.ksize, scratch, 8) == 0);
 		free(image);
+	}
+	if (argc == 1) {
+		unsigned char saved_fixups[80], saved_hib[17], saved_split[8];
+		unsigned char *payload = collection + FIXUPS_FILEOFF;
+		unsigned char *starts = payload + 28, *record = starts + 20;
+		xnu_boot_u64 validated_words = 0;
+
+		memcpy(saved_fixups, payload, sizeof(saved_fixups));
+		memcpy(saved_hib, collection + HIB_FILEOFF, sizeof(saved_hib));
+		memcpy(saved_split, collection + HIB_FILEOFF + PAGE_BYTES - 4, sizeof(saved_split));
+		memset(payload, 0, sizeof(saved_fixups));
+		put_u32(payload + 4, 28);
+		put_u32(payload + 8, FIXUPS_BYTES);
+		put_u32(payload + 12, FIXUPS_BYTES);
+		put_u32(payload + 20, 1);
+		put_u32(starts, outer_count);
+		put_u32(starts + 8, 20); /* __HIB is the second outer segment. */
+		put_u32(record, 24);
+		put_u16(record + 4, 4096);
+		put_u16(record + 6, 11);
+		put_u64(record + 8, HIB_VA - OUTER_TEXT_VA);
+		put_u16(record + 20, 1);
+		put_u16(record + 22, 0);
+		put_u64(collection + HIB_FILEOFF, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == 0);
+		/* The format-11 next field advances in bytes, even when unaligned. */
+		put_u64(collection + HIB_FILEOFF, 9ULL << 51);
+		put_u64(collection + HIB_FILEOFF + 9, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains_count(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection),
+							       &validated_words) == 0);
+		assert(validated_words == 2);
+		put_u64(collection + HIB_FILEOFF + 9, 1ULL << 63);
+		validated_words = 99;
+		assert(xnu_x86_boot_kc_validate_primary_chains_count(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection),
+							       &validated_words) == -EOPNOTSUPP);
+		assert(validated_words == 99);
+		put_u64(collection + HIB_FILEOFF + 9, 0);
+		put_u64(collection + HIB_FILEOFF, 1ULL << 63);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -EOPNOTSUPP);
+		put_u64(collection + HIB_FILEOFF, 7ULL << 51);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u64(collection + HIB_FILEOFF, HIB_BYTES + 0x1000);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u64(collection + HIB_FILEOFF, 0);
+		put_u16(record + 6, 8);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -EOPNOTSUPP);
+		put_u16(record + 6, 11);
+		put_u32(starts, outer_count + 1);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u32(starts, outer_count);
+		put_u32(record, 22);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u32(record, 24);
+		put_u16(record + 22, 0x8000);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -EOPNOTSUPP);
+		put_u16(record + 22, 0xffff);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u16(record + 22, 0);
+		put_u64(record + 8, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u64(record + 8, HIB_VA - OUTER_TEXT_VA);
+		/* Exercise the boundary inside the real, non-overlapping __LINKEDIT. */
+		{
+			unsigned int page, in_page, pages;
+			unsigned char before[8];
+			unsigned char after[8];
+			unsigned char *saved_payload = malloc(FIXUPS_BYTES);
+			unsigned char *before_payload = payload;
+			unsigned char *after_payload = payload + FIXUPS_BYTES;
+
+			assert(saved_payload);
+			memcpy(saved_payload, payload, FIXUPS_BYTES);
+			memcpy(before, before_payload - sizeof(before), sizeof(before));
+			memcpy(after, after_payload, sizeof(after));
+			memset(payload, 0, FIXUPS_BYTES);
+			put_u32(payload + 4, 28);
+			put_u32(payload + 8, FIXUPS_BYTES);
+			put_u32(payload + 12, FIXUPS_BYTES);
+			put_u32(payload + 20, 1);
+			put_u32(starts, outer_count);
+			put_u32(starts + 16, 20); /* __LINKEDIT is the fourth segment. */
+			page = (FIXUPS_FILEOFF + FIXUPS_BYTES - LINKEDIT_FILEOFF) / PAGE_BYTES;
+			in_page = (FIXUPS_FILEOFF + FIXUPS_BYTES - LINKEDIT_FILEOFF) % PAGE_BYTES;
+			pages = page + 1;
+			put_u32(record, 22 + 2 * pages);
+			put_u16(record + 4, PAGE_BYTES);
+			put_u16(record + 6, 11);
+			put_u64(record + 8, LINKEDIT_VA - OUTER_TEXT_VA);
+			put_u16(record + 20, pages);
+			for (i = 0; i < pages; i++)
+				put_u16(record + 22 + 2 * i, 0xffff);
+			/* A word ending at the payload start only touches its boundary. */
+			put_u64(before_payload - 8, 0);
+			page = (FIXUPS_FILEOFF - 8 - LINKEDIT_FILEOFF) / PAGE_BYTES;
+			in_page = (FIXUPS_FILEOFF - 8 - LINKEDIT_FILEOFF) % PAGE_BYTES;
+			put_u16(record + 22 + 2 * page, in_page);
+			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+								       &observed_layout, OUTER_TEXT_VA, outer,
+								       outer_count, collection, sizeof(collection)) == 0);
+			/* Moving the same word one byte forward overlaps the payload start. */
+			put_u64(before_payload - 7, 0);
+			put_u16(record + 22 + 2 * page, in_page + 1);
+			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+								       &observed_layout, OUTER_TEXT_VA, outer,
+								       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+			memcpy(before_payload - sizeof(before), before, sizeof(before));
+			/* A word beginning at the payload end only touches its boundary. */
+			put_u64(after_payload, 0x30);
+			page = (FIXUPS_FILEOFF + FIXUPS_BYTES - LINKEDIT_FILEOFF) / PAGE_BYTES;
+			in_page = (FIXUPS_FILEOFF + FIXUPS_BYTES - LINKEDIT_FILEOFF) % PAGE_BYTES;
+			pages = page + 1;
+			for (i = 0; i < pages; i++)
+				put_u16(record + 22 + 2 * i, 0xffff);
+			put_u16(record + 22 + 2 * page, in_page);
+			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+								       &observed_layout, OUTER_TEXT_VA, outer,
+								       outer_count, collection, sizeof(collection)) == 0);
+			/* Moving the same word seven bytes back overlaps the payload. */
+			put_u64(after_payload - 7, 0x30);
+			put_u16(record + 22 + 2 * page, in_page - 7);
+			assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+								       &observed_layout, OUTER_TEXT_VA, outer,
+								       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+			memcpy(payload, saved_payload, FIXUPS_BYTES);
+			memcpy(after_payload, after, sizeof(after));
+			free(saved_payload);
+		}
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, FIXUPS_FILEOFF + FIXUPS_BYTES - 1) == -ENOEXEC);
+		leaf = ptd[OWNED_PA / LARGE_BYTES];
+		ptd[OWNED_PA / LARGE_BYTES] &= ~2ULL;
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -EPERM);
+		ptd[OWNED_PA / LARGE_BYTES] = leaf;
+		/* Two individually bounded starts records must not overlap. */
+		put_u32(starts + 4, 20);
+		put_u32(starts + 8, 44);
+		put_u32(record, 26);
+		put_u64(record + 8, 0); /* __TEXT is the first segment. */
+		put_u16(record + 22, 0xffff);
+		put_u32(starts + 44, 24);
+		put_u16(starts + 48, 4096);
+		put_u16(starts + 50, 11);
+		put_u64(starts + 52, HIB_VA - OUTER_TEXT_VA);
+		put_u16(starts + 64, 1);
+		put_u16(starts + 66, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		put_u32(starts + 4, 0);
+		put_u32(starts + 8, 20);
+		put_u32(record, 24);
+		put_u64(record + 8, HIB_VA - OUTER_TEXT_VA);
+		put_u16(record + 20, 1);
+		put_u16(record + 22, 0);
+		/* A terminal word may cross a page, while remaining file-backed. */
+		memcpy(changed_outer, outer, sizeof(outer));
+		changed_outer[1].vmsize += PAGE_BYTES;
+		changed_outer[1].filesize += PAGE_BYTES;
+		put_u32(record, 26);
+		put_u16(record + 20, 2);
+		put_u16(record + 22, PAGE_BYTES - 4);
+		put_u16(record + 24, 0xffff);
+		put_u64(collection + HIB_FILEOFF + PAGE_BYTES - 4, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, changed_outer,
+							       outer_count, collection, sizeof(collection)) == 0);
+		leaf = ptd[OWNED_PA / LARGE_BYTES];
+		for (i = 0; i < PAGE_ENTRIES; i++)
+			pt[i] = (OWNED_PA + i * PAGE_BYTES) | 3;
+		ptd[OWNED_PA / LARGE_BYTES] = (TABLE_PA + 6 * PAGE_BYTES) | 3;
+		pt[(0x100000 / PAGE_BYTES) + 1] &= ~2ULL;
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, changed_outer,
+							       outer_count, collection, sizeof(collection)) == -EPERM);
+		ptd[OWNED_PA / LARGE_BYTES] = leaf;
+		put_u16(record + 24, 0);
+		assert(xnu_x86_boot_kc_validate_primary_chains(&args, &layout, &snapshot,
+							       &observed_layout, OUTER_TEXT_VA, changed_outer,
+							       outer_count, collection, sizeof(collection)) == -ENOEXEC);
+		memcpy(payload, saved_fixups, sizeof(saved_fixups));
+		memcpy(collection + HIB_FILEOFF, saved_hib, sizeof(saved_hib));
+		memcpy(collection + HIB_FILEOFF + PAGE_BYTES - 4, saved_split, sizeof(saved_split));
 	}
 	if (argc == 5 || argc == 8) {
 		int err = xnu_x86_boot_kc_validate(&args, &layout, &snapshot,
 						       &observed_layout, OUTER_TEXT_VA);
 
 		if (!err) {
-			err = xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot,
-							     &observed_layout, OUTER_TEXT_VA,
-							     outer, outer_count, sizeof(collection));
+			err = xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot,
+								  &observed_layout, OUTER_TEXT_VA,
+								  outer, outer_count, sizeof(collection), 32);
 			printf("entry_preflight_result=%d\n", err);
 		}
 		if (!err && argc == 8) {
@@ -461,6 +722,134 @@ int main(int argc, char **argv)
 	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
 					       OUTER_TEXT_VA, outer, outer_count,
 					       sizeof(collection)) == 0);
+	/* A format-11 primary target must resolve into owned, mapped bytes. */
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      outer, outer_count, sizeof(collection),
+						      0, 8, 0) == 0);
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      outer, outer_count, sizeof(collection),
+						      9ULL << 51, 8, XNU_X86_PAGE_EXEC) == 0);
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      outer, outer_count, sizeof(collection),
+						      HIB_BYTES - 8, 8, 0) == 0);
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      outer, outer_count, sizeof(collection),
+						      HIB_BYTES - 8, 9, 0) == -ENOEXEC);
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      outer, outer_count, sizeof(collection),
+						      1ULL << 63, 8, 0) == -EOPNOTSUPP);
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      outer, outer_count, sizeof(collection),
+						      1ULL << 30, 8, 0) == -EOPNOTSUPP);
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      outer, outer_count, sizeof(collection),
+						      HIB_BYTES + 0x1000, 1, 0) == -ENOEXEC);
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      outer, outer_count, sizeof(collection),
+						      0, 1, XNU_X86_PAGE_USER) == -EINVAL);
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[outer_count] = changed_outer[1];
+	changed_outer[outer_count].vmaddr = HIB_VA + 4;
+	changed_outer[outer_count].vmsize = 4;
+	changed_outer[outer_count].filesize = 4;
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      changed_outer, outer_count + 1, sizeof(collection),
+						      0, 8, 0) == -ENOEXEC);
+	leaf = ptd[OWNED_PA / LARGE_BYTES];
+	ptd[OWNED_PA / LARGE_BYTES] |= 1ULL << 63;
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      outer, outer_count, sizeof(collection),
+						      0, 1, XNU_X86_PAGE_EXEC) == -EPERM);
+	ptd[OWNED_PA / LARGE_BYTES] = (OWNED_PA + LARGE_BYTES) | 0x83;
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      outer, outer_count, sizeof(collection),
+						      0, 1, 0) == -ERANGE);
+	ptd[OWNED_PA / LARGE_BYTES] = leaf;
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[1].filesize = 8;
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      changed_outer, outer_count, sizeof(collection),
+						      7, 2, 0) == -ENOEXEC);
+	for (i = 0; i < outer_count; i++) {
+		changed_outer[i].vmaddr = ~(xnu_boot_u64)0 - 16;
+		changed_outer[i].vmsize = 0;
+		changed_outer[i].filesize = 0;
+	}
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      changed_outer, outer_count, sizeof(collection),
+						      32, 1, 0) == -ERANGE);
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[1].vmsize += PAGE_BYTES;
+	changed_outer[1].filesize += PAGE_BYTES;
+	leaf = ptd[OWNED_PA / LARGE_BYTES];
+	for (i = 0; i < PAGE_ENTRIES; i++)
+		pt[i] = (OWNED_PA + i * PAGE_BYTES) | 3;
+	ptd[OWNED_PA / LARGE_BYTES] = (TABLE_PA + 6 * PAGE_BYTES) | 3;
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      changed_outer, outer_count, sizeof(collection),
+						      HIB_BYTES - 16, 32, XNU_X86_PAGE_EXEC) == 0);
+	pt[(0x100000 / PAGE_BYTES) + 1] |= 1ULL << 63;
+	assert(xnu_x86_boot_kc_validate_primary_target(&args, &layout, &snapshot,
+						      changed_outer, outer_count, sizeof(collection),
+						      HIB_BYTES - 16, 32, XNU_X86_PAGE_EXEC) == -EPERM);
+	ptd[OWNED_PA / LARGE_BYTES] = leaf;
+
+	/* A complete entry window must remain file-backed and executable. */
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &observed_layout,
+						    OUTER_TEXT_VA, outer, outer_count,
+						    sizeof(collection), 32) == 0);
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &observed_layout,
+						    OUTER_TEXT_VA, outer, outer_count,
+						    sizeof(collection), 0) == -EINVAL);
+	changed = observed_layout;
+	changed.fileset_thread_rip = HIB_VA + HIB_BYTES - 16;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, outer, outer_count,
+						    sizeof(collection), 16) == 0);
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, outer, outer_count,
+						    sizeof(collection), 17) == -ENOEXEC);
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[1].vmsize += PAGE_BYTES;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, changed_outer, outer_count,
+						    sizeof(collection), 16) == 0);
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, changed_outer, outer_count,
+						    sizeof(collection), 17) == -ENOEXEC);
+	changed.fileset_thread_rip = ~(xnu_boot_u64)0;
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &changed,
+					       OUTER_TEXT_VA, outer, outer_count,
+					       sizeof(collection)) == -ENOEXEC);
+	changed.fileset_thread_rip = ~(xnu_boot_u64)0 - 15;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, outer, outer_count,
+						    sizeof(collection), 32) == -ERANGE);
+	changed = observed_layout;
+	changed.fileset_thread_rip = HIB_VA + HIB_BYTES - 16;
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[1].vmsize += PAGE_BYTES;
+	changed_outer[1].filesize += PAGE_BYTES;
+	changed_outer[outer_count] = changed_outer[1];
+	changed_outer[outer_count].vmaddr = changed.fileset_thread_rip + 16;
+	changed_outer[outer_count].vmsize = 16;
+	changed_outer[outer_count].filesize = 16;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, changed_outer, outer_count + 1,
+						    sizeof(collection), 32) == -ENOEXEC);
+	/* First page executable, second page NX: checking RIP alone is insufficient. */
+	leaf = ptd[OWNED_PA / LARGE_BYTES];
+	for (i = 0; i < PAGE_ENTRIES; i++)
+		pt[i] = (OWNED_PA + i * PAGE_BYTES) | 3;
+	ptd[OWNED_PA / LARGE_BYTES] = (TABLE_PA + 6 * PAGE_BYTES) | 3;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, changed_outer, outer_count,
+						    sizeof(collection), 32) == 0);
+	pt[(0x100000 / PAGE_BYTES) + 1] |= 1ULL << 63;
+	assert(xnu_x86_boot_kc_validate_entry_span(&args, &layout, &snapshot, &changed,
+						    OUTER_TEXT_VA, changed_outer, outer_count,
+						    sizeof(collection), 32) == -EPERM);
+	ptd[OWNED_PA / LARGE_BYTES] = leaf;
 	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
 					       OUTER_TEXT_VA, NULL, outer_count,
 					       sizeof(collection)) == -EINVAL);

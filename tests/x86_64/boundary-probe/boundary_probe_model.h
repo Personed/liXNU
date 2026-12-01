@@ -18,6 +18,12 @@ struct bp_host_snapshot {
 	unsigned long cr4;
 	struct fki_x86_cr3 cr3;
 	u64 efer;
+	u64 star;
+	u64 lstar;
+	u64 sfmask;
+	u64 sysenter_cs;
+	u64 sysenter_eip;
+	u64 sysenter_esp;
 	u64 fs_base;
 	u64 gs_base;
 	u64 kernel_gs_base;
@@ -30,6 +36,7 @@ struct bp_host_snapshot {
 	unsigned int tr;
 	unsigned int preempt_count;
 	bool irq_disabled;
+	bool has_sysenter;
 };
 
 int bp_probe_snapshot(struct bp_host_snapshot *snapshot);

@@ -72,6 +72,33 @@ class OuterFixupTests(unittest.TestCase):
         })
         self.assertEqual(image, original)
 
+    def test_chain_word_and_c_target_use_the_same_collection(self):
+        harness = runpy.run_path(str(ROOT / "tests/x86_64/test-bootkc-planner-preflight.py"))
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "bootkc-preflight"
+            collection = Path(directory) / "fixture.kc"
+            harness["compile_preflight"](binary)
+            subprocess.run([str(binary), "--dump-collection", str(collection)], check=True)
+            image = bytearray(collection.read_bytes())
+            fixups, data, hib = 0x0406b928, 0x8caa, 0x1000
+            starts, record = fixups + 28, fixups + 48
+            struct.pack_into("<7I", image, fixups, 0, 28, data, data, 0, 1, 0)
+            struct.pack_into("<5I", image, starts, 4, 0, 20, 0, 0)
+            struct.pack_into("<IHHQIHH", image, record, 24, 4096, 11,
+                             (1 << 64) - 0x100000, 0, 1, 0)
+            struct.pack_into("<Q", image, hib, 0x30)
+            report = INSPECT(image, fixups, data)
+            self.assertEqual(report["target_words"], {"file_backed": 1})
+            word, = struct.unpack_from("<Q", image, hib)
+            result = subprocess.run([str(binary), "--check-primary-target", str(word)],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("primary_target_result=0", result.stdout)
+            unsupported = subprocess.run([str(binary), "--check-primary-target", str(word | (1 << 30))],
+                                         text=True, capture_output=True)
+            self.assertNotEqual(unsupported.returncode, 0)
+            self.assertIn("primary_target_result=-95", unsupported.stdout)
+
     def test_primary_file_backed_profile_rejects_unsupported_targets(self):
         image = fixture()
         struct.pack_into("<Q", image, DATA_FILE + 12, 0x456)

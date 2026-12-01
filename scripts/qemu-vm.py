@@ -200,6 +200,8 @@ def main():
         command = build_command(args)
     except ValueError as error:
         parser.error(str(error))
+    except OSError as error:
+        parser.exit(1, f"{parser.prog}: cannot launch QEMU: {error}\n")
 
     try:
         # POSIX supervisors can signal QEMU by the PID they started.

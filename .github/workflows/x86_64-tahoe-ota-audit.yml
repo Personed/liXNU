@@ -187,8 +187,11 @@ jobs:
           grep -q 'BootKC staged identity failed: -74' "$work/identity-corruption.txt"
           echo 'C identity verifier rejected a corrupted BootKC segment'
           staged_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["copy_rehearsal"]["staged_sha256"])' "$work/staging-plan.json")
+          relocation_report="$work/local-relocation-application.txt"
           "$work/verify-bootkc-staged" --apply-local-relocations \
-            "$work/BootKernelExtensions.kc" "$work/staged.bin" "${boot_fields[@]}"
+            "$work/BootKernelExtensions.kc" "$work/staged.bin" "${boot_fields[@]}" \
+            | tee "$relocation_report"
+          grep -qx 'BOOTKC_LOCAL_RELOCATION_SAMPLE_CHECK width32=pass width64=pass' "$relocation_report"
           test "$(sha256sum "$work/staged.bin" | awk '{print $1}')" = "$staged_sha"
           echo 'Private local-relocation validation left the staged file unchanged'
           FKI_CONTIG_PROBE=1 BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \

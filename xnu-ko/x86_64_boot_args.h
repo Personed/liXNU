@@ -30,6 +30,8 @@ typedef uint64_t xnu_boot_u64;
 #define XNU_X86_BOOT_ARGS_MAX_REVISION 1U
 #define XNU_X86_BOOT_ARGS_EFI_MODE_64 64U
 #define XNU_X86_BOOT_ARGS_COMMAND_LINE_SIZE 1024U
+#define XNU_X86_HOSTED_SEED_BYTES 256U
+#define XNU_X86_HOSTED_SEED_ADT_BYTES 392U
 
 struct xnu_x86_efi_memory_range {
 	xnu_boot_u32 Type;
@@ -167,3 +169,18 @@ int xnu_x86_boot_memory_map_validate(const struct xnu_x86_boot_args *args,
  */
 int xnu_x86_boot_device_tree_validate(const struct xnu_x86_boot_args *args,
 				      const void *tree, unsigned long tree_size);
+
+/*
+ * Build the minimal hosted ADT with /chosen/random-seed. The caller provides
+ * fresh Linux RNG output and owns both buffers. XNU consumes and clears the
+ * seed in the writable ADT. The caller clears any separate source copy.
+ */
+int xnu_x86_boot_device_tree_build_seed(void *tree, unsigned long tree_size,
+				       const void *seed, unsigned long seed_size);
+/* Check the exact minimal hosted tree and its unconsumed seed. */
+int xnu_x86_boot_device_tree_validate_seed(const void *tree, unsigned long tree_size);
+
+#ifdef __KERNEL__
+/* Prepare the hosted ADT in caller-owned memory from a sleepable context. */
+int xnu_x86_boot_device_tree_prepare_seed(void *tree, unsigned long tree_size);
+#endif

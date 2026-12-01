@@ -88,13 +88,15 @@ file SHA-256 (`834d252be2542316700810c6977f06c2f7d337aa448c6b0972f71d1f4223f91d`
 was unchanged after applying the records to a private mapping. The same run's
 synthetic identity test exposed that its separate fixture inventory omitted
 `__PRELINK_INFO`; commit `a4ef8f3` adds that segment, and the corrected local
-synthetic-copy suite passes. Run #197 and its staging-job rerun passed the
-private relocation check and the synthetic inventory job, but both returned
+synthetic-copy suite passes. Run #198 and its staging-job rerun passed the
+private relocation check and synthetic inventory job, but both returned
 `-EIO` during the final valid real-manifest staging attempt. The test-only
-manifest verifier now reports whether a failure came from copy/zero-fill
-readback or the final image digest; the next CI run will capture that reason.
-This remains test/dev evidence, not integration into the normal x86 loader or
-a BootKC boot.
+verifier classified both as `copy-readback`, on candidate bases `0x20000000`
+and `0x18000000`. The lease-backed staging VM in [boot-reservation run #78](https://github.com/Personed/liXNU/actions/runs/46713096748)
+also failed its valid Intel case with `copy-readback` at base `0x36800000`.
+Commit `78f8c51` adds test-only logging for the manifest entry and first
+mismatching offset; its CI result is pending. This remains test/dev evidence,
+not integration into the normal x86 loader or a BootKC boot.
 
 The [pinned OTA inventory run #117](https://github.com/Personed/liXNU/actions/runs/46391342311)
 passed for archive `25G342` and retained its report artifact. The companion

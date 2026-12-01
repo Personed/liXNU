@@ -29,6 +29,8 @@ PR #144's disposable [QEMU TCG run #7](https://github.com/Personed/liXNU/actions
 
 [PR #389](https://github.com/Personed/liXNU/pull/389) adds a read-only preflight for outer `LC_DYSYMTAB` local relocations. Synthetic fixtures cover signed 32-bit `r_address` offsets from a writable segment after `__HIB`, 32/64-bit store widths, file-backed staged targets, and disjointness from multiword format-11 chains. The caller must first verify that the collection's file-backed spans uniquely match the unslid staged image. This is parser/preflight evidence only: raw `25G342` relocation bytes have not been checked in this worktree, the code does not apply relocations or enter XNU, and it adds no boot or physical-host evidence.
 
+A follow-on BootKC helper reparses fileset metadata and outer segments from the immutable collection, verifies the full staged image, reruns that preflight, checks every 32/64-bit vanilla target for `kslide` overflow, and applies the slide only after all records pass. Synthetic fixtures cover fourteen 32-bit and one 64-bit result, 32/64-bit overflow refusal, unchanged input, non-aliasing scratch, and no partial writes when the last record overflows. The helper is not wired into `macho_load()` or normal `xnu.ko`; the raw Tahoe 25G342 local-relocation table is still unverified, chained fixups remain unapplied, and no XNU entry or physical-host acceptance follows from this test.
+
 Physical Intel and AMD x86-64 acceptance remain untested. No native minimum CPU, RAM, or Linux kernel requirements have been measured. Keep the two hardware profiles separate and record those requirements from full native-route tests before making support claims.
 
 ## Direct ARM64 hosted-XNU profiles

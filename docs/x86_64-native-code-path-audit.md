@@ -1,6 +1,6 @@
 # Native x86_64 code-path audit
 
-Status on 2026-11-30, after the Intel source build in #187, the Recovery
+Status on 2026-12-01, after the Intel source build in #187, the Recovery
 audit in #217, and the pinned Tahoe 26.7.3 OTA audits in #339. This audit
 covers the experimental native x86_64 hosted-XNU path for Tahoe 26.7.3.
 
@@ -11,7 +11,7 @@ covers the experimental native x86_64 hosted-XNU path for Tahoe 26.7.3.
 | XNU module selection | `xnu-ko/Makefile` links only `xnu_x86_64_stub.o` for `CONFIG_X86_64`; ARM64 still links `xnu_main.o`, `macho.o`, `adt.o`, and `world.o`. | Normal x86 `xnu.ko` cannot call ARM64 loader/world-switch code. |
 | XNU module init | `xnu-ko/xnu_x86_64_stub.c` checks the documented CPU feature floor, then returns `-EOPNOTSUPP` even when the features exist. | The feature check does not enable execution. The x86 module load test remains a refusal test in a disposable VM. |
 | FKI x86 backend | `fki-ko/fki_x86_64.c` supplies CPU ID, monotonic counter, alternate Linux stacks, and an FPU save boundary. `fki_caps()` returns zero. | There is no x86 implementation of `fki_enter/leave`, PAC swap, address-space mapping, user contexts, or exception delivery. The shared `fki.h` state/capability API still includes ARM concepts; it must not be reinterpreted as an x86 ABI. |
-| Mach-O inspection | `xnu-ko/macho_parse_x86_64.c` and its fixtures inspect a bounded synthetic `MH_EXECUTE` subset. The x86 branch in `xnu-ko/macho.c` parses and then returns `-EOPNOTSUPP`. | The parser does not load, relocate, apply fixups, allocate executable pages, or enter XNU. Its object is compiled for validation but is not linked into the normal x86 `xnu.ko`. |
+| Mach-O and BootKC preparation | `xnu-ko/macho_parse_x86_64.c` inspects a bounded `MH_EXECUTE` subset. Separate `x86_64_boot_kc` helpers verify staged segment bytes, preflight signed outer `LC_DYSYMTAB` records, and apply supported 32/64-bit vanilla local relocations to a staged buffer after checking every target and addition. | The x86 branch in `xnu-ko/macho.c` still returns `-EOPNOTSUPP`; these helpers are not wired into `macho_load()` or `xnu.ko`. Coverage is synthetic: the raw Tahoe 25G342 local-relocation table has not been checked here. The helpers do not apply chained fixups, allocate executable pages, enter XNU, or establish a native boot. |
 | ARM64 loader and handoff | `xnu-ko/xnu_main.c`, `world.S`, and `world.h` use `_arm_init`, `linux64_abi.h`, PAC, AArch64 system registers, and ARM page-table setup. | These are not an x86 boot path. `tests/x86_64/build-xnu-main.sh` is only a diagnostic compile attempt and is not in the required x86 workflow; its Kbuild invocation also needs an explicit architecture before it can be treated as x86 evidence. |
 | Host boundary probe | Merged PR #97 strengthens the disposable Linux-to-Linux call/return probe for normal return and software abort. | It does not switch CR3/GS, route XNU syscalls or faults, validate XNU boot arguments, or enter a kernel image. The #87 contract keeps exception-ownership design and real-artifact ABI pinning as separate gates. |
 

@@ -96,6 +96,11 @@ static xnu_boot_u32 get_u32(const unsigned char *in)
 	       (xnu_boot_u32)in[2] << 16 | (xnu_boot_u32)in[3] << 24;
 }
 
+static xnu_boot_u64 get_u64(const unsigned char *in)
+{
+	return (xnu_boot_u64)get_u32(in) | (xnu_boot_u64)get_u32(in + 4U) << 32;
+}
+
 static void put_u64(unsigned char *out, xnu_boot_u64 value)
 {
 	put_u32(out, (xnu_boot_u32)value);
@@ -203,10 +208,15 @@ static void make_outer_commands(void)
 		put_u32(collection + LOCAL_RELOC_FILEOFF + i * 8U,
 			(xnu_boot_u32)(HIB_VA + 0x100U + i * 8U - KERNEL_VA));
 		put_u32(collection + LOCAL_RELOC_FILEOFF + i * 8U + 4U, 2U << 25);
+		put_u32(collection + HIB_FILEOFF + 0x100U + i * 8U,
+			0x00101040U + i * 0x100U);
 	}
-	put_u32(collection + LOCAL_RELOC_FILEOFF + LOCAL_HIB_RELOC_COUNT * 8U, 0);
+	put_u32(collection + LOCAL_RELOC_FILEOFF + LOCAL_HIB_RELOC_COUNT * 8U,
+		0x2000U);
 	put_u32(collection + LOCAL_RELOC_FILEOFF + LOCAL_HIB_RELOC_COUNT * 8U + 4U,
 		3U << 25);
+	put_u64(collection + KERNEL_FILEOFF + 0x2000U,
+		HIGH_ALIAS + 0x00101040ULL);
 	collection[OUTER_TEXT_BYTES - 1] = 0x31;
 	collection[HIB_FILEOFF + HIB_BYTES - 1] = 0x32;
 	collection[KERNEL_FILEOFF + DATA_FILESIZE - 1] = 0x33;
@@ -423,6 +433,7 @@ int main(int argc, char **argv)
 		unsigned char *image = calloc(1, args.ksize);
 		struct xnu_macho_x86_64_segment scratch[8];
 		xnu_boot_u64 hib_offset, zero_offset, fixup_offset;
+		xnu_boot_u64 kernel_target_offset = KERNEL_VA - HIB_VA + 0x2000U;
 
 		assert(image);
 		for (i = 0; i < outer_count; i++) {
@@ -441,6 +452,9 @@ int main(int argc, char **argv)
 			struct xnu_x86_boot_kc_local_reloc_audit audit;
 			struct xnu_x86_boot_kc_local_reloc_target target_scratch[
 				LOCAL_RELOC_COUNT];
+			struct xnu_x86_boot_kc_local_reloc_audit apply_audit;
+			unsigned char *apply_image = malloc(args.ksize);
+			unsigned char saved_collection_header[MACH_HEADER_BYTES];
 			unsigned char *first_record = collection + LOCAL_RELOC_FILEOFF;
 			unsigned char *last_record = collection + LOCAL_RELOC_FILEOFF +
 				LOCAL_HIB_RELOC_COUNT * 8U;
@@ -457,9 +471,87 @@ int main(int argc, char **argv)
 				(xnu_boot_u16)(chain_record[6] | (chain_record[7] << 8));
 			unsigned char saved_targets[12];
 
+			assert(apply_image);
+			memcpy(apply_image, image, args.ksize);
+			{
+				xnu_boot_u32 original32 = get_u32(image + hib_offset + 0x100U);
+				xnu_boot_u64 original64 = get_u64(image + kernel_target_offset);
+
+				assert(xnu_x86_boot_kc_apply_local_relocations(
+					       &args, &observed_layout, outer, 8,
+					       collection, sizeof(collection), apply_image, args.ksize,
+					       target_scratch, LOCAL_RELOC_COUNT, &apply_audit) == 0);
+				assert(apply_audit.relocation_count == LOCAL_RELOC_COUNT &&
+				       apply_audit.width32_count == LOCAL_HIB_RELOC_COUNT &&
+				       apply_audit.width64_count == 1U);
+				assert(get_u32(apply_image + hib_offset + 0x100U) ==
+				       original32 + (xnu_boot_u32)args.kslide);
+				assert(get_u64(apply_image + kernel_target_offset) ==
+				       original64 + args.kslide);
+				assert(get_u32(image + hib_offset + 0x100U) == original32);
+				assert(get_u64(image + kernel_target_offset) == original64);
+
+				/* Output scratch must not alias bytes the API is about to
+				 * inspect or publish. */
+				memcpy(saved_collection_header, collection,
+				       sizeof(saved_collection_header));
+				assert(xnu_x86_boot_kc_apply_local_relocations(
+					       &args, &observed_layout,
+					       (struct xnu_macho_x86_64_segment *)(void *)collection,
+					       8, collection, sizeof(collection), image, args.ksize,
+					       target_scratch, LOCAL_RELOC_COUNT, &apply_audit) == -EINVAL);
+				assert(memcmp(saved_collection_header, collection,
+					      sizeof(saved_collection_header)) == 0);
+				assert(xnu_x86_boot_kc_apply_local_relocations(
+					       &args, &observed_layout, outer, 8,
+					       collection, sizeof(collection), image, args.ksize,
+					       target_scratch, LOCAL_RELOC_COUNT,
+					       (struct xnu_x86_boot_kc_local_reloc_audit *)(void *)collection) == -EINVAL);
+				assert(memcmp(saved_collection_header, collection,
+					      sizeof(saved_collection_header)) == 0);
+				assert(xnu_x86_boot_kc_apply_local_relocations(
+					       &args,
+					       (struct xnu_macho_x86_64_info *)(void *)collection,
+					       outer, 8, collection, sizeof(collection), image,
+					       args.ksize, target_scratch, LOCAL_RELOC_COUNT,
+					       &apply_audit) == -EINVAL);
+				assert(memcmp(saved_collection_header, collection,
+					      sizeof(saved_collection_header)) == 0);
+
+				/* A late 64-bit overflow must not leave the earlier 32-bit
+				 * records partially applied. */
+				put_u64(collection + KERNEL_FILEOFF + 0x2000U, ~(xnu_boot_u64)0);
+				put_u64(image + kernel_target_offset, ~(xnu_boot_u64)0);
+				memcpy(apply_image, image, args.ksize);
+				memset(&apply_audit, 0xa5, sizeof(apply_audit));
+				assert(xnu_x86_boot_kc_apply_local_relocations(
+					       &args, &observed_layout, outer, 8,
+					       collection, sizeof(collection), apply_image, args.ksize,
+					       target_scratch, LOCAL_RELOC_COUNT, &apply_audit) == -ERANGE);
+				assert(get_u32(apply_image + hib_offset + 0x100U) == original32);
+				assert(get_u64(apply_image + kernel_target_offset) ==
+				       ~(xnu_boot_u64)0);
+				assert(apply_audit.relocation_count == 0xa5a5a5a5U);
+				put_u64(collection + KERNEL_FILEOFF + 0x2000U, original64);
+				put_u64(image + kernel_target_offset, original64);
+
+				/* A 32-bit target cannot wrap when the slide is added. */
+				put_u32(collection + HIB_FILEOFF + 0x100U, 0xffffffffU);
+				put_u32(image + hib_offset + 0x100U, 0xffffffffU);
+				memcpy(apply_image, image, args.ksize);
+				assert(xnu_x86_boot_kc_apply_local_relocations(
+					       &args, &observed_layout, outer, 8,
+					       collection, sizeof(collection), apply_image, args.ksize,
+					       target_scratch, LOCAL_RELOC_COUNT, &apply_audit) == -ERANGE);
+				assert(get_u32(apply_image + hib_offset + 0x100U) == 0xffffffffU);
+				assert(get_u64(apply_image + kernel_target_offset) == original64);
+				put_u32(collection + HIB_FILEOFF + 0x100U, original32);
+				put_u32(image + hib_offset + 0x100U, original32);
+			}
+			free(apply_image);
+
 			memcpy(saved_targets, image + hib_offset + 0x100U, 4);
-			memcpy(saved_targets + 4, image +
-			       (KERNEL_VA - HIB_VA), 8);
+			memcpy(saved_targets + 4, image + kernel_target_offset, 8);
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
@@ -470,8 +562,7 @@ int main(int argc, char **argv)
 			assert(audit.table_disjoint_from_chain_metadata == 1);
 			assert(audit.chained_target_disjointness_verified == 1);
 			assert(memcmp(saved_targets, image + hib_offset + 0x100U, 4) == 0);
-			assert(memcmp(saved_targets + 4, image +
-			       (KERNEL_VA - HIB_VA), 8) == 0);
+			assert(memcmp(saved_targets + 4, image + kernel_target_offset, 8) == 0);
 			/* The initial chain word must also be protected. */
 			put_u32(first_record, (xnu_boot_u32)(HIB_VA +
 				FIXUPS_CHAIN_WORD_OFFSET - KERNEL_VA));

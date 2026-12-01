@@ -63,11 +63,16 @@ static int lixnu_find_other_online_cpu(unsigned int owner_cpu)
 	return -EOPNOTSUPP;
 }
 
-/* Keep the task's kthread state alive until its owner calls kthread_stop(). */
+/* Keep the kthread state alive until its owner calls kthread_stop(). */
 static void lixnu_ipi_wait_for_stop(void)
 {
-	while (!kthread_should_stop())
-		schedule_timeout_interruptible(HZ);
+	for (;;) {
+		set_current_state(TASK_INTERRUPTIBLE);
+		if (kthread_should_stop())
+			break;
+		schedule();
+	}
+	__set_current_state(TASK_RUNNING);
 }
 
 static void lixnu_ipi_progress_callback(void *opaque)

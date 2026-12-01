@@ -58,15 +58,19 @@ struct xnu_x86_boot_kc_local_reloc_target {
 
 /*
  * Read-only preflight of outer LC_DYSYMTAB local relocations against a
- * separately staged, still-unslid image. Validate the 32/64-bit store
- * encoding, first-writable-segment physical base, file-backed targets and
- * unchanged source/staged target bytes. The caller must bind metadata,
- * segments and image to the same immutable collection and must keep all
- * buffers disjoint and stable. Scratch must hold one target record per local
- * relocation and may be reordered. Scattered/high-bit addresses and any external,
- * PC-relative, symbolic or unsupported relocation are rejected. When outer
- * chained fixups are present, it walks their outer format-11 words and proves
- * target-word disjointness. This never applies a relocation or enters XNU.
+ * separately staged, still-unslid image. Before calling, the caller must run
+ * xnu_x86_boot_kc_verify_staged() against the same immutable collection and
+ * image; that check establishes unique segment ownership for the file and
+ * staged spans used below. Validate the 32/64-bit store encoding, signed
+ * r_address displacement from the first writable outer segment, file-backed
+ * targets and unchanged source/staged target bytes. The first writable base
+ * need not equal BootArgs.kaddr. The caller must bind metadata, segments and
+ * image to the same immutable collection and keep all buffers disjoint and
+ * stable. Scratch must hold one target record per local relocation and may be
+ * reordered. External, PC-relative, symbolic or unsupported relocation
+ * encodings are rejected. When outer chained fixups are present, it walks
+ * their outer format-11 words and proves target-word disjointness. This never
+ * applies a relocation or enters XNU.
  */
 int xnu_x86_boot_kc_preflight_local_relocations(
 	const struct xnu_x86_boot_args *args,

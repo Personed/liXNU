@@ -641,12 +641,12 @@ def opencore_symbol_table(data, macho_info, image_size, dyld_required):
     return symtab
 
 
-def audit_opencore_scan_windows(collection, fileset, patches):
-    """Resolve AMD patch bases and count Find bytes in OpenCore's bounded scan windows."""
+def resolve_opencore_scan_windows(collection, fileset, patches):
+    """Resolve AMD patch bases and bounded windows without scanning Find bytes."""
     if isinstance(collection, (str, Path)):
         with Path(collection).open("rb") as source:
             with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
-                return audit_opencore_scan_windows(image, fileset, patches)
+                return resolve_opencore_scan_windows(image, fileset, patches)
     requested_names = set()
     for patch in patches:
         base = patch["base_symbol"]
@@ -767,7 +767,7 @@ def audit_opencore_scan_windows(collection, fileset, patches):
             "base_resolution": resolution,
             "configured_limit_bytes": limit,
             "configured_count": patch["configured_count"],
-            "scan_status": "base_unresolved" if scan_start is None else "counted",
+            "scan_status": "base_unresolved" if scan_start is None else "window_resolved",
             "scan_start_fileoff": None if scan_start is None else f"0x{scan_start:016x}",
             "available_scan_bytes": None if scan_start is None else image_size - scan_start,
             "effective_scan_bytes": None,
@@ -777,14 +777,10 @@ def audit_opencore_scan_windows(collection, fileset, patches):
             available = image_size - scan_start
             scan_bytes = available if limit == 0 else min(limit, available)
             item["effective_scan_bytes"] = scan_bytes
-            item["matched_in_opencore_scan_window"] = masked_pattern_count(
-                collection, patch["find"], patch["mask"],
-                start=scan_start, end=scan_start + scan_bytes,
-            )
         results.append(item)
 
     return {
-        "status": "complete" if all(item["scan_status"] == "counted" for item in results)
+        "status": "complete" if all(item["scan_status"] == "window_resolved" for item in results)
             else "unresolved_base_symbols",
         "patcher_source": "acidanthera/OpenCorePkg",
         "patcher_source_commit": "4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e",
@@ -795,6 +791,24 @@ def audit_opencore_scan_windows(collection, fileset, patches):
         "replace_applied": False,
         "patches": results,
     }
+
+
+def audit_opencore_scan_windows(collection, fileset, patches):
+    """Resolve AMD patch windows and count Find bytes within each one."""
+    if isinstance(collection, (str, Path)):
+        with Path(collection).open("rb") as source:
+            with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                return audit_opencore_scan_windows(image, fileset, patches)
+    report = resolve_opencore_scan_windows(collection, fileset, patches)
+    for patch, window in zip(patches, report["patches"]):
+        if window["scan_status"] == "window_resolved":
+            start = int(window["scan_start_fileoff"], 16)
+            window["matched_in_opencore_scan_window"] = masked_pattern_count(
+                collection, patch["find"], patch["mask"],
+                start=start, end=start + window["effective_scan_bytes"],
+            )
+            window["scan_status"] = "counted"
+    return report
 
 
 def apply_opencore_generic_patch(data, patch, start, end):
@@ -843,6 +857,86 @@ def apply_opencore_generic_patch(data, patch, start, end):
     }
 
 
+def apply_opencore_reference_patch(data, patch, start, end):
+    """Independent source-oriented translation of pinned OpenCore ApplyPatch."""
+    find = patch.get("find")
+    replace = patch.get("replace")
+    mask = patch.get("mask", b"")
+    replace_mask = patch.get("replace_mask", b"")
+    skip = patch.get("skip", 0)
+    count = patch.get("configured_count", 0)
+    if (not isinstance(find, bytes) or not find or not isinstance(replace, bytes)
+            or len(replace) != len(find) or not isinstance(mask, bytes)
+            or len(mask) not in (0, len(find)) or not isinstance(replace_mask, bytes)
+            or len(replace_mask) not in (0, len(find)) or type(skip) is not int
+            or skip < 0 or type(count) is not int or count < 0
+            or type(start) is not int or type(end) is not int
+            or start < 0 or start > end or end > len(data)):
+        raise AuditError("invalid OpenCore reference patch application fields")
+
+    anchor_index = None if not mask else next(
+        (index for index, byte_mask in enumerate(mask) if byte_mask == 0xFF), None,
+    )
+    last_candidate = end - len(find)
+    data_offset = start
+    applied_offsets = []
+    while data_offset <= last_candidate:
+        if not mask:
+            candidate = data.find(find, data_offset, end)
+            if candidate < 0:
+                break
+        elif anchor_index is not None:
+            anchor = find[anchor_index:anchor_index + 1]
+            found = data.find(
+                anchor, data_offset + anchor_index,
+                end - len(find) + anchor_index + 1,
+            )
+            if found < 0:
+                break
+            candidate = found - anchor_index
+        else:
+            # The pinned plist has fully specified bytes in every selected
+            # mask. Keep a direct source-equivalent fallback for other inputs.
+            candidate = data_offset
+            while candidate <= last_candidate and not all(
+                (data[candidate + index] & mask[index]) == find[index]
+                for index in range(len(find))
+            ):
+                candidate += 1
+            if candidate > last_candidate:
+                break
+
+        matched = all(
+            (data[candidate + index] & (mask[index] if mask else 0xFF)) == find[index]
+            for index in range(len(find))
+        )
+        if not matched:
+            data_offset = candidate + 1
+            continue
+
+        # DataPatcher.c advances by PatternSize for both Skip and replacement,
+        # decrements Count only after a replacement, and treats Count=0 as all.
+        if skip > 0:
+            skip -= 1
+            data_offset = candidate + len(find)
+            continue
+
+        for index, replacement in enumerate(replace):
+            if replace_mask:
+                mask_byte = replace_mask[index]
+                replacement = ((data[candidate + index] & (~mask_byte & 0xFF))
+                               | (replacement & mask_byte))
+            data[candidate + index] = replacement
+        applied_offsets.append(candidate)
+        data_offset = candidate + len(find)
+        if count > 0:
+            count -= 1
+            if count == 0:
+                break
+
+    return applied_offsets
+
+
 def apply_opencore_patches_to_private_copy(collection, fileset, patches,
                                            expected_bootkc_sha256):
     """Rehearse pinned OpenCore patches in a discardable copy-on-write mapping."""
@@ -860,11 +954,12 @@ def apply_opencore_patches_to_private_copy(collection, fileset, patches,
             mapped_sha256 = hashlib.sha256(private_copy).hexdigest()
             if mapped_sha256 != expected_bootkc_sha256:
                 raise AuditError("BootKC changed while opening the private AMD patch copy")
+            reference_copy = bytearray(private_copy)
             patch_results = []
             for patch in patches:
-                window_report = audit_opencore_scan_windows(private_copy, fileset, [patch])
+                window_report = resolve_opencore_scan_windows(private_copy, fileset, [patch])
                 window = window_report["patches"][0]
-                if window["scan_status"] != "counted":
+                if window["scan_status"] != "window_resolved":
                     raise AuditError(
                         f"OpenCore patch {patch['index']} Base symbol did not resolve"
                     )
@@ -873,6 +968,13 @@ def apply_opencore_patches_to_private_copy(collection, fileset, patches,
                 applied = apply_opencore_generic_patch(
                     private_copy, patch, start=start, end=end,
                 )
+                reference_offsets = apply_opencore_reference_patch(
+                    reference_copy, patch, start=start, end=end,
+                )
+                if reference_offsets != applied["applied_offsets"]:
+                    raise AuditError(
+                        f"OpenCore patch {patch['index']} offsets disagree with the pinned reference"
+                    )
                 patch_results.append({
                     "index": patch["index"],
                     "base_symbol": patch["base_symbol"],
@@ -887,8 +989,15 @@ def apply_opencore_patches_to_private_copy(collection, fileset, patches,
                     "applied_offsets": [
                         f"0x{offset:016x}" for offset in applied["applied_offsets"]
                     ],
+                    "opencore_reference_offsets": [
+                        f"0x{offset:016x}" for offset in reference_offsets
+                    ],
+                    "opencore_reference_match": True,
                 })
             private_sha256_after = hashlib.sha256(private_copy).hexdigest()
+            reference_sha256_after = hashlib.sha256(reference_copy).hexdigest()
+            if reference_sha256_after != private_sha256_after:
+                raise AuditError("private AMD patch output differs from the pinned OpenCore reference")
 
     source_sha256_after = sha256_file(source_path)
     if source_sha256_after != expected_bootkc_sha256:
@@ -899,6 +1008,9 @@ def apply_opencore_patches_to_private_copy(collection, fileset, patches,
         "status": "all_configured_counts_applied",
         "scope": "private_copy_only",
         "mapping": "mmap_copy_on_write",
+        "opencore_reference_source": "acidanthera/OpenCorePkg/Library/OcMiscLib/DataPatcher.c",
+        "opencore_reference_commit": "4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e",
+        "opencore_reference_matches_private_copy": True,
         "source_sha256_before": source_sha256_before,
         "private_copy_sha256_after": private_sha256_after,
         "private_copy_changed": private_sha256_after != source_sha256_before,

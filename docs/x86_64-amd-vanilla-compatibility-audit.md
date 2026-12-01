@@ -14,7 +14,10 @@ The inventory reports each selected pattern and its match counts. The workflow
 also rehearses OpenCore's generic patch operation in a discardable
 copy-on-write mapping of the extracted BootKC. It records each applied offset,
 the configured `Skip` and `Count`, the private result hash, and the source hash
-before and after. `ReplaceMask` is modeled using the pinned OpenCore logic.
+before and after. The selected offsets and final private-copy hash are checked
+against a separate source-oriented implementation of the pinned OpenCore
+`ApplyPatch` routine in `DataPatcher.c`; `Base` and `Limit` resolution follows
+`KextPatcher.c` at the same commit.
 The extracted OTA member is opened read-only; no patch is written to the OTA,
 the installed System, or the source BootKC. Missing signatures or a configured
 positive `Count` that cannot be met fail the rehearsal.
@@ -53,7 +56,12 @@ OpenCore would load this exact OTA buffer on a PC.
 These bounds follow `PatcherInitContextFromBuffer`,
 `PatcherGetSymbolAddressValue`, and `PatcherApplyGenericPatch` in
 [KextPatcher.c](https://github.com/acidanthera/OpenCorePkg/blob/4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e/Library/OcAppleKernelLib/KextPatcher.c),
-plus `InternalConnectExternalSymtab` in
+while match, `Skip`, `Count`, `Replace`, and `ReplaceMask` behavior follows
+`InternalFindPattern` and `ApplyPatch` in
+[DataPatcher.c](https://github.com/acidanthera/OpenCorePkg/blob/4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e/Library/OcMiscLib/DataPatcher.c).
+The window resolver does not count matches; the census performs one bounded
+scan, while the private-copy rehearsal uses that window directly to apply and
+cross-check offsets. `InternalConnectExternalSymtab` is in
 [PrelinkedContext.c](https://github.com/acidanthera/OpenCorePkg/blob/4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e/Library/OcAppleKernelLib/PrelinkedContext.c).
 Symbol-to-file-offset mapping follows `MachoSymbolGetFileOffset` in
 [SymbolsX.h](https://github.com/acidanthera/OpenCorePkg/blob/4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e/Library/OcMachoLib/SymbolsX.h).

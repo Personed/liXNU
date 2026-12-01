@@ -52,6 +52,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
 
     def test_generic_patch_honors_skip_count_and_replace_mask(self):
         image = bytearray(b"\xaf\xbb|\xa1\xbb|\xa2\xbb")
+        reference = image[:]
         result = AUDIT["apply_opencore_generic_patch"](image, {
             "index": 23,
             "find": b"\xa0\xbb",
@@ -61,10 +62,38 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
             "skip": 1,
             "configured_count": 1,
         }, 0, len(image))
+        reference_offsets = AUDIT["apply_opencore_reference_patch"](reference, {
+            "index": 23,
+            "find": b"\xa0\xbb",
+            "mask": b"\xf0\xff",
+            "replace": b"\x05\xcc",
+            "replace_mask": b"\x0f\x0f",
+            "skip": 1,
+            "configured_count": 1,
+        }, 0, len(reference))
         self.assertEqual(result["matched_non_overlapping_count"], 3)
         self.assertEqual(result["skipped_count"], 1)
         self.assertEqual(result["applied_offsets"], [3])
+        self.assertEqual(reference_offsets, result["applied_offsets"])
+        self.assertEqual(reference, image)
         self.assertEqual(image, bytearray(b"\xaf\xbb|\xa5\xbc|\xa2\xbb"))
+
+    def test_opencore_reference_handles_masks_without_fully_specified_bytes(self):
+        image = bytearray(b"\xaf\xbb\xa1\xbb")
+        reference = image[:]
+        patch = {
+            "index": 24,
+            "find": b"\x0f\x00",
+            "mask": b"\x0f\x00",
+            "replace": b"\x90\x90",
+            "replace_mask": b"",
+            "skip": 0,
+            "configured_count": 1,
+        }
+        result = AUDIT["apply_opencore_generic_patch"](image, patch, 0, len(image))
+        offsets = AUDIT["apply_opencore_reference_patch"](reference, patch, 0, len(reference))
+        self.assertEqual(offsets, result["applied_offsets"])
+        self.assertEqual(reference, image)
 
     def test_generic_patch_rejects_short_configured_count_before_mutating(self):
         image = bytearray(b"\xaf\xbb|\xa2\xbb")
@@ -135,6 +164,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         self.assertTrue(application["private_copy_discarded"])
         self.assertEqual(application["source_sha256_before"], application["source_sha256_after"])
         self.assertNotEqual(application["source_sha256_before"], application["private_copy_sha256_after"])
+        self.assertTrue(application["opencore_reference_matches_private_copy"])
         self.assertTrue(application["private_copy_changed"])
         self.assertEqual(application["patches"][0]["applied_count"], 1)
         self.assertEqual(report["execution_attempted"], False)
@@ -306,6 +336,22 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         self.assertEqual(patch["base_resolution"], "resolved")
         self.assertEqual(patch["applied_count"], 1)
         self.assertEqual(patch["applied_offsets"], ["0x0000000000000310"])
+        self.assertEqual(patch["opencore_reference_offsets"], patch["applied_offsets"])
+        self.assertTrue(patch["opencore_reference_match"])
+
+    def test_resolve_opencore_windows_skips_match_counting(self):
+        image, fileset = self.synthetic_fileset()
+        with mock.patch.dict(AUDIT_GLOBALS, {
+            "masked_pattern_count": mock.Mock(side_effect=AssertionError("unexpected scan")),
+        }):
+            report = AUDIT["resolve_opencore_scan_windows"](image, fileset, [{
+                "index": 3, "base_symbol": "_cpuid_set_info", "limit": 0,
+                "configured_count": 1, "find": b"SIG!", "mask": b"",
+            }])
+        patch = report["patches"][0]
+        self.assertEqual(patch["scan_status"], "window_resolved")
+        self.assertEqual(patch["scan_start_fileoff"], "0x0000000000000300")
+        self.assertEqual(patch["effective_scan_bytes"], len(image) - 0x300)
 
     def test_opencore_uses_outer_symtab_initialized_before_nested_symtab(self):
         image, fileset = self.synthetic_fileset(outer_symtab=True)

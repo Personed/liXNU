@@ -27,6 +27,8 @@ Native x86_64 hosting of Tahoe 26.7.3 is the project target; direct ARM64 hostin
 
 PR #144's disposable [QEMU TCG run #7](https://github.com/Personed/liXNU/actions/runs/46027708857) passed controlled `#PF` and segment-load `#GP` recovery on both vCPUs. The workflow ran on an Ubuntu 24.04 GitHub Actions runner and booted a Linux 7.0.0-44 VM with two QEMU vCPUs. It checked the expected error codes (`0` and `0xfff8`), GPR/DS/IDTR/RSP recovery, post-recovery syscalls on each vCPU, test-module cleanup, and normal Linux VM power-off. This boundary probe does not enter XNU, test NMI, validate Linux host integrity during XNU execution, or demonstrate macOS guest shutdown.
 
+[PR #389](https://github.com/Personed/liXNU/pull/389) adds a read-only preflight for outer `LC_DYSYMTAB` local relocations. Synthetic fixtures cover the 32/64-bit store widths, first-writable physical base, file-backed staging targets, and disjointness from enumerated format-11 chain words. This is parser/preflight evidence only: the inventory does not yet expose the raw `25G342` local-relocation table, the code does not apply relocations or enter XNU, and it adds no boot or physical-host evidence.
+
 Physical Intel and AMD x86-64 acceptance remain untested. No native minimum CPU, RAM, or Linux kernel requirements have been measured. Keep the two hardware profiles separate and record those requirements from full native-route tests before making support claims.
 
 ## Direct ARM64 hosted-XNU profiles

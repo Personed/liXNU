@@ -10,12 +10,19 @@ AMD_Vanilla x86_64 kernel patch Find patterns whose Darwin range includes
 eaf52ef292abf4ebec899df6d48626569ba50cc6; the patches.plist SHA-256 is
 4bc820109b3d020c3c547fa23c49e0098e4f4a2c625ed6184dd54e390e84e1ab.
 
-This is a read-only signature census. The uploaded workflow artifact lists each
-selected pattern and its match count. Missing patterns are reported for
-investigation and do not fail the inventory job. A match does not validate
-OpenCore Base symbol resolution, replacement bytes, CPU-family behavior,
-ProvideCurrentCpuInfo, execution, or boot. The project does not apply the
-OpenCore patches to the OTA or the installed System.
+The inventory reports each selected pattern and its match counts. The workflow
+also rehearses OpenCore's generic patch operation in a discardable
+copy-on-write mapping of the extracted BootKC. It records each applied offset,
+the configured `Skip` and `Count`, the private result hash, and the source hash
+before and after. `ReplaceMask` is modeled using the pinned OpenCore logic.
+The extracted OTA member is opened read-only; no patch is written to the OTA,
+the installed System, or the source BootKC. Missing signatures or a configured
+positive `Count` that cannot be met fail the rehearsal.
+
+This remains offline compatibility evidence. It does not validate CPU-family
+behavior, `ProvideCurrentCpuInfo`, execution, or boot, and it does not show
+that the replacements are safe or required by hosted XNU. The report keeps
+`execution_attempted` and `boot_verified` false.
 
 ## Pinned 25G342 result
 
@@ -36,9 +43,12 @@ outer collection symbol table before the nested kernel table is connected. It
 then maps the first exact `Base` symbol to a BootKC file offset and counts
 `Find` matches from there. An empty `Base` starts at the beginning of the
 supplied image. A positive `Limit` caps the remaining byte range at its
-configured value. `Replace` is never applied, and the model does not validate
-patch count/skip behavior or establish that OpenCore would load this exact OTA
-buffer on a PC.
+configured value. The private-copy rehearsal applies matches in plist order,
+honors `Skip`, applies `Count` matches (`Count=0` means all matches), and uses
+the configured `ReplaceMask`. It recalculates each patch's search window after
+previous replacements. This establishes behavior only for the pinned bytes
+and the modeled OpenCore generic patch routine; it does not establish that
+OpenCore would load this exact OTA buffer on a PC.
 
 These bounds follow `PatcherInitContextFromBuffer`,
 `PatcherGetSymbolAddressValue`, and `PatcherApplyGenericPatch` in

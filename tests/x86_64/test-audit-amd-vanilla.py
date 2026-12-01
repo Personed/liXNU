@@ -19,30 +19,69 @@ AUDIT_GLOBALS = AUDIT["audit_amd_vanilla_patch_signatures"].__globals__
 
 
 def patch_entry(find, *, minimum="25.0.0", maximum="25.99.99", enabled=True,
-                architecture="x86_64", mask=b"", replace_mask=b"", base_symbol=""):
+                architecture="x86_64", mask=b"", replace_mask=b"", base_symbol="",
+                skip=0, count=0, replace=None):
     return {
         "Arch": architecture,
         "Base": base_symbol,
         "Comment": "synthetic test signature",
-        "Count": 0,
+        "Count": count,
         "Enabled": enabled,
         "Find": find,
         "Identifier": "kernel",
         "Mask": mask,
         "MaxKernel": maximum,
         "MinKernel": minimum,
-        "Replace": b"\x90" * len(find),
+        "Replace": b"\x90" * len(find) if replace is None else replace,
         "ReplaceMask": replace_mask,
+        "Skip": skip,
     }
 
 
 class AmdVanillaSignatureAuditTests(unittest.TestCase):
-    def test_masked_pattern_counter_supports_empty_masks_and_overlaps(self):
+    def test_masked_pattern_counter_matches_opencore_masks_and_overlaps(self):
         count = AUDIT["masked_pattern_count"]
         self.assertEqual(count(b"ababa", b"aba", b""), 2)
-        self.assertEqual(count(b"\xaf\xbc\x9f\xbc", b"\xaa\xbc", b"\xf0\xff"), 1)
+        self.assertEqual(count(b"\xaf\xbc\x9f\xbc", b"\xa0\xbc", b"\xf0\xff"), 1)
+        self.assertEqual(count(b"\xaf\xbc\x9f\xbc", b"\xaa\xbc", b"\xf0\xff"), 0)
+        self.assertEqual(count(b"\xaf\xbb\xa1\xbb", b"\x0f\x00", b"\x0f\x00"), 1)
+        offsets = AUDIT["masked_pattern_offsets"](
+            b"ababa", b"aba", b"", non_overlapping=True,
+        )
+        self.assertEqual(list(offsets), [0])
 
-    def census(self, patches, kernel_text=b"prefix target-signature suffix"):
+    def test_generic_patch_honors_skip_count_and_replace_mask(self):
+        image = bytearray(b"\xaf\xbb|\xa1\xbb|\xa2\xbb")
+        result = AUDIT["apply_opencore_generic_patch"](image, {
+            "index": 23,
+            "find": b"\xa0\xbb",
+            "mask": b"\xf0\xff",
+            "replace": b"\x05\xcc",
+            "replace_mask": b"\x0f\x0f",
+            "skip": 1,
+            "configured_count": 1,
+        }, 0, len(image))
+        self.assertEqual(result["matched_non_overlapping_count"], 3)
+        self.assertEqual(result["skipped_count"], 1)
+        self.assertEqual(result["applied_offsets"], [3])
+        self.assertEqual(image, bytearray(b"\xaf\xbb|\xa5\xbc|\xa2\xbb"))
+
+    def test_generic_patch_rejects_short_configured_count_before_mutating(self):
+        image = bytearray(b"\xaf\xbb|\xa2\xbb")
+        original = image[:]
+        with self.assertRaisesRegex(AUDIT["AuditError"], "fewer matches"):
+            AUDIT["apply_opencore_generic_patch"](image, {
+                "index": 15,
+                "find": b"\xa0\xbb",
+                "mask": b"\xf0\xff",
+                "replace": b"\x90\x90",
+                "skip": 0,
+                "configured_count": 3,
+            }, 0, len(image))
+        self.assertEqual(image, original)
+
+    def census(self, patches, kernel_text=b"prefix target-signature suffix",
+               apply_private_copy=False):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
@@ -64,6 +103,7 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         }):
             return AUDIT["audit_amd_vanilla_patch_signatures"](
                 collection_path, fileset, identity, plist_path, digest,
+                apply_private_copy=apply_private_copy,
             )
 
     def test_census_uses_darwin_range_and_reports_scope(self):
@@ -84,6 +124,21 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         self.assertFalse(report["provide_current_cpu_info_implemented"])
         self.assertFalse(report["execution_attempted"])
         self.assertFalse(report["boot_verified"])
+
+    def test_private_copy_application_reports_hashes_and_preserves_source(self):
+        report = self.census([patch_entry(b"target-signature")], apply_private_copy=True)
+        application = report["private_copy_patch_application"]
+        self.assertTrue(report["patch_application_verified"])
+        self.assertEqual(report["patch_application_scope"], "private_copy_only")
+        self.assertEqual(application["status"], "all_configured_counts_applied")
+        self.assertTrue(application["source_unchanged"])
+        self.assertTrue(application["private_copy_discarded"])
+        self.assertEqual(application["source_sha256_before"], application["source_sha256_after"])
+        self.assertNotEqual(application["source_sha256_before"], application["private_copy_sha256_after"])
+        self.assertTrue(application["private_copy_changed"])
+        self.assertEqual(application["patches"][0]["applied_count"], 1)
+        self.assertEqual(report["execution_attempted"], False)
+        self.assertEqual(report["boot_verified"], False)
 
     def test_missing_signatures_are_reported_without_failing_the_census(self):
         report = self.census([patch_entry(b"not-present")])
@@ -221,6 +276,36 @@ class AmdVanillaSignatureAuditTests(unittest.TestCase):
         self.assertEqual(patch["base_resolution"]["file_offset"], "0x0000000000000300")
         self.assertEqual(patch["matched_in_opencore_scan_window"], 1)
         self.assertEqual(patch["effective_scan_bytes"], len(image) - 0x300)
+
+    def test_private_copy_application_resolves_base_and_reports_exact_offsets(self):
+        image, fileset = self.synthetic_fileset()
+        with tempfile.TemporaryDirectory() as temporary:
+            collection = Path(temporary) / "BootKernelExtensions.kc"
+            collection.write_bytes(image)
+            original_sha256 = hashlib.sha256(image).hexdigest()
+            result = AUDIT["apply_opencore_patches_to_private_copy"](
+                collection, fileset, [{
+                    "index": 15,
+                    "base_symbol": "_cpuid_set_info",
+                    "limit": 0,
+                    "skip": 0,
+                    "configured_count": 1,
+                    "find": b"SIG!",
+                    "mask": b"",
+                    "replace": b"NEW!",
+                    "replace_mask": b"",
+                }],
+                original_sha256,
+            )
+            self.assertEqual(collection.read_bytes(), image)
+
+        self.assertTrue(result["source_unchanged"])
+        self.assertEqual(result["source_sha256_before"], original_sha256)
+        self.assertEqual(result["source_sha256_after"], original_sha256)
+        patch = result["patches"][0]
+        self.assertEqual(patch["base_resolution"], "resolved")
+        self.assertEqual(patch["applied_count"], 1)
+        self.assertEqual(patch["applied_offsets"], ["0x0000000000000310"])
 
     def test_opencore_uses_outer_symtab_initialized_before_nested_symtab(self):
         image, fileset = self.synthetic_fileset(outer_symtab=True)

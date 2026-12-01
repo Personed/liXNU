@@ -291,6 +291,8 @@ static int test_sample_relocation_destinations(void)
 	struct relocation_sample sample32 = { 0 }, sample64 = { 0 };
 	const uint32_t original32 = 0x1000U;
 	const uint64_t original64 = 0x100000000ULL;
+	const uint32_t expected32 = 0x5000U;
+	const uint64_t expected64 = 0x100004000ULL;
 	int err;
 
 	fileset.fileset_local_relocs.command_present = 1;
@@ -308,16 +310,17 @@ static int test_sample_relocation_destinations(void)
 	err = capture_relocation_samples(&fileset, segments, 3, NULL, 0,
 					 &source, &image, 0x5000, 0x4000,
 					 &sample32, &sample64);
-	if (err || sample32.file_offset != 36 || sample32.staged_offset != 4 ||
+	if (err || sample32.expected != expected32 ||
+	    sample64.expected != expected64 ||
+	    sample32.file_offset != 36 || sample32.staged_offset != 4 ||
 	    sample32.width != 4U || sample64.file_offset != 104 ||
 	    sample64.staged_offset != 0x2008 || sample64.width != 8U)
 		return -EIO;
 	if (check_relocation_sample(&sample32, &image) != -EIO ||
 	    check_relocation_sample(&sample64, &image) != -EIO)
 		return -EIO;
-	sample_write_u32le(image_bytes + sample32.staged_offset,
-			   (uint32_t)sample32.expected);
-	sample_write_u64le(image_bytes + sample64.staged_offset, sample64.expected);
+	sample_write_u32le(image_bytes + sample32.staged_offset, expected32);
+	sample_write_u64le(image_bytes + sample64.staged_offset, expected64);
 	if (check_relocation_sample(&sample32, &image) ||
 	    check_relocation_sample(&sample64, &image))
 		return -EIO;

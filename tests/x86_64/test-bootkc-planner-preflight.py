@@ -33,10 +33,13 @@ def inventory(metadata):
         "outer": {"segment_result": 0, "segments": [
             segment("__TEXT", metadata["text_unslid"], metadata["text_vmsize"],
                     metadata["text_fileoff"], metadata["text_bytes"]),
-            segment("__HIB", metadata["hib_unslid"], metadata["hib_vmsize"],
-                    metadata["hib_fileoff"], metadata["hib_bytes"]),
+            segment("__PRELINK_INFO", metadata["prelink_info_unslid"],
+                    metadata["prelink_info_vmsize"], metadata["prelink_info_fileoff"],
+                    metadata["prelink_info_bytes"]),
             segment("__DATA", metadata["data_unslid"], metadata["data_vmsize"],
                     metadata["data_fileoff"], metadata["data_filesize"]),
+            segment("__HIB", metadata["hib_unslid"], metadata["hib_vmsize"],
+                    metadata["hib_fileoff"], metadata["hib_bytes"]),
             segment("__LINKEDIT", metadata["linkedit_unslid"], metadata["linkedit_vmsize"],
                     metadata["linkedit_fileoff"], metadata["linkedit_bytes"]),
         ]},
@@ -81,8 +84,11 @@ def preflight_values(boot, plan, metadata):
 def segment_expectations(metadata):
     return {
         b"__TEXT": (metadata["text_fileoff"], metadata["text_bytes"], metadata["text_vmsize"]),
+        b"__PRELINK_INFO": (metadata["prelink_info_fileoff"], metadata["prelink_info_bytes"],
+                            metadata["prelink_info_vmsize"]),
+        b"__DATA": (metadata["data_fileoff"], metadata["data_filesize"],
+                    metadata["data_vmsize"]),
         b"__HIB": (metadata["hib_fileoff"], metadata["hib_bytes"], metadata["hib_vmsize"]),
-        b"__DATA": (metadata["data_fileoff"], metadata["data_filesize"], metadata["data_vmsize"]),
         b"__LINKEDIT": (metadata["linkedit_fileoff"], metadata["linkedit_bytes"],
                         metadata["linkedit_vmsize"]),
     }
@@ -125,7 +131,7 @@ class PlannerPreflightConsistencyTest(unittest.TestCase):
 
         text = placement_by_name(result, b"__TEXT")
         self.assertEqual(text["destination_pa"], boot["KC_hdrs_vaddr"])
-        self.assertEqual(result["placement_count"], 4)
+        self.assertEqual(result["placement_count"], 5)
         self.assertEqual(actual_positions(result, metadata), expected_positions(metadata, SLIDE))
         image_end = boot["kaddr"] + boot["ksize"]
         physical_ends = []

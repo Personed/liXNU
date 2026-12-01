@@ -93,6 +93,15 @@ class SyntheticCopyTest(unittest.TestCase):
         self.assertNotEqual(same.returncode, 0)
         self.assertIn("separate files", same.stderr)
 
+    def test_local_relocation_sample_destination_fixtures(self):
+        result = subprocess.run([str(self.verifier), "--self-test-local-reloc-map"],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("BOOTKC_LOCAL_RELOCATION_MAP_FIXTURES destination_pairs=pass ",
+                      result.stdout)
+        self.assertIn("positive=pass negative=pass overflow=pass no_op=detected",
+                      result.stdout)
+
     def test_fifo_inputs_without_writers_are_rejected_without_blocking(self):
         work = Path(self.t.name)
         source_fifo = work / "source.fifo"

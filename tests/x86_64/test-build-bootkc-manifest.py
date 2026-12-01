@@ -109,16 +109,21 @@ class BuildBootKCManifestTest(unittest.TestCase):
                 return out.read_bytes()
 
             valid = build("valid.bin")
-            self.assertEqual(len(valid), 128 + 5 * 32)
+            self.assertEqual(len(valid), 128 + 6 * 32)
             self.assertEqual(valid[:8], b"LIXNUBM1")
-            self.assertEqual(struct.unpack_from("<IIII", valid, 8), (1, 128, 32, 5))
+            self.assertEqual(struct.unpack_from("<IIII", valid, 8), (1, 128, 32, 6))
             self.assertEqual(struct.unpack_from("<QQ", valid, 32), (0x08000000, 0x200000))
-            self.assertEqual(valid[64:96], hashlib.sha256(collection.read_bytes()).digest())
+            collection_bytes = collection.read_bytes()
+            self.assertEqual(valid[64:96], hashlib.sha256(collection_bytes).digest())
             self.assertEqual(struct.unpack_from("<QQQ", valid, 104),
                              (0x100000, 0x1e8000, 0x406b928))
-            entries = [struct.unpack_from("<IIQQQ", valid, 128 + i * 32) for i in range(5)]
-            self.assertEqual([entry[0] for entry in entries], [1, 1, 1, 2, 1])
+            entries = [struct.unpack_from("<IIQQQ", valid, 128 + i * 32) for i in range(6)]
+            self.assertEqual([entry[0] for entry in entries], [1, 1, 1, 2, 1, 1])
             self.assertTrue(all(entry[3] for entry in entries))
+            for index, (kind, _, _, length, source_offset) in enumerate(entries):
+                if kind == 1:
+                    with self.subTest(copy_entry=index):
+                        self.assertNotEqual(collection_bytes[source_offset + length - 1], 0)
             self.assertEqual(entries[3][1:], (0, 0xbe7128, 0xed8, 0))
 
             self.assertNotEqual(struct.unpack_from("<I", build("bad.bin", "bad-version"), 8)[0], 1)

@@ -59,6 +59,17 @@ struct xnu_macho_x86_64_fixup_extent {
 	xnu_macho_u32 datasize; /* Zero when the command is absent. */
 };
 
+/* Outer LC_DYSYMTAB local relocation table, when present. */
+struct xnu_macho_x86_64_local_reloc_extent {
+	xnu_macho_u64 linkedit_vmaddr;
+	xnu_macho_u64 linkedit_vmsize;
+	xnu_macho_u64 linkedit_fileoff;
+	xnu_macho_u64 linkedit_filesize;
+	xnu_macho_u32 dataoff;
+	xnu_macho_u32 count;
+	xnu_macho_u32 command_present;
+};
+
 struct xnu_macho_x86_64_info {
 	xnu_macho_u64 vm_low;
 	xnu_macho_u64 vm_high;
@@ -93,6 +104,7 @@ struct xnu_macho_x86_64_info {
 	xnu_macho_u64 kernel_entry_thread_rip;
 	struct xnu_macho_x86_64_fixup_extent fileset_fixups;
 	struct xnu_macho_x86_64_fixup_extent kernel_entry_fixups;
+	struct xnu_macho_x86_64_local_reloc_extent fileset_local_relocs;
 	/* Filesets index this array with kernel_entry_segment_count only. */
 	struct xnu_macho_x86_64_segment segments[XNU_MACHO_X86_64_MAX_SEGMENTS];
 };
@@ -102,8 +114,12 @@ struct xnu_macho_x86_64_info {
  * the outer MH_FILESET header and load commands and of one embedded
  * com.apple.kernel header and load commands. Embedded kernel segment extents
  * are checked against the complete collection. The outer __LINKEDIT extent
- * is checked only when the outer header declares chained fixups. Each
- * chained-fixups command, if present, must fit within the file and VM ranges
+ * is checked when the outer header declares chained fixups or a nonempty
+ * local-relocation table. A unique outer LC_DYSYMTAB is recorded; nonempty
+ * local relocation records must fit within the unique outer __LINKEDIT and
+ * external relocation records are rejected. Record encodings and targets are
+ * not interpreted by this parser. Each chained-fixups command, if present,
+ * must fit within the file and VM ranges
  * of its own header's unique __LINKEDIT.
  * Outer and embedded LC_UNIXTHREAD state is reported as optional metadata;
  * unsupported, malformed or duplicate states do not reject a fileset.

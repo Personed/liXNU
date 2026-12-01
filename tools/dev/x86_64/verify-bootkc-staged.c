@@ -22,6 +22,7 @@ struct mapped_file {
 };
 
 struct relocation_sample {
+	uint64_t file_offset;
 	uint64_t staged_offset;
 	uint64_t original;
 	uint64_t expected;
@@ -41,45 +42,177 @@ static uint64_t sample_read_u64le(const unsigned char *p)
 	       ((uint64_t)sample_read_u32le(p + 4) << 32);
 }
 
-/* Calculate an oracle value from the immutable source file, independently of
- * the private image write performed by xnu_x86_boot_kc_apply_local_relocations.
- */
-static int capture_relocation_sample(
-	const struct xnu_x86_boot_kc_local_reloc_target *target,
-	const struct mapped_file *source, const struct mapped_file *image,
-	uint64_t slide, struct relocation_sample *sample)
+static int sample_local_reloc_target_pa(uint64_t writable_base,
+					uint32_t raw_address,
+					uint64_t *target_pa)
 {
-	const unsigned char *source_bytes = source->data;
-	const unsigned char *image_bytes = image->data;
+	uint64_t magnitude;
+
+	if (!target_pa)
+		return -EINVAL;
+	if (raw_address & 0x80000000U) {
+		magnitude = (uint64_t)(~raw_address) + 1ULL;
+		if (writable_base < magnitude)
+			return -ERANGE;
+		*target_pa = writable_base - magnitude;
+	} else {
+		if (writable_base > UINT32_MAX - (uint64_t)raw_address)
+			return -ERANGE;
+		*target_pa = writable_base + raw_address;
+	}
+	return 0;
+}
+
+static int capture_relocation_sample(unsigned int width,
+				     uint64_t file_offset, uint64_t staged_offset,
+				     const struct mapped_file *source,
+				     const struct mapped_file *image,
+				     uint64_t slide,
+				     struct relocation_sample *sample)
+{
+	const unsigned char *source_bytes, *image_bytes;
 	uint64_t original, staged;
 
-	if (!target || !sample ||
-	    (target->width != 4U && target->width != 8U) ||
-	    !slide ||
-	    target->file_offset > source->size ||
-	    target->width > source->size - target->file_offset ||
-	    target->staged_offset > image->size ||
-	    target->width > image->size - target->staged_offset)
+	if (!source || !image || !sample ||
+	    (width != 4U && width != 8U) || !slide ||
+	    file_offset > source->size || width > source->size - file_offset ||
+	    staged_offset > image->size || width > image->size - staged_offset)
 		return -ERANGE;
-	if (target->width == 4U) {
-		original = sample_read_u32le(source_bytes + target->file_offset);
-		staged = sample_read_u32le(image_bytes + target->staged_offset);
-		if (original > UINT32_MAX - slide)
+	source_bytes = source->data;
+	image_bytes = image->data;
+	if (width == 4U) {
+		original = sample_read_u32le(source_bytes + file_offset);
+		staged = sample_read_u32le(image_bytes + staged_offset);
+		if (slide > UINT32_MAX || original > UINT32_MAX - slide)
 			return -ERANGE;
 	} else {
-		original = sample_read_u64le(source_bytes + target->file_offset);
-		staged = sample_read_u64le(image_bytes + target->staged_offset);
+		original = sample_read_u64le(source_bytes + file_offset);
+		staged = sample_read_u64le(image_bytes + staged_offset);
 		if (original > UINT64_MAX - slide)
 			return -ERANGE;
 	}
 	if (original != staged)
 		return -EIO;
-	sample->staged_offset = target->staged_offset;
+	sample->file_offset = file_offset;
+	sample->staged_offset = staged_offset;
 	sample->original = original;
 	sample->expected = original + slide;
-	sample->width = target->width;
+	sample->width = width;
 	sample->valid = 1;
 	return 0;
+}
+
+static int preflight_target_matches(
+	const struct xnu_x86_boot_kc_local_reloc_target *targets,
+	unsigned int target_count, const struct relocation_sample *sample)
+{
+	unsigned int i, matches = 0;
+
+	for (i = 0; i < target_count; i++) {
+		if (targets[i].file_offset == sample->file_offset &&
+		    targets[i].staged_offset == sample->staged_offset &&
+		    targets[i].width == sample->width)
+			matches++;
+	}
+	return matches == 1U ? 0 : -EIO;
+}
+
+/* Independently decode the real table records and map their signed target
+ * addresses through the outer segments. This checks the preflight's selected
+ * sample offsets before using the immutable source bytes as the value oracle.
+ */
+static int capture_relocation_samples(
+	const struct xnu_macho_x86_64_info *fileset,
+	const struct xnu_macho_x86_64_segment *segments,
+	unsigned int segment_count,
+	const struct xnu_x86_boot_kc_local_reloc_target *targets,
+	unsigned int target_count,
+	const struct mapped_file *source, const struct mapped_file *image,
+	uint64_t image_pa, uint64_t slide,
+	struct relocation_sample *sample32, struct relocation_sample *sample64)
+{
+	const struct xnu_macho_x86_64_local_reloc_extent *relocs;
+	const unsigned char *source_bytes;
+	uint64_t writable_base = 0;
+	unsigned int i;
+	int err;
+
+	if (!fileset || !segments || !segment_count || !targets || !target_count ||
+	    !source || !image || !sample32 || !sample64 || !slide ||
+	    slide > UINT32_MAX)
+		return -EINVAL;
+	source_bytes = source->data;
+	relocs = &fileset->fileset_local_relocs;
+	if (!relocs->command_present || !relocs->count ||
+	    relocs->dataoff > source->size ||
+	    relocs->count > (source->size - relocs->dataoff) / 8U)
+		return -ERANGE;
+	for (i = 0; i < segment_count; i++) {
+		if (segments[i].initprot & 2U) {
+			writable_base = (uint32_t)segments[i].vmaddr;
+			break;
+		}
+	}
+	if (i == segment_count || writable_base > UINT32_MAX - slide)
+		return -ERANGE;
+	writable_base += slide;
+
+	for (i = 0; i < relocs->count; i++) {
+		const unsigned char *record = source_bytes + relocs->dataoff + (unsigned long)i * 8UL;
+		uint32_t raw_address = sample_read_u32le(record);
+		uint32_t bits = sample_read_u32le(record + 4U);
+		uint32_t length = (bits >> 25) & 3U;
+		unsigned int width, j, matches = 0;
+		uint64_t target_pa, file_offset = 0, staged_offset;
+		struct relocation_sample *sample;
+
+		if (sample32->valid && sample64->valid)
+			break;
+		if ((bits & 0x00ffffffU) || (bits & (1U << 24)) ||
+		    (bits & (1U << 27)) || (bits >> 28) ||
+		    (length != 2U && length != 3U))
+			return -EOPNOTSUPP;
+		width = 1U << length;
+		sample = width == 4U ? sample32 : sample64;
+		if (sample->valid)
+			continue;
+		err = sample_local_reloc_target_pa(writable_base, raw_address,
+						   &target_pa);
+		if (err)
+			return err;
+		for (j = 0; j < segment_count; j++) {
+			const struct xnu_macho_x86_64_segment *segment = &segments[j];
+			uint64_t segment_pa = (uint32_t)segment->vmaddr;
+			uint64_t delta;
+
+			if (segment->filesize > segment->vmsize ||
+			    segment->fileoff > source->size ||
+			    segment->filesize > source->size - segment->fileoff ||
+			    segment_pa > UINT32_MAX - slide)
+				return -ENOEXEC;
+			segment_pa += slide;
+			if (target_pa < segment_pa)
+				continue;
+			delta = target_pa - segment_pa;
+			if (delta > segment->filesize ||
+			    width > segment->filesize - delta)
+				continue;
+			matches++;
+			file_offset = segment->fileoff + delta;
+		}
+		if (matches != 1U || target_pa < image_pa ||
+		    target_pa - image_pa > image->size ||
+		    width > image->size - (target_pa - image_pa))
+			return -ENOEXEC;
+		staged_offset = target_pa - image_pa;
+		err = capture_relocation_sample(width, file_offset, staged_offset,
+						 source, image, slide, sample);
+		if (!err)
+			err = preflight_target_matches(targets, target_count, sample);
+		if (err)
+			return err;
+	}
+	return sample32->valid && sample64->valid ? 0 : -EOPNOTSUPP;
 }
 
 static int check_relocation_sample(const struct relocation_sample *sample,
@@ -237,25 +370,11 @@ int main(int argc, char **argv)
 			     preflight_audit.width32_count == 0 ||
 			     preflight_audit.width64_count == 0))
 			err = -EIO;
-		if (!err) {
-			unsigned int i;
-
-			for (i = 0; i < relocation_count; i++) {
-				const struct xnu_x86_boot_kc_local_reloc_target *target =
-					&target_scratch[i];
-
-				if (target->width == 4U && !sample32.valid)
-					err = capture_relocation_sample(target, &source, &image,
-								       slide, &sample32);
-				else if (target->width == 8U && !sample64.valid)
-					err = capture_relocation_sample(target, &source, &image,
-								       slide, &sample64);
-				if (err)
-					break;
-			}
-			if (!err && (!sample32.valid || !sample64.valid))
-				err = -EOPNOTSUPP;
-		}
+		if (!err)
+			err = capture_relocation_samples(
+					 &fileset, scratch, outer_segment_count,
+					 target_scratch, relocation_count, &source, &image,
+					 base, slide, &sample32, &sample64);
 		if (!err)
 			err = xnu_x86_boot_kc_apply_local_relocations(
 				&args, &fileset, scratch, XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS,
@@ -287,6 +406,6 @@ out:
 		       relocation_audit.width64_count,
 		       relocation_audit.chained_target_disjointness_verified);
 	if (apply_relocations)
-		puts("BOOTKC_LOCAL_RELOCATION_SAMPLE_CHECK width32=pass width64=pass");
+		puts("BOOTKC_LOCAL_RELOCATION_SAMPLE_CHECK target_mapping=pass width32=pass width64=pass");
 	return 0;
 }

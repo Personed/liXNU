@@ -191,7 +191,7 @@ jobs:
           "$work/verify-bootkc-staged" --apply-local-relocations \
             "$work/BootKernelExtensions.kc" "$work/staged.bin" "${boot_fields[@]}" \
             | tee "$relocation_report"
-          grep -qx 'BOOTKC_LOCAL_RELOCATION_SAMPLE_CHECK width32=pass width64=pass' "$relocation_report"
+          grep -qx 'BOOTKC_LOCAL_RELOCATION_SAMPLE_CHECK target_mapping=pass width32=pass width64=pass' "$relocation_report"
           test "$(sha256sum "$work/staged.bin" | awk '{print $1}')" = "$staged_sha"
           echo 'Private local-relocation validation left the staged file unchanged'
           FKI_CONTIG_PROBE=1 BOOTKC_STAGED_IMAGE="$work/staged.bin" BOOTKC_STAGED_SHA256="$staged_sha" \

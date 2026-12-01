@@ -1,0 +1,158 @@
+diff --git a/arch/x86/entry/common.c b/arch/x86/entry/common.c
+index 94941c5..da403ec 100644
+--- a/arch/x86/entry/common.c
++++ b/arch/x86/entry/common.c
+@@ -22,0 +23 @@
++#include <linux/lixnu_test_mediation.h>
+@@ -83 +84,4 @@ __visible noinstr bool do_syscall_64(struct pt_regs *regs, int nr)
+-	if (!do_syscall_x64(regs, nr) && !do_syscall_x32(regs, nr) && nr != -1) {
++	if (nr == LIXNU_TEST_MEDIATION_SYSCALL_NR &&
++	    lixnu_test_mediation_dispatch_syscall(regs)) {
++		/* The registered test callback supplied the return register state. */
++	} else if (!do_syscall_x64(regs, nr) && !do_syscall_x32(regs, nr) && nr != -1) {
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+index 7199729..16506d0 100644
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -6,0 +7 @@ extra-y	+= vmlinux.lds
++obj-y	+= lixnu_test_mediation.o
+diff --git a/arch/x86/kernel/lixnu_test_mediation.c b/arch/x86/kernel/lixnu_test_mediation.c
+new file mode 100644
+index 0000000..29cf1d5
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_test_mediation.c
+@@ -0,0 +1,75 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Opt-in callback slots for a disposable x86 test kernel only. */
++#include <linux/errno.h>
++#include <linux/export.h>
++#include <linux/lixnu_test_mediation.h>
++#include <linux/mutex.h>
++#include <linux/rcupdate.h>
++
++static DEFINE_MUTEX(lixnu_test_mediation_lock);
++static const struct lixnu_test_mediation_ops __rcu *lixnu_test_mediation_ops;
++
++int lixnu_test_mediation_register(const struct lixnu_test_mediation_ops *ops)
++{
++	int error = 0;
++
++	if (!ops || !ops->syscall || !ops->exception)
++		return -EINVAL;
++
++	mutex_lock(&lixnu_test_mediation_lock);
++	if (rcu_access_pointer(lixnu_test_mediation_ops))
++		error = -EBUSY;
++	else
++		rcu_assign_pointer(lixnu_test_mediation_ops, ops);
++	mutex_unlock(&lixnu_test_mediation_lock);
++
++	return error;
++}
++EXPORT_SYMBOL_GPL(lixnu_test_mediation_register);
++
++int lixnu_test_mediation_unregister(const struct lixnu_test_mediation_ops *ops)
++{
++	int error = 0;
++
++	mutex_lock(&lixnu_test_mediation_lock);
++	if (rcu_access_pointer(lixnu_test_mediation_ops) != ops) {
++		error = -ENOENT;
++	} else {
++		RCU_INIT_POINTER(lixnu_test_mediation_ops, NULL);
++	}
++	mutex_unlock(&lixnu_test_mediation_lock);
++
++	if (!error)
++		synchronize_rcu();
++	return error;
++}
++EXPORT_SYMBOL_GPL(lixnu_test_mediation_unregister);
++
++bool lixnu_test_mediation_dispatch_syscall(struct pt_regs *regs)
++{
++	const struct lixnu_test_mediation_ops *ops;
++	bool handled = false;
++
++	rcu_read_lock();
++	ops = rcu_dereference(lixnu_test_mediation_ops);
++	if (ops)
++		handled = ops->syscall(regs);
++	rcu_read_unlock();
++	return handled;
++}
++
++bool lixnu_test_mediation_dispatch_exception(struct pt_regs *regs,
++					     unsigned int vector,
++					     unsigned long error_code,
++					     unsigned long address)
++{
++	const struct lixnu_test_mediation_ops *ops;
++	bool handled = false;
++
++	rcu_read_lock();
++	ops = rcu_dereference(lixnu_test_mediation_ops);
++	if (ops)
++		handled = ops->exception(regs, vector, error_code, address);
++	rcu_read_unlock();
++	return handled;
++}
+diff --git a/arch/x86/kernel/traps.c b/arch/x86/kernel/traps.c
+index 2dbadf3..0722a84 100644
+--- a/arch/x86/kernel/traps.c
++++ b/arch/x86/kernel/traps.c
+@@ -45,0 +46 @@
++#include <linux/lixnu_test_mediation.h>
+@@ -726,0 +728,4 @@ DEFINE_IDTENTRY_ERRORCODE(exc_general_protection)
++	if (lixnu_test_mediation_dispatch_exception(regs, X86_TRAP_GP,
++						    error_code, 0))
++		goto exit;
++
+diff --git a/arch/x86/mm/fault.c b/arch/x86/mm/fault.c
+index e6c469b..f6a07ba 100644
+--- a/arch/x86/mm/fault.c
++++ b/arch/x86/mm/fault.c
+@@ -23,0 +24 @@
++#include <linux/lixnu_test_mediation.h>
+@@ -1538,0 +1540,7 @@ DEFINE_IDTENTRY_RAW_ERRORCODE(exc_page_fault)
++	if (!user_mode(regs) &&
++	    lixnu_test_mediation_dispatch_exception(regs, X86_TRAP_PF,
++						    error_code, address)) {
++		instrumentation_end();
++		irqentry_exit(regs, state);
++		return;
++	}
+diff --git a/include/linux/lixnu_test_mediation.h b/include/linux/lixnu_test_mediation.h
+new file mode 100644
+index 0000000..bf80cde
+--- /dev/null
++++ b/include/linux/lixnu_test_mediation.h
+@@ -0,0 +1,28 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_LIXNU_TEST_MEDIATION_H
++#define _LINUX_LIXNU_TEST_MEDIATION_H
++
++#include <linux/types.h>
++
++struct pt_regs;
++
++/* Deliberately outside Linux's syscall table for disposable-kernel probes. */
++#define LIXNU_TEST_MEDIATION_SYSCALL_NR 0x4c58UL
++
++struct lixnu_test_mediation_ops {
++	bool (*syscall)(struct pt_regs *regs);
++	bool (*exception)(struct pt_regs *regs, unsigned int vector,
++			  unsigned long error_code, unsigned long address);
++};
++
++/* Callbacks run in entry/exception context and must not sleep or unregister. */
++int lixnu_test_mediation_register(const struct lixnu_test_mediation_ops *ops);
++int lixnu_test_mediation_unregister(const struct lixnu_test_mediation_ops *ops);
++
++bool lixnu_test_mediation_dispatch_syscall(struct pt_regs *regs);
++bool lixnu_test_mediation_dispatch_exception(struct pt_regs *regs,
++					     unsigned int vector,
++					     unsigned long error_code,
++					     unsigned long address);
++
++#endif /* _LINUX_LIXNU_TEST_MEDIATION_H */

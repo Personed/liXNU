@@ -23,8 +23,7 @@ struct expected_fault {
 	unsigned long expected_address;
 	unsigned long error_code;
 	unsigned long observed_address;
-	unsigned long seen;
-	unsigned long matched;
+	unsigned long recovered;
 };
 
 static DEFINE_PER_CPU(struct expected_fault, expected_fault);
@@ -72,8 +71,7 @@ static bool lixnu_mediation_exception(struct pt_regs *regs, unsigned int vector,
 
 	WRITE_ONCE(expected->error_code, error_code);
 	WRITE_ONCE(expected->observed_address, address);
-	WRITE_ONCE(expected->matched, 1);
-	WRITE_ONCE(expected->seen, 1);
+	WRITE_ONCE(expected->recovered, 1);
 	regs->ip = READ_ONCE(expected->resume_ip);
 	regs->ax = LIXNU_TEST_MEDIATION_FAULT_RETURN;
 	return true;
@@ -90,7 +88,7 @@ static int run_fault(unsigned int vector, unsigned long (*trigger)(void),
 {
 	struct expected_fault *expected;
 	unsigned long flags, result, error_code, observed_address;
-	bool seen, matched;
+	bool recovered;
 
 	preempt_disable();
 	local_irq_save(flags);
@@ -103,16 +101,15 @@ static int run_fault(unsigned int vector, unsigned long (*trigger)(void),
 	WRITE_ONCE(expected->armed, 1);
 	result = trigger();
 	WRITE_ONCE(expected->armed, 0);
-	seen = READ_ONCE(expected->seen);
-	matched = READ_ONCE(expected->matched);
+	recovered = READ_ONCE(expected->recovered);
 	error_code = READ_ONCE(expected->error_code);
 	observed_address = READ_ONCE(expected->observed_address);
 	local_irq_restore(flags);
 	preempt_enable();
 
-	if (!seen || !matched || result != LIXNU_TEST_MEDIATION_FAULT_RETURN) {
-		pr_err("lixnu-test-mediation: vector=%u seen=%u matched=%u result=%#lx error=%#lx address=%#lx\n",
-		       vector, seen, matched, result, error_code, observed_address);
+	if (!recovered || result != LIXNU_TEST_MEDIATION_FAULT_RETURN) {
+		pr_err("lixnu-test-mediation: vector=%u recovered=%u result=%#lx error=%#lx address=%#lx\n",
+		       vector, recovered, result, error_code, observed_address);
 		return -EIO;
 	}
 	pr_info("lixnu-test-mediation: vector=%u fault_rip=%px error=%#lx address=%#lx recovered=1\n",

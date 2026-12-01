@@ -38,6 +38,18 @@ Each row is a separate gate. The harness records the kernel release/configuratio
 
 The synthetic entry-envelope gate is intentionally narrower than an XNU run. It proves that a future test-only assembly boundary can enter and return from a controlled shim without losing the selected Linux host state. It does not prove the Tahoe ABI, memory isolation, fixups, syscall routing for XNU tasks, exception delivery, or macOS boot.
 
+## Status of disposable-VM gates
+
+The following evidence was recorded on PR #389 head `a013cb3` on 2026-12-01. These results describe test-only Linux shims; they do not mean the PR is merged or that XNU ran.
+
+| Gate | Result | Evidence and limit |
+| --- | --- | --- |
+| Linux boundary baseline and synthetic entry/return envelope | Passed in the two-vCPU disposable QEMU VM in [boundary-probe run #1324](https://github.com/Personed/liXNU/actions/runs/46740470495). The logs show normal return, software abort, shutdown classification, stack canaries, host-state/XSAVE checks, and task-continuation cases on both vCPUs. The shim uses Linux's current address space and does not enter XNU. |
+| Controlled test-only `#PF` and `#GP` recovery | Passed in [exception-recovery run #833](https://github.com/Personed/liXNU/actions/runs/46740470932). The QEMU lane checked vectors 14 and 13, fault RIPs, error codes, `CR2`, a single accepted recovery, register/stack/IDTR restoration, post-recovery syscalls, module cleanup, and guest power-off on both vCPUs. The Debian lane also passed its kernel/header mismatch refusal cases. |
+| Test-only NMI callback and return | Passed with one QMP-injected NMI in the disposable one-vCPU VM in [NMI-boundary run #785](https://github.com/Personed/liXNU/actions/runs/46740470706). It retains Linux's IDT and uses Linux's NMI callback API; it does not route an NMI to XNU or prove production exception ownership. |
+| Test-only stop classification and guest cleanup | Passed as part of [boundary-probe run #1324](https://github.com/Personed/liXNU/actions/runs/46740470495). The halt/restart modes classify a synthetic stop and the disposable guest later powers off. This is not XNU shutdown, host power management, or a real reboot. |
+| Production XNU entry, exception ownership, and shutdown | Not implemented. The x86_64 XNU module remains fail-closed and `fki_caps() == 0`; the source/ABI, memory and CR3 composition, syscall/exception mediation, rollback, and hardware acceptance gates below remain open. |
+
 ## Evidence currently missing
 
 These inputs block adapting a test boundary to the XNU image/entry, changing the FKI execution ABI, or making an XNU handoff. The strengthened Linux-only shim supplies additional host-state oracles without the Tahoe artifact, but it does not advance or claim native XNU execution. The concrete handoff prerequisites are:

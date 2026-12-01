@@ -40,7 +40,7 @@ The synthetic entry-envelope gate is intentionally narrower than an XNU run. It 
 
 ## Status of disposable-VM gates
 
-The following evidence was recorded on PR #394 head `34ad21b` on 2026-12-01. These results describe test-only Linux shims; the PR is not merged and XNU did not run.
+The following evidence was recorded on PR #394 head `34ad21b` on 2026-12-01. These results describe test-only Linux shims; they do not establish XNU entry or production exception ownership.
 
 | Gate | Result | Evidence and limit |
 | --- | --- | --- |

@@ -39,10 +39,18 @@
 #define LINKEDIT_BYTES 0x00d74000U
 #define FIXUPS_FILEOFF 0x0406b928U
 #define FIXUPS_BYTES 0x00008caaU
+#define FIXUPS_STARTS_OFFSET 28U
+#define FIXUPS_IMPORTS_OFFSET 72U
+#define FIXUPS_CHAIN_RECORD_OFFSET 20U
+#define FIXUPS_CHAIN_WORD_OFFSET 16U
+#define LOCAL_RELOC_FILEOFF (LINKEDIT_FILEOFF + 0x100U)
+#define LOCAL_HIB_RELOC_COUNT 14U
+#define LOCAL_RELOC_COUNT (LOCAL_HIB_RELOC_COUNT + 1U)
 #define MACH_HEADER_BYTES 32U
 #define SEGMENT_COMMAND_BYTES 72U
 #define FILESET_ENTRY_BYTES 56U
 #define FIXUPS_COMMAND_BYTES 16U
+#define DYSYMTAB_COMMAND_BYTES 80U
 #define THREAD_COMMAND_BYTES 184U
 #define KERNEL_COMMAND_BYTES 4904U
 #define OTHER_COMMAND_BYTES (KERNEL_COMMAND_BYTES - SEGMENT_COMMAND_BYTES)
@@ -74,6 +82,18 @@ static void put_u32(unsigned char *out, xnu_boot_u32 value)
 
 	for (i = 0; i < 4; i++)
 		out[i] = value >> (i * 8U);
+}
+
+static void put_u16(unsigned char *out, xnu_boot_u16 value)
+{
+	out[0] = value;
+	out[1] = value >> 8;
+}
+
+static xnu_boot_u32 get_u32(const unsigned char *in)
+{
+	return (xnu_boot_u32)in[0] | (xnu_boot_u32)in[1] << 8 |
+	       (xnu_boot_u32)in[2] << 16 | (xnu_boot_u32)in[3] << 24;
 }
 
 static void put_u64(unsigned char *out, xnu_boot_u64 value)
@@ -112,11 +132,13 @@ static void make_outer_commands(void)
 	unsigned char *hib = text + SEGMENT_COMMAND_BYTES;
 	unsigned char *data = hib + SEGMENT_COMMAND_BYTES;
 	unsigned char *linkedit = data + SEGMENT_COMMAND_BYTES;
-	unsigned char *fixups = linkedit + SEGMENT_COMMAND_BYTES;
+	unsigned char *dysymtab = linkedit + SEGMENT_COMMAND_BYTES;
+	unsigned char *fixups = dysymtab + DYSYMTAB_COMMAND_BYTES;
 	unsigned char *thread = fixups + FIXUPS_COMMAND_BYTES;
 
-	put_header(collection, 12, 7, FILESET_ENTRY_BYTES +
-		   4 * SEGMENT_COMMAND_BYTES + FIXUPS_COMMAND_BYTES + THREAD_COMMAND_BYTES);
+	put_header(collection, 12, 8, FILESET_ENTRY_BYTES +
+		   4 * SEGMENT_COMMAND_BYTES + DYSYMTAB_COMMAND_BYTES +
+		   FIXUPS_COMMAND_BYTES + THREAD_COMMAND_BYTES);
 	put_u32(entry, 0x80000035); /* LC_FILESET_ENTRY */
 	put_u32(entry + 4, FILESET_ENTRY_BYTES);
 	put_u64(entry + 8, KERNEL_VA);
@@ -126,21 +148,58 @@ static void make_outer_commands(void)
 	put_segment(text, "__TEXT", OUTER_TEXT_VA, OUTER_TEXT_BYTES, 0, OUTER_TEXT_BYTES);
 	put_segment(hib, "__HIB", HIB_VA, HIB_BYTES, HIB_FILEOFF, HIB_BYTES);
 	put_u32(hib + 56, 7);
-	put_u32(hib + 60, 5);
+	put_u32(hib + 60, 7);
 	put_segment(data, "__DATA", KERNEL_VA, DATA_VMSIZE, KERNEL_FILEOFF, DATA_FILESIZE);
 	put_segment(linkedit, "__LINKEDIT", LINKEDIT_VA, LINKEDIT_BYTES,
 		    LINKEDIT_FILEOFF, LINKEDIT_BYTES);
+	put_u32(dysymtab, 0xb); /* LC_DYSYMTAB */
+	put_u32(dysymtab + 4, DYSYMTAB_COMMAND_BYTES);
+	put_u32(dysymtab + 72, LOCAL_RELOC_FILEOFF);
+	put_u32(dysymtab + 76, LOCAL_RELOC_COUNT);
 	put_u32(fixups, 0x80000034); /* LC_DYLD_CHAINED_FIXUPS */
 	put_u32(fixups + 4, FIXUPS_COMMAND_BYTES);
 	put_u32(fixups + 8, FIXUPS_FILEOFF);
 	put_u32(fixups + 12, FIXUPS_BYTES);
+	put_u32(collection + FIXUPS_FILEOFF, 0); /* dyld_chained_fixups_header */
+	put_u32(collection + FIXUPS_FILEOFF + 4, FIXUPS_STARTS_OFFSET);
+	put_u32(collection + FIXUPS_FILEOFF + 8, FIXUPS_IMPORTS_OFFSET);
+	put_u32(collection + FIXUPS_FILEOFF + 12, FIXUPS_IMPORTS_OFFSET);
+	put_u32(collection + FIXUPS_FILEOFF + 16, 0); /* imports_count */
+	put_u32(collection + FIXUPS_FILEOFF + 20, 1); /* imports_format */
+	put_u32(collection + FIXUPS_FILEOFF + 24, 0); /* symbols_format */
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET, 4);
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 4, 0);
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 8,
+		FIXUPS_CHAIN_RECORD_OFFSET);
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 12, 0);
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 16, 0);
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET +
+		FIXUPS_CHAIN_RECORD_OFFSET, 24);
+	put_u16(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET +
+		FIXUPS_CHAIN_RECORD_OFFSET + 4, PAGE_BYTES);
+	put_u16(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET +
+		FIXUPS_CHAIN_RECORD_OFFSET + 6, 11);
+	put_u64(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET +
+		FIXUPS_CHAIN_RECORD_OFFSET + 8, HIB_VA - OUTER_TEXT_VA);
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET +
+		FIXUPS_CHAIN_RECORD_OFFSET + 16, 0);
+	put_u16(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET +
+		FIXUPS_CHAIN_RECORD_OFFSET + 20, 1);
+	put_u16(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET +
+		FIXUPS_CHAIN_RECORD_OFFSET + 22, FIXUPS_CHAIN_WORD_OFFSET);
 	put_u32(thread, 5); /* LC_UNIXTHREAD */
 	put_u32(thread + 4, THREAD_COMMAND_BYTES);
 	put_u32(thread + 8, 4); /* x86_THREAD_STATE64 */
 	put_u32(thread + 12, 42);
 	put_u64(thread + 16 + 16 * 8, HIB_VA);
-	for (unsigned int i = 0; i < 16; i++)
-		collection[FIXUPS_FILEOFF + i] = 0xa0 + i;
+	for (unsigned int i = 0; i < LOCAL_HIB_RELOC_COUNT; i++) {
+		put_u32(collection + LOCAL_RELOC_FILEOFF + i * 8U, 0x100U + i * 8U);
+		put_u32(collection + LOCAL_RELOC_FILEOFF + i * 8U + 4U, 2U << 25);
+	}
+	put_u32(collection + LOCAL_RELOC_FILEOFF + LOCAL_HIB_RELOC_COUNT * 8U,
+		(xnu_boot_u32)(KERNEL_VA - HIB_VA));
+	put_u32(collection + LOCAL_RELOC_FILEOFF + LOCAL_HIB_RELOC_COUNT * 8U + 4U,
+		3U << 25);
 	collection[OUTER_TEXT_BYTES - 1] = 0x31;
 	collection[HIB_FILEOFF + HIB_BYTES - 1] = 0x32;
 	collection[KERNEL_FILEOFF + DATA_FILESIZE - 1] = 0x33;
@@ -244,6 +303,9 @@ int main(int argc, char **argv)
 	memcpy(expected_fixup_bytes, collection + FIXUPS_FILEOFF,
 	       sizeof(expected_fixup_bytes));
 	assert(xnu_macho_x86_64_parse(collection, sizeof(collection), &observed_layout) == 0);
+	assert(observed_layout.fileset_local_relocs.command_present == 1);
+	assert(observed_layout.fileset_local_relocs.dataoff == LOCAL_RELOC_FILEOFF);
+	assert(observed_layout.fileset_local_relocs.count == LOCAL_RELOC_COUNT);
 	assert(xnu_macho_x86_64_inspect_outer_segments(collection, sizeof(collection),
 						       outer, 8, &outer_count) == 0);
 
@@ -368,6 +430,160 @@ int main(int argc, char **argv)
 		fixup_offset = FIXUPS_PA - args.kaddr;
 		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
 						     image, args.ksize, scratch, 8) == 0);
+		{
+			struct xnu_x86_boot_kc_local_reloc_audit audit;
+			struct xnu_x86_boot_kc_local_reloc_target target_scratch[
+				LOCAL_RELOC_COUNT];
+			unsigned char *first_record = collection + LOCAL_RELOC_FILEOFF;
+			unsigned char *last_record = collection + LOCAL_RELOC_FILEOFF +
+				LOCAL_HIB_RELOC_COUNT * 8U;
+			unsigned char *dysymtab = collection + MACH_HEADER_BYTES +
+				FILESET_ENTRY_BYTES + 4 * SEGMENT_COMMAND_BYTES;
+			unsigned char *chain_record = collection + FIXUPS_FILEOFF +
+				FIXUPS_STARTS_OFFSET + FIXUPS_CHAIN_RECORD_OFFSET;
+			xnu_boot_u32 saved_address = get_u32(first_record);
+			xnu_boot_u32 saved_last_address = get_u32(last_record);
+			xnu_boot_u32 saved_bits = get_u32(first_record + 4);
+			xnu_boot_u32 saved_external = get_u32(dysymtab + 68);
+			xnu_boot_u32 saved_offset = get_u32(dysymtab + 72);
+			xnu_boot_u16 saved_pointer_format =
+				(xnu_boot_u16)(chain_record[6] | (chain_record[7] << 8));
+			unsigned char saved_targets[12];
+
+			memcpy(saved_targets, image + hib_offset + 0x100U, 4);
+			memcpy(saved_targets + 4, image +
+			       (KERNEL_VA - HIB_VA), 8);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == 0);
+			assert(audit.relocation_count == LOCAL_RELOC_COUNT &&
+			       audit.width32_count == LOCAL_HIB_RELOC_COUNT &&
+			       audit.width64_count == 1);
+			assert(audit.table_disjoint_from_chain_metadata == 1);
+			assert(audit.chained_target_disjointness_verified == 1);
+			assert(memcmp(saved_targets, image + hib_offset + 0x100U, 4) == 0);
+			assert(memcmp(saved_targets + 4, image +
+			       (KERNEL_VA - HIB_VA), 8) == 0);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize - 1,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EINVAL);
+			put_u32(last_record, 0x100U);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
+			put_u32(last_record, saved_last_address);
+			put_u16(chain_record + 6, 12U);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EOPNOTSUPP);
+			put_u16(chain_record + 6, saved_pointer_format);
+			put_u16(chain_record + 22, 0x8000U);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EOPNOTSUPP);
+			put_u16(chain_record + 22, FIXUPS_CHAIN_WORD_OFFSET);
+
+			put_u32(first_record, 0x80000000U);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EOPNOTSUPP);
+			put_u32(first_record, 0xffffffffU);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EOPNOTSUPP);
+			put_u32(first_record, saved_address);
+			put_u32(first_record + 4, saved_bits | (1U << 27));
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EOPNOTSUPP);
+			put_u32(first_record + 4, 1U << 25);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EOPNOTSUPP);
+			put_u32(first_record, 0x7fffffffU);
+			put_u32(first_record + 4, saved_bits);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
+			put_u32(first_record, saved_address);
+			memcpy(changed_outer, outer, sizeof(outer));
+			changed_outer[1].vmaddr = HIGH_ALIAS + 0xfffffff0ULL;
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, changed_outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ERANGE);
+			memcpy(changed_outer, outer, sizeof(outer));
+			put_u32(first_record, (xnu_boot_u32)(FIXUPS_PA - IMAGE_PA));
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
+			put_u32(first_record, saved_address);
+			put_u32(first_record, FIXUPS_CHAIN_WORD_OFFSET);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
+			put_u32(first_record, saved_address);
+			image[hib_offset + 0x100U] ^= 1;
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &observed_layout, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EBADMSG);
+			image[hib_offset + 0x100U] ^= 1;
+
+			/* The parser bounds the table; preflight rejects its overlap with
+			 * the chained-fixups metadata blob. */
+			put_u32(dysymtab + 72, FIXUPS_FILEOFF);
+			assert(xnu_macho_x86_64_parse(collection, sizeof(collection),
+						      &changed) == 0);
+			assert(xnu_x86_boot_kc_preflight_local_relocations(
+				       &args, &changed, outer, outer_count,
+				       collection, sizeof(collection), image, args.ksize,
+				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
+			put_u32(dysymtab + 72,
+				LINKEDIT_FILEOFF + LINKEDIT_BYTES - 8U);
+			assert(xnu_macho_x86_64_parse(collection, sizeof(collection),
+						      &changed) == -ENOEXEC);
+			put_u32(dysymtab + 72, saved_offset);
+			put_u32(dysymtab + 68, 1);
+			assert(xnu_macho_x86_64_parse(collection, sizeof(collection),
+						      &changed) == -EOPNOTSUPP);
+			put_u32(dysymtab + 68, saved_external);
+			assert(xnu_macho_x86_64_parse(collection, sizeof(collection),
+						      &changed) == 0);
+			{
+				xnu_boot_u32 old_ncmds = get_u32(collection + 16);
+				xnu_boot_u32 old_command_bytes = get_u32(collection + 20);
+				unsigned char *duplicate = collection + MACH_HEADER_BYTES +
+					old_command_bytes;
+				unsigned char saved_command[DYSYMTAB_COMMAND_BYTES];
+
+				memcpy(saved_command, duplicate, sizeof(saved_command));
+				put_u32(duplicate, 0xb);
+				put_u32(duplicate + 4, DYSYMTAB_COMMAND_BYTES);
+				put_u32(collection + 16, old_ncmds + 1U);
+				put_u32(collection + 20,
+					old_command_bytes + DYSYMTAB_COMMAND_BYTES);
+				assert(xnu_macho_x86_64_parse(collection, sizeof(collection),
+							      &changed) == -ENOEXEC);
+				memcpy(duplicate, saved_command, sizeof(saved_command));
+				put_u32(collection + 16, old_ncmds);
+				put_u32(collection + 20, old_command_bytes);
+				assert(xnu_macho_x86_64_parse(collection, sizeof(collection),
+							      &changed) == 0);
+			}
+		}
 		args.KC_hdrs_vaddr += PAGE_BYTES;
 		assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
 						     image, args.ksize, scratch, 8) == -ENOEXEC);

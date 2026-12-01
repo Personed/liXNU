@@ -41,6 +41,44 @@ int xnu_x86_boot_kc_verify_staged(
 	const void *image, unsigned long image_size,
 	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity);
 
+struct xnu_x86_boot_kc_local_reloc_audit {
+	xnu_boot_u32 relocation_count;
+	xnu_boot_u32 width32_count;
+	xnu_boot_u32 width64_count;
+	/* The relocation table does not overlap the outer chained-fixups blob. */
+	xnu_boot_u32 table_disjoint_from_chain_metadata;
+	/* Set only after all outer format-11 chain words were walked, or none exist. */
+	xnu_boot_u32 chained_target_disjointness_verified;
+};
+
+struct xnu_x86_boot_kc_local_reloc_target {
+	xnu_boot_u64 file_offset;
+	xnu_boot_u32 width;
+};
+
+/*
+ * Read-only preflight of outer LC_DYSYMTAB local relocations against a
+ * separately staged, still-unslid image. Validate the 32/64-bit store
+ * encoding, first-writable-segment physical base, file-backed targets and
+ * unchanged source/staged target bytes. The caller must bind metadata,
+ * segments and image to the same immutable collection and must keep all
+ * buffers disjoint and stable. Scratch must hold one target record per local
+ * relocation and may be reordered. Scattered/high-bit addresses and any external,
+ * PC-relative, symbolic or unsupported relocation are rejected. When outer
+ * chained fixups are present, it walks their outer format-11 words and proves
+ * target-word disjointness. This never applies a relocation or enters XNU.
+ */
+int xnu_x86_boot_kc_preflight_local_relocations(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_macho_x86_64_info *fileset,
+	const struct xnu_macho_x86_64_segment *outer_segments,
+	unsigned int outer_segment_count,
+	const void *collection, unsigned long collection_size,
+	const void *staged_image, unsigned long staged_image_size,
+	struct xnu_x86_boot_kc_local_reloc_target *target_scratch,
+	unsigned int target_capacity,
+	struct xnu_x86_boot_kc_local_reloc_audit *audit);
+
 /*
  * Prepare a separate revision-1 candidate from revision-0 core fields and
  * validate the header/fixup mappings above. Caller must supply distinct,

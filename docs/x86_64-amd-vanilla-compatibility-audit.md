@@ -35,6 +35,38 @@ enabled AMD_Vanilla signatures selected for the embedded Darwin 25.6.0 release
 appeared at least once in the kernel __TEXT. The artifact records their indices
 and whole-segment occurrence counts.
 
+The private-copy rehearsal passed in [OTA workflow run #211](https://github.com/Personed/liXNU/actions/runs/46748069989)
+on PR #393 head `0d03e2a581bab7a72ba4e0a78923650a3658a689`. The OTA SHA-256 is
+`b7b97ed3337af7408879da969964328f6d78282ab837333d1cc2f0507f4019a4`. The
+BootKC source SHA-256 was `9bb053cf695957c13ce4b5497490b1f24ab69fea1cdeed57138580a8235ba840`
+both before and after. The 20 replacements across the 14 selected patch
+entries matched the source-oriented OpenCore reference at commit
+`4bafe4d7eb8c7b8a6cb5a526c651b329fccf496e`,
+and the final discarded private-copy SHA-256 was
+`9730e22a34965c26cb3947db1f36e75516602689e7014bf7c38e94c5ca2cb36b`.
+The report says `all_configured_counts_applied`,
+`opencore_reference_matches_private_copy=true`,
+`execution_attempted=false`, and `boot_verified=false`. The
+[workflow artifact](https://github.com/Personed/liXNU/actions/runs/46748069989/artifacts/15542380012)
+contains the full JSON report.
+
+| Patch index | Applied count | Selected BootKC file offsets |
+| --- | ---: | --- |
+| 3 | 1 | `0x00000000002bdce5` |
+| 4 | 1 | `0x00000000002d95fc` |
+| 5 | 1 | `0x00000000002bdc93` |
+| 6 | 1 | `0x00000000002bc175` |
+| 7 | 1 | `0x00000000002bc1bd` |
+| 8 | 1 | `0x00000000002bc235` |
+| 10 | 1 | `0x00000000002bc574` |
+| 12 | 1 | `0x00000000002bcf3e` |
+| 14 | 1 | `0x00000000002bcf48` |
+| 15 | 3 | `0x00000000002c7b14`, `0x00000000009b163b`, `0x00000000009b1b09` |
+| 16 | 1 | `0x00000000002dd9da` |
+| 19 | 3 | `0x0000000000183316`, `0x000000000018b66a`, `0x000000000018f05c` |
+| 20 | 2 | `0x0000000000292570`, `0x00000000002e82ba` |
+| 23 | 2 | `0x00000000002e523c`, `0x00000000002e589a` |
+
 Those occurrence counts are not scoped to each patch's `Base` symbol. The
 report now also models the OpenCore generic patcher's read-only scan window
 for each selected entry and records the two scopes side by side. For example,

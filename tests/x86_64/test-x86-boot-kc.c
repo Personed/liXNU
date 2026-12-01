@@ -384,23 +384,33 @@ int main(int argc, char **argv)
 
 	if (argc == 2 && !strcmp(argv[1], "--metadata")) {
 		struct xnu_macho_x86_64_segment outer[XNU_MACHO_X86_64_MAX_SEGMENTS];
-		const struct xnu_macho_x86_64_segment *text, *hib, *data, *linkedit;
+		const struct xnu_macho_x86_64_segment *text, *prelink_info, *hib;
+		const struct xnu_macho_x86_64_segment *data, *linkedit;
 		unsigned int count = 0;
 
 		assert(xnu_macho_x86_64_inspect_outer_segments(collection, sizeof(collection),
 							       outer, XNU_MACHO_X86_64_MAX_SEGMENTS,
 							       &count) == 0);
 		text = find_segment(outer, count, "__TEXT");
+		prelink_info = find_segment(outer, count, "__PRELINK_INFO");
 		hib = find_segment(outer, count, "__HIB");
 		data = find_segment(outer, count, "__DATA");
 		linkedit = find_segment(outer, count, "__LINKEDIT");
-		assert(text && hib && data && linkedit);
+		assert(text && prelink_info && hib && data && linkedit);
 		printf("fileset_bytes=%llx\n", (unsigned long long)sizeof(collection));
 		printf("load_command_bytes=%x\n", observed_layout.load_command_bytes);
 		printf("text_unslid=%llx\n", (unsigned long long)(text->vmaddr - HIGH_ALIAS));
 		printf("text_fileoff=%llx\n", (unsigned long long)text->fileoff);
 		printf("text_bytes=%llx\n", (unsigned long long)text->filesize);
 		printf("text_vmsize=%llx\n", (unsigned long long)text->vmsize);
+		printf("prelink_info_unslid=%llx\n",
+		       (unsigned long long)(prelink_info->vmaddr - HIGH_ALIAS));
+		printf("prelink_info_fileoff=%llx\n",
+		       (unsigned long long)prelink_info->fileoff);
+		printf("prelink_info_bytes=%llx\n",
+		       (unsigned long long)prelink_info->filesize);
+		printf("prelink_info_vmsize=%llx\n",
+		       (unsigned long long)prelink_info->vmsize);
 		printf("hib_unslid=%llx\n", (unsigned long long)(hib->vmaddr - HIGH_ALIAS));
 		printf("hib_fileoff=%llx\n", (unsigned long long)hib->fileoff);
 		printf("hib_bytes=%llx\n", (unsigned long long)hib->filesize);

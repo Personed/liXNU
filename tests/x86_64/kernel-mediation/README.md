@@ -19,9 +19,11 @@ fails and the disposable guest must be discarded.
 The userspace test checks invalid token versions, concurrent-owner refusal,
 non-owner task and wrong-CPU dispatch refusal, same-owner dispatch, task-bound
 release, stale release while a later generation is active, duplicate release,
-ordinary `getpid`, module unload, and the synthetic syscall's `-ENOSYS`
-fallback after unload. The module separately claims/releases a token around
-the exact controlled `#PF` and `#GP` fault sites.
+the no-owner `-ENOSYS` fallback while the module remains loaded, active-token
+revocation on file close followed by a fresh claim, ordinary `getpid`, module
+unload, and the synthetic syscall's `-ENOSYS` fallback after unload. The module
+separately claims/releases a token around the exact controlled `#PF` and `#GP`
+fault sites.
 
 Passing the probe demonstrates only these ownership checks in the modified
 disposable kernel. It does not enter XNU, change the normal liXNU modules,

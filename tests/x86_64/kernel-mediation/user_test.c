@@ -126,6 +126,7 @@ static int test_loaded_owner(void)
 {
 	cpu_set_t original_affinity;
 	struct lixnu_test_mediation_owner_token invalid, first, second, stale;
+	struct lixnu_test_mediation_owner_token close_owner, after_close;
 	int owner_cpu = -1, other_cpu = -1, fd, child_fd, status = 0;
 	pid_t child;
 
@@ -225,14 +226,54 @@ static int test_loaded_owner(void)
 	if (expect_ioctl_error(fd, LIXNU_TEST_MEDIATION_IOCTL_RELEASE,
 			       &second, ESTALE))
 		goto close_device;
+	if (expect_routed_syscall(0))
+		goto close_device;
 	if (syscall(SYS_getpid) != getpid()) {
 		fprintf(stderr, "ordinary Linux syscall failed after owner release\n");
 		goto close_device;
 	}
+	if (claim_owner(fd, &close_owner))
+		goto close_device;
+	if (close_owner.generation <= second.generation) {
+		fprintf(stderr, "owner generation did not advance before close cleanup\n");
+		goto close_device;
+	}
+	if (expect_routed_syscall(1))
+		goto close_device;
 	if (close(fd)) {
 		perror("close mediation device");
+		fd = -1;
 		goto restore_affinity;
 	}
+	fd = -1;
+	if (expect_routed_syscall(0))
+		goto restore_affinity;
+	fd = open("/dev/lixnu_test_mediation", O_RDWR);
+	if (fd < 0) {
+		perror("reopen mediation device after active-owner close");
+		goto restore_affinity;
+	}
+	if (claim_owner(fd, &after_close))
+		goto close_device;
+	if (after_close.generation <= close_owner.generation) {
+		fprintf(stderr, "owner close did not leave a fresh generation available\n");
+		goto close_device;
+	}
+	if (expect_routed_syscall(1))
+		goto close_device;
+	if (ioctl(fd, LIXNU_TEST_MEDIATION_IOCTL_RELEASE, &after_close)) {
+		perror("release owner after close cleanup");
+		goto close_device;
+	}
+	if (expect_ioctl_error(fd, LIXNU_TEST_MEDIATION_IOCTL_RELEASE,
+			       &after_close, ESTALE) || expect_routed_syscall(0))
+		goto close_device;
+	if (close(fd)) {
+		perror("close reopened mediation device");
+		fd = -1;
+		goto restore_affinity;
+	}
+	fd = -1;
 	if (sched_setaffinity(0, sizeof(original_affinity), &original_affinity)) {
 		perror("restore process affinity");
 		return 1;
@@ -241,7 +282,8 @@ static int test_loaded_owner(void)
 	return 0;
 
 close_device:
-	close(fd);
+	if (fd >= 0)
+		close(fd);
 restore_affinity:
 	sched_setaffinity(0, sizeof(original_affinity), &original_affinity);
 	return 1;

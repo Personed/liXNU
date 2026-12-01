@@ -230,6 +230,7 @@ static void make_outer_commands(void)
 	collection[OUTER_TEXT_BYTES - 1] = 0x31;
 	collection[HIB_FILEOFF + HIB_BYTES - 1] = 0x32;
 	collection[KERNEL_FILEOFF + DATA_FILESIZE - 1] = 0x33;
+	collection[PRELINK_INFO_FILEOFF + PRELINK_INFO_BYTES - 1] = 0x35;
 	collection[LINKEDIT_FILEOFF + LINKEDIT_BYTES - 1] = 0x34;
 }
 

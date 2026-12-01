@@ -53,6 +53,7 @@ struct xnu_x86_boot_kc_local_reloc_audit {
 
 struct xnu_x86_boot_kc_local_reloc_target {
 	xnu_boot_u64 file_offset;
+	xnu_boot_u64 staged_offset;
 	xnu_boot_u32 width;
 };
 
@@ -79,6 +80,27 @@ int xnu_x86_boot_kc_preflight_local_relocations(
 	unsigned int outer_segment_count,
 	const void *collection, unsigned long collection_size,
 	const void *staged_image, unsigned long staged_image_size,
+	struct xnu_x86_boot_kc_local_reloc_target *target_scratch,
+	unsigned int target_capacity,
+	struct xnu_x86_boot_kc_local_reloc_audit *audit);
+
+/*
+ * Reparse fileset metadata and the outer segment list from the supplied
+ * collection, verify the full staged image, preflight every supported local
+ * relocation, and then add kslide to each 32/64-bit vanilla target in place.
+ * Every target and addition is checked before the first write, so any reported
+ * validation error leaves staged_image unchanged. Fileset metadata and both
+ * scratch buffers may be updated/reordered. The caller must keep the collection
+ * immutable and provide a writable, stable staged image throughout the
+ * operation. This does not apply chained fixups or enter XNU.
+ */
+int xnu_x86_boot_kc_apply_local_relocations(
+	const struct xnu_x86_boot_args *args,
+	struct xnu_macho_x86_64_info *fileset,
+	struct xnu_macho_x86_64_segment *segment_scratch,
+	unsigned int segment_capacity,
+	const void *collection, unsigned long collection_size,
+	void *staged_image, unsigned long staged_image_size,
 	struct xnu_x86_boot_kc_local_reloc_target *target_scratch,
 	unsigned int target_capacity,
 	struct xnu_x86_boot_kc_local_reloc_audit *audit);

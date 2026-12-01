@@ -144,6 +144,20 @@ static xnu_boot_u64 read_boot_u64le(const unsigned char *p)
 	       (xnu_boot_u64)read_boot_u32le(p + 4U) << 32;
 }
 
+static void write_boot_u32le(unsigned char *p, xnu_boot_u32 value)
+{
+	unsigned int i;
+
+	for (i = 0; i < 4U; i++)
+		p[i] = (unsigned char)(value >> (i * 8U));
+}
+
+static void write_boot_u64le(unsigned char *p, xnu_boot_u64 value)
+{
+	write_boot_u32le(p, (xnu_boot_u32)value);
+	write_boot_u32le(p + 4U, (xnu_boot_u32)(value >> 32));
+}
+
 static int ranges_overlap_u64(xnu_boot_u64 a, xnu_boot_u64 a_size,
 			      xnu_boot_u64 b, xnu_boot_u64 b_size)
 {
@@ -674,6 +688,7 @@ int xnu_x86_boot_kc_preflight_local_relocations(
 			   (unsigned long)width))
 			return -EBADMSG;
 		target_scratch[i].file_offset = source_offset;
+		target_scratch[i].staged_offset = staged_offset;
 		target_scratch[i].width = (xnu_boot_u32)width;
 		if (width == 4U)
 			result.width32_count++;
@@ -695,6 +710,116 @@ int xnu_x86_boot_kc_preflight_local_relocations(
 	if (err)
 		return err;
 	result.chained_target_disjointness_verified = 1;
+	*audit = result;
+	return 0;
+}
+
+int xnu_x86_boot_kc_apply_local_relocations(
+	const struct xnu_x86_boot_args *args,
+	struct xnu_macho_x86_64_info *fileset,
+	struct xnu_macho_x86_64_segment *segment_scratch,
+	unsigned int segment_capacity,
+	const void *collection, unsigned long collection_size,
+	void *staged_image, unsigned long staged_image_size,
+	struct xnu_x86_boot_kc_local_reloc_target *target_scratch,
+	unsigned int target_capacity,
+	struct xnu_x86_boot_kc_local_reloc_audit *audit)
+{
+	struct xnu_macho_x86_64_segment *segments = segment_scratch;
+	struct xnu_x86_boot_kc_local_reloc_audit result;
+	unsigned char *staged = staged_image;
+	unsigned long segment_bytes, target_bytes;
+	unsigned int segment_count, i;
+	int err;
+
+	if (!args || !fileset || !segments || !segment_capacity ||
+	    segment_capacity > XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS ||
+	    !collection || !collection_size || !staged || !staged_image_size ||
+	    !target_scratch || !target_capacity || !audit)
+		return -EINVAL;
+	segment_bytes = (unsigned long)segment_capacity * sizeof(*segments);
+	target_bytes = (unsigned long)target_capacity * sizeof(*target_scratch);
+	if (target_bytes / sizeof(*target_scratch) != target_capacity)
+		return -EINVAL;
+	/* inspect_outer_segments writes its output before verify_staged can
+	 * perform its own alias checks, so reject every scratch/input collision
+	 * here before allowing that first write. */
+	if (buffers_overlap(segments, segment_bytes, args, sizeof(*args)) ||
+	    buffers_overlap(segments, segment_bytes, fileset, sizeof(*fileset)) ||
+	    buffers_overlap(segments, segment_bytes, collection, collection_size) ||
+	    buffers_overlap(segments, segment_bytes, staged, staged_image_size) ||
+	    buffers_overlap(segments, segment_bytes, target_scratch, target_bytes))
+		return -EINVAL;
+	if (buffers_overlap(fileset, sizeof(*fileset), args, sizeof(*args)) ||
+	    buffers_overlap(fileset, sizeof(*fileset), collection, collection_size) ||
+	    buffers_overlap(fileset, sizeof(*fileset), staged, staged_image_size) ||
+	    buffers_overlap(fileset, sizeof(*fileset), target_scratch, target_bytes))
+		return -EINVAL;
+	if (buffers_overlap(audit, sizeof(*audit), args, sizeof(*args)) ||
+	    buffers_overlap(audit, sizeof(*audit), fileset, sizeof(*fileset)) ||
+	    buffers_overlap(audit, sizeof(*audit), segments, segment_bytes) ||
+	    buffers_overlap(audit, sizeof(*audit), collection, collection_size) ||
+	    buffers_overlap(audit, sizeof(*audit), staged, staged_image_size) ||
+	    buffers_overlap(audit, sizeof(*audit), target_scratch, target_bytes))
+		return -EINVAL;
+
+	err = xnu_macho_x86_64_parse(collection, collection_size, fileset);
+	if (err)
+		return err;
+	err = xnu_macho_x86_64_inspect_outer_segments(collection, collection_size,
+							     segments, segment_capacity,
+							     &segment_count);
+	if (err)
+		return err;
+	err = xnu_x86_boot_kc_verify_staged(args, collection, collection_size,
+						    staged, staged_image_size,
+						    segments, segment_capacity);
+	if (err)
+		return err;
+	err = xnu_x86_boot_kc_preflight_local_relocations(
+		args, fileset, segments, segment_count, collection, collection_size,
+		staged, staged_image_size, target_scratch, target_capacity, &result);
+	if (err)
+		return err;
+
+	/* Validate all additions first: a malformed final record must not leave
+	 * an earlier part of the staged image rebased. */
+	for (i = 0; i < result.relocation_count; i++) {
+		const struct xnu_x86_boot_kc_local_reloc_target *target =
+			&target_scratch[i];
+		xnu_boot_u64 value;
+
+		if (target->staged_offset > staged_image_size ||
+		    target->width > staged_image_size - target->staged_offset)
+			return -ERANGE;
+		if (target->width == 4U) {
+			value = read_boot_u32le(staged + target->staged_offset);
+			if (value > 0xffffffffULL - args->kslide)
+				return -ERANGE;
+		} else if (target->width == 8U) {
+			value = read_boot_u64le(staged + target->staged_offset);
+			if (value > (~(xnu_boot_u64)0) - args->kslide)
+				return -ERANGE;
+		} else {
+			return -EOPNOTSUPP;
+		}
+	}
+
+	for (i = 0; i < result.relocation_count; i++) {
+		const struct xnu_x86_boot_kc_local_reloc_target *target =
+			&target_scratch[i];
+		unsigned char *location = staged + target->staged_offset;
+
+		if (target->width == 4U) {
+			xnu_boot_u32 value = read_boot_u32le(location);
+
+			write_boot_u32le(location, value + (xnu_boot_u32)args->kslide);
+		} else {
+			xnu_boot_u64 value = read_boot_u64le(location);
+
+			write_boot_u64le(location, value + args->kslide);
+		}
+	}
 	*audit = result;
 	return 0;
 }

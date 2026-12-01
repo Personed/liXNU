@@ -50,8 +50,10 @@ def inventory(meta):
         "load_command_bytes": meta["load_command_bytes"],
         "outer": {"segment_result": 0, "segments": [
             segment("__TEXT", meta["text_unslid"], meta["text_vmsize"], meta["text_fileoff"], meta["text_bytes"]),
-            segment("__HIB", meta["hib_unslid"], meta["hib_vmsize"], meta["hib_fileoff"], meta["hib_bytes"]),
+            segment("__PRELINK_INFO", meta["prelink_info_unslid"], meta["prelink_info_vmsize"],
+                    meta["prelink_info_fileoff"], meta["prelink_info_bytes"]),
             segment("__DATA", meta["data_unslid"], meta["data_vmsize"], meta["data_fileoff"], meta["data_filesize"]),
+            segment("__HIB", meta["hib_unslid"], meta["hib_vmsize"], meta["hib_fileoff"], meta["hib_bytes"]),
             segment("__LINKEDIT", meta["linkedit_unslid"], meta["linkedit_vmsize"], meta["linkedit_fileoff"], meta["linkedit_bytes"]),
         ]},
     }}}

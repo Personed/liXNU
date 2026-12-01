@@ -1,6 +1,6 @@
 # Native x86_64 code-path audit
 
-Status on 2026-11-30, after the Intel source build in #187, the Recovery
+Status on 2026-12-01, after the Intel source build in #187, the Recovery
 audit in #217, and the pinned Tahoe 26.7.3 OTA audits in #339. This audit
 covers the experimental native x86_64 hosted-XNU path for Tahoe 26.7.3.
 
@@ -11,7 +11,7 @@ covers the experimental native x86_64 hosted-XNU path for Tahoe 26.7.3.
 | XNU module selection | `xnu-ko/Makefile` links only `xnu_x86_64_stub.o` for `CONFIG_X86_64`; ARM64 still links `xnu_main.o`, `macho.o`, `adt.o`, and `world.o`. | Normal x86 `xnu.ko` cannot call ARM64 loader/world-switch code. |
 | XNU module init | `xnu-ko/xnu_x86_64_stub.c` checks the documented CPU feature floor, then returns `-EOPNOTSUPP` even when the features exist. | The feature check does not enable execution. The x86 module load test remains a refusal test in a disposable VM. |
 | FKI x86 backend | `fki-ko/fki_x86_64.c` supplies CPU ID, monotonic counter, alternate Linux stacks, and an FPU save boundary. `fki_caps()` returns zero. | There is no x86 implementation of `fki_enter/leave`, PAC swap, address-space mapping, user contexts, or exception delivery. The shared `fki.h` state/capability API still includes ARM concepts; it must not be reinterpreted as an x86 ABI. |
-| Mach-O inspection | `xnu-ko/macho_parse_x86_64.c` and its fixtures inspect a bounded synthetic `MH_EXECUTE` subset. The x86 branch in `xnu-ko/macho.c` parses and then returns `-EOPNOTSUPP`. | The parser does not load, relocate, apply fixups, allocate executable pages, or enter XNU. Its object is compiled for validation but is not linked into the normal x86 `xnu.ko`. |
+| Mach-O and BootKC preparation | `xnu-ko/macho_parse_x86_64.c` inspects a bounded `MH_EXECUTE` subset. Separate `x86_64_boot_kc` helpers verify staged segment bytes, preflight signed outer `LC_DYSYMTAB` records, and apply supported 32/64-bit vanilla local relocations to a staged buffer after checking every target and addition. | The x86 branch in `xnu-ko/macho.c` still returns `-EOPNOTSUPP`; these helpers are not wired into `macho_load()` or `xnu.ko`. PR #392 validates the raw Tahoe 25G342 local-relocation table against a private writable mapping of the staged image and checks that the file on disk is unchanged; see the OTA evidence below. The helpers do not apply chained fixups, allocate executable pages, enter XNU, or establish a native boot. |
 | ARM64 loader and handoff | `xnu-ko/xnu_main.c`, `world.S`, and `world.h` use `_arm_init`, `linux64_abi.h`, PAC, AArch64 system registers, and ARM page-table setup. | These are not an x86 boot path. `tests/x86_64/build-xnu-main.sh` is only a diagnostic compile attempt and is not in the required x86 workflow; its Kbuild invocation also needs an explicit architecture before it can be treated as x86 evidence. |
 | Host boundary probe | Merged PR #97 strengthens the disposable Linux-to-Linux call/return probe for normal return and software abort. | It does not switch CR3/GS, route XNU syscalls or faults, validate XNU boot arguments, or enter a kernel image. The #87 contract keeps exception-ownership design and real-artifact ABI pinning as separate gates. |
 
@@ -73,6 +73,41 @@ offset `0x126c000` (`initprot: 7`). The successful [pinned OTA CI run](https://g
 preserves both results in its report artifact and sets `boot_verified: false`.
 These are declared Mach-O mappings; they do not establish that XNU was loaded
 or entered.
+
+The outer segment order in the same 25G342 report places `__PRELINK_INFO`
+(`initprot: 3`, `vmaddr: 0xffffff8000cfc000`) before `__DATA` and `__HIB`.
+`__PRELINK_INFO` is therefore the first writable outer segment; `__HIB` is
+also writable (`initprot: 7`) but appears later. The local-relocation fixture
+models both permissions and this order so its signed `r_address` offsets use
+the target's base.
+
+The private local-relocation application in [OTA workflow run #196](https://github.com/Personed/liXNU/actions/runs/46709438747)
+processed the actual 25G342 table: 65,317 records, including 14 width-32 and
+65,303 width-64 entries, with `chain_disjoint=1`. It checked that the staged
+file SHA-256 (`834d252be2542316700810c6977f06c2f7d337aa448c6b0972f71d1f4223f91d`)
+was unchanged after applying the records to a private mapping. The same run's
+synthetic identity test exposed that its separate fixture inventory omitted
+`__PRELINK_INFO`; commit `a4ef8f3` adds that segment, and the corrected local
+synthetic-copy suite passes. The Linux-owned-pages jobs in [run #197](https://github.com/Personed/liXNU/actions/runs/46710747338)
+and [run #198](https://github.com/Personed/liXNU/actions/runs/46713096976) passed
+the private relocation check but failed while staging the valid version-1
+synthetic manifest. Their guest logs show synthetic collection SHA-256
+`d347aa3cd6b0f02ec3e5c6957ed01411d0cc2fdf901111337e99664f085affe9`; run #198
+classifies the failure as `copy-readback` at bases `0x20000000` and
+`0x18000000`. The real version-2 manifest path was not reached. The failure is
+the fixture's zero final byte for the copied `__PRELINK_INFO` span, which the
+version-1 test verifier deliberately rejects as a missing end marker. The same
+synthetic case failed in [boot-reservation run #78](https://github.com/Personed/liXNU/actions/runs/46713096748)
+at base `0x36800000`. A local fixture change now sets that final marker and
+checks that each version-1 copy span ends nonzero. Commit `bb549bb` contains
+that fix. [OTA workflow run #201](https://github.com/Personed/liXNU/actions/runs/46715954827)
+then passed both the synthetic version-1 staging and the pinned 25G342
+version-2 manifest: 621 operations (620 copies and one zero-fill), 67,600,384
+image bytes, and matching staged-image digest (`834d252be2542316700810c6977f06c2f7d337aa448c6b0972f71d1f4223f91d`).
+The deliberately wrong image digest was rejected with `-EIO`, and the valid
+manifest passed through both the carveout probe and the FKI copy probe. This
+is test/dev evidence, not integration into the normal x86 loader or a BootKC
+boot.
 
 The [pinned OTA inventory run #117](https://github.com/Personed/liXNU/actions/runs/46391342311)
 passed for archive `25G342` and retained its report artifact. The companion

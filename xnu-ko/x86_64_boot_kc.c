@@ -134,10 +134,11 @@ int xnu_x86_boot_kc_verify_staged(
 	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity)
 {
 	const unsigned char *source = collection, *staged = image;
+	static const unsigned char text_name[16] = "__TEXT";
 	struct xnu_x86_expected_mapping mapping;
 	unsigned long scratch_bytes;
 	xnu_boot_u64 header_bytes;
-	unsigned int count, i, j, header_count = 0;
+	unsigned int count, i, j, header_count = 0, text_count = 0;
 	int err;
 
 	if (!args || !source || !staged || !scratch || !capacity ||
@@ -170,7 +171,10 @@ int xnu_x86_boot_kc_verify_staged(
 	for (i = 0; i < count; i++) {
 		const struct xnu_macho_x86_64_segment *seg = &scratch[i];
 		xnu_boot_u64 offset, k;
+		int is_text = !memcmp(seg->name, text_name, sizeof(text_name));
 
+		if (is_text)
+			text_count++;
 		if (seg->filesize > seg->vmsize)
 			return -EOPNOTSUPP;
 		if (!seg->vmsize)
@@ -178,7 +182,7 @@ int xnu_x86_boot_kc_verify_staged(
 		err = expected_span(&mapping, args, seg->vmaddr, seg->vmsize, 0);
 		if (err)
 			return err;
-		if (!seg->fileoff && seg->filesize >= header_bytes &&
+		if (is_text && !seg->fileoff && seg->filesize >= header_bytes &&
 		    mapping.pa == args->KC_hdrs_vaddr)
 			header_count++;
 		/* Do not accept conflicting source or destination ownership. */
@@ -202,7 +206,7 @@ int xnu_x86_boot_kc_verify_staged(
 			if (staged[(unsigned long)(offset + k)])
 				return -EBADMSG;
 	}
-	return header_count == 1 ? 0 : -ENOEXEC;
+	return header_count == 1 && text_count == 1 ? 0 : -ENOEXEC;
 }
 
 int xnu_x86_boot_kc_prepare(
@@ -243,6 +247,67 @@ int xnu_x86_boot_kc_prepare(
 	return err;
 }
 
+int xnu_x86_boot_kc_validate_entry_span(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *outer_segments,
+	unsigned int outer_segment_count,
+	xnu_boot_u64 collection_bytes, xnu_boot_u64 span_bytes)
+{
+	const struct xnu_macho_x86_64_segment *entry_segment = NULL;
+	struct xnu_x86_expected_mapping mapping;
+	xnu_boot_u64 rip, offset;
+	unsigned int i;
+	int err;
+
+	if (!outer_segments || !outer_segment_count || !span_bytes ||
+	    outer_segment_count > XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS)
+		return -EINVAL;
+	err = xnu_x86_boot_kc_validate(args, layout, snapshot, fileset,
+					outer_text_vmaddr);
+	if (err)
+		return err;
+	if (fileset->fileset_thread_state64_status != XNU_MACHO_X86_64_THREAD_STATE_VALID)
+		return -EOPNOTSUPP;
+	rip = fileset->fileset_thread_rip;
+	if (span_bytes > ~(xnu_boot_u64)0 - rip)
+		return span_bytes == 1 && rip == ~(xnu_boot_u64)0 ? -ENOEXEC : -ERANGE;
+	for (i = 0; i < outer_segment_count; i++) {
+		const struct xnu_macho_x86_64_segment *segment = &outer_segments[i];
+
+		if (segment->vmsize > ~(xnu_boot_u64)0 - segment->vmaddr ||
+		    segment->fileoff > collection_bytes ||
+		    segment->filesize > collection_bytes - segment->fileoff)
+			return -ENOEXEC;
+		if (!segment->vmsize || rip >= segment->vmaddr + segment->vmsize ||
+		    segment->vmaddr >= rip + span_bytes)
+			continue;
+		if (entry_segment)
+			return -ENOEXEC;
+		entry_segment = segment;
+	}
+	if (!entry_segment)
+		return -ENOEXEC;
+	if (rip < entry_segment->vmaddr)
+		return -ENOEXEC;
+	offset = rip - entry_segment->vmaddr;
+	if (offset >= entry_segment->filesize || offset >= entry_segment->vmsize ||
+	    span_bytes > entry_segment->filesize - offset ||
+	    span_bytes > entry_segment->vmsize - offset ||
+	    !(entry_segment->initprot & 4U) ||
+	    ((entry_segment->initprot | entry_segment->maxprot) & ~7U) ||
+	    (entry_segment->initprot & ~entry_segment->maxprot))
+		return -ENOEXEC;
+	err = expected_span(&mapping, args, rip, span_bytes, XNU_X86_PAGE_EXEC);
+	if (err)
+		return err;
+	return xnu_x86_page_table_check_mapping(snapshot, layout->carveout_pa,
+						layout->carveout_size, &mapping);
+}
+
 int xnu_x86_boot_kc_validate_entry(
 	const struct xnu_x86_boot_args *args,
 	const struct xnu_x86_boot_layout *layout,
@@ -253,45 +318,243 @@ int xnu_x86_boot_kc_validate_entry(
 	unsigned int outer_segment_count,
 	xnu_boot_u64 collection_bytes)
 {
-	const struct xnu_macho_x86_64_segment *entry_segment = NULL;
+	return xnu_x86_boot_kc_validate_entry_span(args, layout, snapshot, fileset,
+			outer_text_vmaddr, outer_segments, outer_segment_count,
+			collection_bytes, 1);
+}
+
+int xnu_x86_boot_kc_validate_primary_target(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_segment *segments,
+	unsigned int segment_count, xnu_boot_u64 collection_bytes,
+	xnu_boot_u64 encoded_word, xnu_boot_u64 access_bytes,
+	unsigned int permissions)
+{
+	const struct xnu_macho_x86_64_segment *target_segment = NULL;
 	struct xnu_x86_expected_mapping mapping;
-	xnu_boot_u64 rip, offset;
+	xnu_boot_u64 base = ~(xnu_boot_u64)0, target, offset;
 	unsigned int i;
 	int err;
 
-	if (!outer_segments || !outer_segment_count ||
-	    outer_segment_count > XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS)
+	if (!snapshot || !segments || !segment_count || !access_bytes ||
+	    segment_count > XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS ||
+	    (permissions & ~(XNU_X86_PAGE_WRITE | XNU_X86_PAGE_EXEC)))
 		return -EINVAL;
-	err = xnu_x86_boot_kc_validate(args, layout, snapshot, fileset,
-					outer_text_vmaddr);
+	err = xnu_x86_boot_layout_validate(args, layout);
 	if (err)
 		return err;
-	if (fileset->fileset_thread_state64_status != XNU_MACHO_X86_64_THREAD_STATE_VALID)
+	if (args->Revision != BOOT_ARGS_KC_REVISION || !args->KC_hdrs_vaddr ||
+	    (encoded_word >> 63) || ((encoded_word >> 30) & 3U))
 		return -EOPNOTSUPP;
-	rip = fileset->fileset_thread_rip;
-	for (i = 0; i < outer_segment_count; i++) {
-		const struct xnu_macho_x86_64_segment *segment = &outer_segments[i];
+	for (i = 0; i < segment_count; i++) {
+		const struct xnu_macho_x86_64_segment *seg = &segments[i];
 
-		if (segment->vmsize > ~(xnu_boot_u64)0 - segment->vmaddr ||
-		    segment->fileoff > collection_bytes ||
-		    segment->filesize > collection_bytes - segment->fileoff)
+		if (seg->vmsize > ~(xnu_boot_u64)0 - seg->vmaddr ||
+		    seg->fileoff > collection_bytes ||
+		    seg->filesize > collection_bytes - seg->fileoff ||
+		    seg->filesize > seg->vmsize)
 			return -ENOEXEC;
-		if (rip < segment->vmaddr || rip - segment->vmaddr >= segment->vmsize)
-			continue;
-		if (entry_segment)
-			return -ENOEXEC;
-		entry_segment = segment;
+		if (seg->vmaddr < base)
+			base = seg->vmaddr;
 	}
-	if (!entry_segment)
+	/* Format 11 uses a 30-bit target from the lowest outer segment. */
+	offset = encoded_word & ((1ULL << 30) - 1);
+	if (offset > ~(xnu_boot_u64)0 - base)
+		return -ERANGE;
+	target = base + offset;
+	if (access_bytes > ~(xnu_boot_u64)0 - target)
+		return -ERANGE;
+	for (i = 0; i < segment_count; i++) {
+		const struct xnu_macho_x86_64_segment *seg = &segments[i];
+
+		if (!seg->vmsize || target >= seg->vmaddr + seg->vmsize ||
+		    seg->vmaddr >= target + access_bytes)
+			continue;
+		if (target_segment)
+			return -ENOEXEC;
+		target_segment = seg;
+	}
+	if (!target_segment || target < target_segment->vmaddr)
 		return -ENOEXEC;
-	offset = rip - entry_segment->vmaddr;
-	if (offset >= entry_segment->filesize || !(entry_segment->initprot & 4U) ||
-	    ((entry_segment->initprot | entry_segment->maxprot) & ~7U) ||
-	    (entry_segment->initprot & ~entry_segment->maxprot))
+	offset = target - target_segment->vmaddr;
+	if (offset >= target_segment->filesize || offset >= target_segment->vmsize ||
+	    access_bytes > target_segment->filesize - offset ||
+	    access_bytes > target_segment->vmsize - offset)
 		return -ENOEXEC;
-	err = expected_span(&mapping, args, rip, 1, XNU_X86_PAGE_EXEC);
+	err = expected_span(&mapping, args, target, access_bytes, permissions);
 	if (err)
 		return err;
 	return xnu_x86_page_table_check_mapping(snapshot, layout->carveout_pa,
 						layout->carveout_size, &mapping);
+}
+
+static xnu_boot_u16 kc_read16(const unsigned char *p)
+{
+	return (xnu_boot_u16)p[0] | ((xnu_boot_u16)p[1] << 8);
+}
+
+static xnu_boot_u32 kc_read32(const unsigned char *p)
+{
+	return (xnu_boot_u32)kc_read16(p) | ((xnu_boot_u32)kc_read16(p + 2) << 16);
+}
+
+static xnu_boot_u64 kc_read64(const unsigned char *p)
+{
+	return (xnu_boot_u64)kc_read32(p) | ((xnu_boot_u64)kc_read32(p + 4) << 32);
+}
+
+int xnu_x86_boot_kc_validate_primary_chains_count(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *segments, unsigned int segment_count,
+	const void *collection, unsigned long collection_bytes,
+	xnu_boot_u64 *validated_words)
+{
+	const unsigned char *source = collection, *payload, *starts;
+	const struct xnu_macho_x86_64_fixup_extent *fixups;
+	xnu_boot_u64 words = 0, pages = 0, fixup_vm;
+	xnu_boot_u32 starts_off, imports_off, symbols_off, starts_size, table_size;
+	unsigned int i, j, records = 0;
+	int err;
+
+	if (!source || !segments || !segment_count ||
+	    segment_count > XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS)
+		return -EINVAL;
+	err = xnu_x86_boot_kc_validate(args, layout, snapshot, fileset, outer_text_vmaddr);
+	if (err)
+		return err;
+	fixups = &fileset->fileset_fixups;
+	/* validate() already established that this full span is representable. */
+	fixup_vm = fixups->linkedit_vmaddr +
+		   (fixups->dataoff - fixups->linkedit_fileoff);
+	if (fixups->dataoff > collection_bytes ||
+	    fixups->datasize > collection_bytes - fixups->dataoff || fixups->datasize < 28)
+		return -ENOEXEC;
+	payload = source + fixups->dataoff;
+	starts_off = kc_read32(payload + 4);
+	imports_off = kc_read32(payload + 8);
+	symbols_off = kc_read32(payload + 12);
+	if (kc_read32(payload) || kc_read32(payload + 16) ||
+	    kc_read32(payload + 20) > 3 || kc_read32(payload + 24))
+		return -EOPNOTSUPP;
+	if (starts_off < 28 || (starts_off & 3) ||
+	    ((imports_off || symbols_off) &&
+	     (imports_off < starts_off || symbols_off < imports_off ||
+	      symbols_off > fixups->datasize)))
+		return -ENOEXEC;
+	starts_size = (imports_off ? imports_off : fixups->datasize);
+	if (starts_off > starts_size || starts_size - starts_off < 4)
+		return -ENOEXEC;
+	starts_size -= starts_off;
+	starts = payload + starts_off;
+	table_size = 4U * (segment_count + 1U);
+	if (kc_read32(starts) != segment_count || table_size > starts_size)
+		return -ENOEXEC;
+
+	for (i = 0; i < segment_count; i++) {
+		const struct xnu_macho_x86_64_segment *seg = &segments[i];
+		xnu_boot_u32 rec = kc_read32(starts + 4U * (i + 1U));
+		xnu_boot_u32 rec_size;
+		xnu_boot_u16 page_size, page_count;
+		xnu_boot_u64 previous_end = 0;
+
+		if (!rec)
+			continue;
+		if ((rec & 1) || rec < table_size || rec > starts_size || starts_size - rec < 22)
+			return -ENOEXEC;
+		rec_size = kc_read32(starts + rec);
+		page_size = kc_read16(starts + rec + 4);
+		page_count = kc_read16(starts + rec + 20);
+		if ((rec_size & 1) || rec_size < 22U + 2U * page_count ||
+		    rec_size > starts_size - rec)
+			return -ENOEXEC;
+		if (kc_read16(starts + rec + 6) != 11 ||
+		    (page_size != 4096 && page_size != 16384))
+			return -EOPNOTSUPP;
+		if (kc_read64(starts + rec + 8) != seg->vmaddr - outer_text_vmaddr ||
+		    !page_count || page_count > seg->vmsize / page_size + !!(seg->vmsize % page_size))
+			return -ENOEXEC;
+		for (j = 0; j < i; j++) {
+			xnu_boot_u32 prior = kc_read32(starts + 4U * (j + 1U));
+
+			if (prior && rec < prior + kc_read32(starts + prior) &&
+			    prior < rec + rec_size)
+				return -ENOEXEC;
+		}
+		if (pages > XNU_X86_BOOT_KC_MAX_CHAIN_PAGES - page_count)
+			return -E2BIG;
+		pages += page_count;
+		records++;
+		for (j = 0; j < page_count; j++) {
+			xnu_boot_u16 start = kc_read16(starts + rec + 22U + 2U * j);
+			xnu_boot_u64 page_base = (xnu_boot_u64)j * page_size;
+			xnu_boot_u64 word_off, page_end = page_base + page_size;
+
+			if (start == 0xffffU)
+				continue;
+			if (start & 0x8000U)
+				return -EOPNOTSUPP;
+			word_off = page_base + start;
+			for (;;) {
+				struct xnu_x86_expected_mapping mapping;
+				xnu_boot_u64 word, step;
+
+				if (word_off >= page_end || word_off < previous_end ||
+				    seg->fileoff > collection_bytes || seg->filesize > collection_bytes - seg->fileoff ||
+				    word_off > seg->filesize || seg->filesize - word_off < 8 ||
+				    seg->vmsize > ~(xnu_boot_u64)0 - seg->vmaddr ||
+				    word_off > seg->vmsize || seg->vmsize - word_off < 8)
+					return -ENOEXEC;
+				if (words == XNU_X86_BOOT_KC_MAX_CHAIN_WORDS)
+					return -E2BIG;
+				/* XNU reads this payload again while writing chain words. */
+				if (seg->vmaddr + word_off < fixup_vm + fixups->datasize &&
+				    fixup_vm < seg->vmaddr + word_off + 8)
+					return -ENOEXEC;
+				words++;
+				word = kc_read64(source + (unsigned long)(seg->fileoff + word_off));
+				err = expected_span(&mapping, args, seg->vmaddr + word_off, 8, XNU_X86_PAGE_WRITE);
+				if (err)
+					return err;
+				err = xnu_x86_page_table_check_mapping(snapshot, layout->carveout_pa,
+								       layout->carveout_size, &mapping);
+				if (err)
+					return err;
+				err = xnu_x86_boot_kc_validate_primary_target(args, layout, snapshot,
+									 segments, segment_count, collection_bytes,
+									 word, 1, 0);
+				if (err)
+					return err;
+				previous_end = word_off + 8;
+				step = (word >> 51) & 0xfffU;
+				if (!step)
+					break;
+				word_off += step;
+			}
+		}
+	}
+	if (!records || !words)
+		return -ENOEXEC;
+	if (validated_words)
+		*validated_words = words;
+	return 0;
+}
+
+int xnu_x86_boot_kc_validate_primary_chains(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *segments, unsigned int segment_count,
+	const void *collection, unsigned long collection_bytes)
+{
+	return xnu_x86_boot_kc_validate_primary_chains_count(args, layout, snapshot,
+		fileset, outer_text_vmaddr, segments, segment_count, collection,
+		collection_bytes, NULL);
 }

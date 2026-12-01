@@ -61,9 +61,10 @@ python3 "$build/make_initramfs.py" "$stage/initramfs.cpio.gz" "$stage/init" \
 	"$BUSYBOX" "$build/x86-cr3-switch.ko" "$release"
 
 run_vm() {
-	local cpus=$1 extra_args=$2 marker=$3 log="$stage/qemu-$1.log"
+	local cpu=$1 cpus=$2 extra_args=$3 marker=$4 log="$stage/qemu-$1-$2.log"
+	printf 'QEMU TCG CPU model %s, vCPUs %s\n' "$cpu" "$cpus"
 	if ! timeout 120 qemu-system-x86_64 -machine q35 -accel tcg \
-	    -cpu max,+hypervisor,-pcid,-la57,tcg-cpuid=on -smp "$cpus" -m 512 \
+	    -cpu "$cpu,+hypervisor,-pcid,-la57,tcg-cpuid=on" -smp "$cpus" -m 512 \
 	    -nodefaults -kernel "$KERNEL" -initrd "$stage/initramfs.cpio.gz" \
 	    -append "console=ttyS0,115200 rdinit=/init panic=1 pti=off nmi_watchdog=0 loglevel=7 $extra_args" \
 	    -display none -serial stdio -monitor none -no-reboot >"$log" 2>&1; then
@@ -78,11 +79,21 @@ run_vm() {
 	fi
 }
 
-run_vm 1 "" X86_CR3_SWITCH_VM_PASS
-test "$(grep -Fc 'x86-cr3-switch: switch attempt' "$stage/qemu-1.log")" -eq 2
-grep -Fq 'x86-cr3-switch: return verified' "$stage/qemu-1.log"
-grep -Fq 'x86-cr3-switch: abort verified' "$stage/qemu-1.log"
-run_vm 2 cr3_probe_reject X86_CR3_SWITCH_VM_REJECT_PASS
-if grep -Eq 'x86-cr3-switch: (switch attempt|(return|abort) verified)' "$stage/qemu-2.log"; then
+for cpu in Haswell-v4 EPYC-v4; do
+	run_vm "$cpu" 1 "" X86_CR3_SWITCH_VM_PASS
+	log="$stage/qemu-$cpu-1.log"
+	test "$(grep -Fc 'x86-cr3-switch: switch attempt' "$log")" -eq 4
+	test "$(grep -Fc 'x86-cr3-switch: live Linux schedule() mapping is present' "$log")" -eq 2
+	test "$(grep -Fc 'x86-cr3-switch: occupied XNU alias refused with schedule() preserved before CR3 dispatch (calls=0)' "$log")" -eq 1
+	for alias in 0x80000000000 0xffffff8000000000; do
+		test "$(grep -Fc "x86-cr3-switch: switch attempt alias=$alias" "$log")" -eq 2
+		grep -Fq "x86-cr3-switch: return verified alias=$alias" "$log"
+		grep -Fq "x86-cr3-switch: abort verified alias=$alias" "$log"
+	done
+	fault_addr=$(printf '0x%x' "$((0xffffff8000000000 + 4096))")
+	test "$(grep -Fc "x86-cr3-switch: private-root #PF return verified alias=0xffffff8000000000 cr2=$fault_addr" "$log")" -eq 1
+done
+run_vm max 2 cr3_probe_reject X86_CR3_SWITCH_VM_REJECT_PASS
+if grep -Eq 'x86-cr3-switch: (switch attempt|(return|abort) verified)' "$stage/qemu-max-2.log"; then
 	exit 1
 fi

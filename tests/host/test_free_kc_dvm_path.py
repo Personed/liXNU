@@ -40,7 +40,6 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
             (cdpath / "poc").mkdir(parents=True)
             fake_bin.mkdir()
             for relative in (
-                "build/netinc",
                 "kexts/free/corecrypto",
                 "kexts/free/compat",
                 "kexts/XnuCPU",
@@ -50,6 +49,11 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
                 "scripts/kclink",
             ):
                 (poc_target / relative).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "scripts/sdk-netinc.sh", poc_target / "scripts/sdk-netinc.sh")
+            for relative in ("include", "corecrypto/include/corecrypto", "corecrypto/kernel"):
+                (poc_target / "xnu-patches" / relative).mkdir(parents=True)
+            (poc_target / "xnu-patches/test.patch").write_text("+++ b/test\n", encoding="utf-8")
+            (poc_target / "xnu-patches/include/test.h").touch()
             (poc_target / "kexts/free/corecrypto/mbedtls.rev").write_text(
                 (ROOT / "kexts/free/corecrypto/mbedtls.rev").read_text(encoding="utf-8"),
                 encoding="utf-8",
@@ -70,6 +74,17 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
             )
             (kernel_framework / "PrivateHeaders").mkdir(parents=True)
             (vm / "out/k27/xnu").mkdir(parents=True)
+            (vm / "k27").mkdir(parents=True)
+            builder = vm / "k27/build-kernel27.sh"
+            builder.write_text("#!/bin/sh\nmkdir -p out/k27\ntouch out/k27/kernel-k27.macho\n", encoding="utf-8")
+            builder.chmod(0o755)
+            sdk = vm / "toolchains/sdks/test.sdk"
+            sdk_headers = sdk / "System/Library/Frameworks/Kernel.framework/Headers"
+            storage = sdk_headers / "IOKit/storage"
+            storage.mkdir(parents=True)
+            (storage / "IOBlockStorageDevice.h").touch()
+            (sdk / "usr/include").mkdir(parents=True)
+            (sdk / "usr/include/TargetConditionals.h").touch()
             (launch / "vm with spaces").symlink_to(vm, target_is_directory=True)
 
             extensions = work / "src/pd/src/Kernel/Extensions"
@@ -94,6 +109,8 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
                 "    */mbedtls) printf '%s\\n' \"$FAKE_MBEDTLS_REV\"; exit 0 ;;\n"
                 "  esac\n"
                 "fi\n"
+                "if [ \"$1\" = -C ] && [ \"$3\" = checkout ]; then exit 1; fi\n"
+                "if [ \"$1\" = -C ] && [ \"$3\" = apply ]; then exit 0; fi\n"
                 "exit 88\n",
                 encoding="utf-8",
             )
@@ -105,6 +122,11 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
                 "printf 'CALL\\0' >> \"$PYTHON_CAPTURE\"\n"
                 "printf '%s\\0' \"$@\" >> \"$PYTHON_CAPTURE\"\n"
                 "case \"$1\" in\n"
+                "  */kcc.py)\n"
+                "    test -L \"$NETINC/IOKit/storage\" || exit 87\n"
+                "    test -f \"$NETINC/TargetConditionals.h\" || exit 87\n"
+                "    printf '%s\\n%s\\n' \"$NETINC\" \"$(readlink \"$NETINC/IOKit/storage\")\" > \"$NETINC_CAPTURE\"\n"
+                "    ;;\n"
                 "  */kclink.py)\n"
                 "    pwd -P > \"$KCLINK_CWD_CAPTURE\"\n"
                 "    mkdir -p -- \"$(dirname -- \"$4\")\"\n"
@@ -126,7 +148,11 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
             strings.chmod(0o755)
 
             sudo = fake_bin / "sudo"
-            sudo.write_text("#!/bin/sh\nexec \"$@\"\n", encoding="utf-8")
+            sudo.write_text(
+                "#!/bin/sh\n"
+                "case \"$1\" in install) exit 0 ;; cp) for last do :; done; "
+                "case \"$last\" in /lib/firmware/xnu/*) exit 0 ;; esac ;; esac\n"
+                "exec \"$@\"\n", encoding="utf-8")
             sudo.chmod(0o755)
 
             python_capture = root / "python-call-log.bin"
@@ -138,6 +164,7 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
                     "CDPATH": str(cdpath),
                     "DVM": "vm with spaces",
                     "KCLINK_CWD_CAPTURE": str(root / "kclink-cwd.txt"),
+                    "NETINC_CAPTURE": str(root / "netinc.txt"),
                     "PYTHON_CAPTURE": str(python_capture),
                     "STRINGS_CAPTURE": str(strings_capture),
                     "FAKE_PD_REV": pd_revision,
@@ -148,6 +175,15 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
                     "PATH": str(fake_bin) + os.pathsep + env["PATH"],
                 }
             )
+            env.pop("NETINC", None)
+            rebuild = subprocess.run(
+                ["bash", str(ROOT / "scripts/vm-xnu-rebuild.sh")],
+                cwd=launch, env=dict(env, POC=str(poc_checkout), DVM=str(vm)),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, check=False,
+            )
+            self.assertEqual(rebuild.returncode, 0, rebuild.stdout)
+            self.assertFalse((poc_target / "build/netinc").exists())
             result = subprocess.run(
                 ["bash", str(SCRIPT)],
                 cwd=launch,
@@ -159,6 +195,10 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, result.stdout)
+            netinc, actual_storage = (root / "netinc.txt").read_text().splitlines()
+            self.assertEqual(actual_storage, str(storage.resolve()))
+            self.assertEqual(Path(netinc).parent, Path("/tmp"))
+            self.assertFalse(Path(netinc).exists())
             calls = [
                 [value.decode() for value in record.split(b"\0") if value]
                 for record in python_capture.read_bytes().split(b"CALL\0")[1:]
@@ -193,6 +233,19 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
             self.assertIn(str(poc_checkout / "kexts/XnuCPU/XnuCPU.json"), kclink)
             self.assertEqual(output.read_text(encoding="utf-8"), "fake kernel collection\n")
 
+            custom_netinc = root / "provided netinc"
+            (custom_netinc / "IOKit").mkdir(parents=True)
+            (custom_netinc / "IOKit/storage").symlink_to(storage, target_is_directory=True)
+            (custom_netinc / "TargetConditionals.h").symlink_to(sdk / "usr/include/TargetConditionals.h")
+            env["NETINC"] = str(custom_netinc)
+            result = subprocess.run(
+                ["bash", str(SCRIPT)], cwd=launch, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertTrue((custom_netinc / "IOKit/storage").is_symlink())
+            self.assertEqual((root / "netinc.txt").read_text().splitlines()[0], str(custom_netinc))
+
     def test_default_poc_ignores_competing_cdpath_checkout(self):
         source = SCRIPT.read_text(encoding="utf-8")
         pd_revision = re.search(r"\bPD_REV=([0-9a-f]+)", source).group(1)
@@ -216,6 +269,7 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
                     encoding="utf-8",
                 )
                 (checkout / "scripts/free-kc/kcc.py").touch()
+                shutil.copy2(ROOT / "scripts/sdk-netinc.sh", checkout / "scripts/sdk-netinc.sh")
             (launch / "scripts/free-kc/build.sh").write_text(source, encoding="utf-8")
             (vm / "out/x12377/build/xnu/k27h-dst/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders").mkdir(parents=True)
             fake_bin.mkdir()
@@ -360,6 +414,8 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
                 poc = root / "xnulinux checkout"
                 fake_bin = root / "bin"
                 shutil.copytree(ROOT / "xnu-patches", poc / "xnu-patches")
+                (poc / "scripts").mkdir(parents=True)
+                shutil.copy2(ROOT / "scripts/sdk-netinc.sh", poc / "scripts/sdk-netinc.sh")
                 for name in ("XnuCPU", "XnuDisk", "XnuDrm"):
                     shutil.copytree(ROOT / "kexts" / name, poc / "kexts" / name)
                 (dvm / "out/k27/xnu").mkdir(parents=True)
@@ -460,19 +516,23 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
                 events = event_capture.read_text(encoding="utf-8").splitlines()
                 return result, calls, poc, events
 
-        def expected_kext_args(poc, name):
+        def expected_kext_args(poc, name, netinc):
             return [
                 "scripts/build-native-kext.py",
                 name,
                 str(poc / "kexts" / name / f"{name}.cpp"),
                 "-I",
-                str(poc / "build/netinc"),
+                netinc,
                 "--obj",
                 "objects with spaces",
             ]
 
         result, calls, poc, events = run_rebuild()
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(calls)
+        netinc = calls[0][4]
+        self.assertEqual(Path(netinc).parent, Path("/tmp"))
+        self.assertFalse(Path(netinc).exists())
         self.assertEqual(
             events,
             [
@@ -484,11 +544,15 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
         )
         self.assertEqual(
             calls,
-            [expected_kext_args(poc, name) for name in ("XnuCPU", "XnuDisk", "XnuDrm")],
+            [expected_kext_args(poc, name, netinc) for name in ("XnuCPU", "XnuDisk", "XnuDrm")],
         )
 
         result, calls, poc, events = run_rebuild(fail_kext="XnuDisk")
         self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertTrue(calls)
+        netinc = calls[0][4]
+        self.assertEqual(Path(netinc).parent, Path("/tmp"))
+        self.assertFalse(Path(netinc).exists())
         self.assertEqual(
             events,
             [
@@ -500,7 +564,7 @@ class FreeKernelCollectionPathTest(unittest.TestCase):
         )
         self.assertEqual(
             calls,
-            [expected_kext_args(poc, name) for name in ("XnuCPU", "XnuDisk")],
+            [expected_kext_args(poc, name, netinc) for name in ("XnuCPU", "XnuDisk")],
         )
         self.assertIn("kext XnuDisk is required for the PureDarwin collection", result.stdout)
 

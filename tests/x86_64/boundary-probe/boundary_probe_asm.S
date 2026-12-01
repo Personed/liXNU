@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include <linux/linkage.h>
+#include <asm/ibt.h>
+#include <asm/unwind_hints.h>
 #include "boundary_probe_asm.h"
 
 /*
@@ -8,6 +10,10 @@
  * The stub does not alter CR3/GS or call C while the sentinels are installed.
  */
 SYM_FUNC_START(x86_boundary_probe_switch_stack)
+/*
+ * Keep ORC state usable on the Linux stack around the test-only stack pivot;
+ * the private stack itself is deliberately marked non-unwindable.
+ */
 	pushq %rbp
 	pushq %rbx
 	pushq %r12
@@ -43,7 +49,11 @@ SYM_FUNC_START(x86_boundary_probe_switch_stack)
 	movq %r12, 8(%r14)
 	movq %r13, 16(%r14)
 	movq %r14, BP_OFF_ALT_SWITCH_RSP(%r12)
+UNWIND_HINT_SAVE
 	movq %r14, %rsp
+UNWIND_HINT_UNDEFINED
+.globl x86_boundary_probe_private_stack_start
+x86_boundary_probe_private_stack_start:
 	movq 8(%rsp), %rdi
 	movq 16(%rsp), %rsi
 	call x86_boundary_probe_inner
@@ -56,6 +66,9 @@ SYM_FUNC_START(x86_boundary_probe_switch_stack)
 	movq %rsp, BP_OFF_ALT_RETURN_RSP(%r10)
 	movq 0(%rsp), %r11
 	movq %r11, %rsp
+UNWIND_HINT_RESTORE
+.globl x86_boundary_probe_linux_stack_restored
+x86_boundary_probe_linux_stack_restored:
 	leaq 48(%rsp), %rax
 	movq %rax, BP_OFF_HOST_RETURN_RSP(%r10)
 
@@ -82,6 +95,7 @@ SYM_FUNC_START(x86_boundary_probe_switch_stack)
 SYM_FUNC_END(x86_boundary_probe_switch_stack)
 
 SYM_FUNC_START(x86_boundary_probe_inner)
+	ENDBR
 	movq %rsp, %rax
 	cmpl $BP_COOP_MODE_RESUME, %esi
 	jne .Lstore_alt_entry_rsp
@@ -122,6 +136,7 @@ SYM_FUNC_START(x86_boundary_probe_inner)
 	jnz x86_boundary_probe_abort_stop
 	.globl x86_boundary_probe_normal_stop
 x86_boundary_probe_normal_stop:
+	ENDBR
 	movq %rsp, BP_OFF_STOP_RSP(%rdi)
 	leaq x86_boundary_probe_normal_stop(%rip), %r11
 	movq %r11, BP_OFF_STOP_RIP(%rdi)
@@ -161,6 +176,7 @@ x86_boundary_probe_normal_stop:
 	jmp .Lreturn_with_changed_flags
 	.globl x86_boundary_probe_shutdown_halt_stop
 x86_boundary_probe_shutdown_halt_stop:
+	ENDBR
 	movq %rsp, BP_OFF_STOP_RSP(%rdi)
 	leaq x86_boundary_probe_shutdown_halt_stop(%rip), %r11
 	movq %r11, BP_OFF_STOP_RIP(%rdi)
@@ -168,6 +184,7 @@ x86_boundary_probe_shutdown_halt_stop:
 	jmp .Lreturn_with_changed_flags
 	.globl x86_boundary_probe_shutdown_restart_stop
 x86_boundary_probe_shutdown_restart_stop:
+	ENDBR
 	movq %rsp, BP_OFF_STOP_RSP(%rdi)
 	leaq x86_boundary_probe_shutdown_restart_stop(%rip), %r11
 	movq %r11, BP_OFF_STOP_RIP(%rdi)
@@ -175,6 +192,7 @@ x86_boundary_probe_shutdown_restart_stop:
 	jmp .Lreturn_with_changed_flags
 	.globl x86_boundary_probe_abort_stop
 x86_boundary_probe_abort_stop:
+	ENDBR
 	movq %rsp, BP_OFF_STOP_RSP(%rdi)
 	leaq x86_boundary_probe_abort_stop(%rip), %r11
 	movq %r11, BP_OFF_STOP_RIP(%rdi)

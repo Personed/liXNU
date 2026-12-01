@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,7 @@ static void print_result(const struct x86_nmi_boundary_result *result)
 	printf("NMI_BOUNDARY_RESULT flags=0x%x type=%u count=%u duplicate=%u unexpected=%u "
 	       "cpu=%d/%d/%d ip=0x%llx rsp=0x%llx rflags=0x%llx "
 	       "gpr=0x%x/0x%x idtr=0x%llx:%u/0x%llx:%u/0x%llx:%u "
-	       "task=%d/%d/%d cr3=0x%llx/0x%llx/0x%llx syscall=%d@%d\n",
+	       "task=%d/%d/%d cr3=0x%llx/0x%llx/0x%llx/0x%llx syscall=%d@%d\n",
 	       result->failure_flags, result->nmi_type, result->nmi_count,
 	       result->duplicate_count, result->unexpected_count,
 	       result->cpu_before, result->cpu_nmi, result->cpu_after,
@@ -43,12 +44,13 @@ static void print_result(const struct x86_nmi_boundary_result *result)
 	       result->task_pid_before, result->task_pid_nmi, result->task_pid_after,
 	       (unsigned long long)result->cr3_before,
 	       (unsigned long long)result->cr3_nmi,
+	       (unsigned long long)result->cr3_return,
 	       (unsigned long long)result->cr3_after,
 	       result->post_syscall_pid, result->post_syscall_cpu);
 }
 
 static int validate_result(const struct x86_nmi_boundary_result *result,
-			   int check_syscall)
+			   bool check_syscall, bool expect_private_root)
 {
 	if (result->size != sizeof(*result) ||
 	    result->version != X86_NMI_BOUNDARY_VERSION)
@@ -64,9 +66,13 @@ static int validate_result(const struct x86_nmi_boundary_result *result,
 	if (result->task_pid_before <= 0 ||
 	    result->task_pid_nmi != result->task_pid_before ||
 	    result->task_pid_after != result->task_pid_before ||
-	    result->cr3_before != result->cr3_nmi ||
 	    result->cr3_before != result->cr3_after)
 		return report_failure("Linux task or CR3 host state changed across NMI return");
+	if (!result->cr3_return || result->cr3_return != result->cr3_nmi)
+		return report_failure("CR3 read after the return shim did not match the NMI window");
+	if (!result->cr3_nmi ||
+	    (result->cr3_nmi != result->cr3_before) != expect_private_root)
+		return report_failure("unexpected CR3 during the Linux NMI callback");
 	if (!result->nmi_ip || !result->expected_rsp ||
 	    result->nmi_rsp != result->expected_rsp)
 		return report_failure("NMI RIP/RSP did not match the active shim window");
@@ -88,15 +94,21 @@ static int validate_result(const struct x86_nmi_boundary_result *result,
 	return 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	cpu_set_t cpus;
 	struct x86_nmi_boundary_result result;
+	bool expect_private_root = false;
 	int fd;
 	int failed = 0;
 	long pid;
 	int cpu;
 	int ret;
+
+	if (argc == 2 && !strcmp(argv[1], "--private-root"))
+		expect_private_root = true;
+	else if (argc != 1)
+		return report_failure("usage: nmi-boundary-test [--private-root]");
 
 	CPU_ZERO(&cpus);
 	CPU_SET(0, &cpus);
@@ -118,7 +130,7 @@ int main(void)
 		failed = 1;
 	}
 	print_result(&result);
-	if (validate_result(&result, 0) != 0)
+	if (validate_result(&result, false, expect_private_root) != 0)
 		failed = 1;
 
 	pid = syscall(SYS_getpid);
@@ -136,7 +148,7 @@ int main(void)
 		failed = 1;
 	}
 	print_result(&result);
-	if (validate_result(&result, 1) != 0)
+	if (validate_result(&result, true, expect_private_root) != 0)
 		failed = 1;
 
 	if (syscall(SYS_getpid) <= 0 || sched_getcpu() != 0) {
@@ -146,6 +158,8 @@ int main(void)
 	close(fd);
 	if (failed)
 		return EXIT_FAILURE;
+	if (expect_private_root)
+		puts("X86_NMI_PRIVATE_CR3_PASS");
 	puts("X86_NMI_BOUNDARY_USER_PASS");
 	return EXIT_SUCCESS;
 }

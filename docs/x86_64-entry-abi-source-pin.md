@@ -90,18 +90,55 @@ preparation routine does not relax that gate or enable a handoff.
 `xnu_x86_boot_kc_verify_staged()` separately parses all outer segments from
 the supplied collection into caller-owned scratch space and checks every
 file-backed span and zero-filled tail at its slid physical offset in the
-staged image. It rejects overlapping inputs, overlapping segment ranges,
-missing header placement, truncation and byte mismatches. The caller must
+staged image. It requires exactly one null-padded `__TEXT` segment and requires
+that segment to cover the complete header at `KC_hdrs_vaddr`. It rejects
+overlapping inputs, overlapping segment ranges, missing header placement,
+truncation and byte mismatches. The caller must
 authenticate and keep the source and image stable through subsequent use and
 prove that their backing storage is independent; virtual range checks cannot
 detect aliases. Unmapped gaps, page-table mappings, runtime fixups, and the actual XNU
 transition are not established by this comparison.
+
+`xnu_x86_boot_kc_validate_entry_span()` can separately validate a caller-chosen
+nonempty window starting at the outer entry RIP. It requires the whole window
+inside one executable file-backed segment and checks the supervisor-executable
+mapping across every page. The existing single-byte check remains available.
+The caller must still bind the inspected metadata and bytes to the same image;
+a successful window check does not establish the entry ABI or recovery.
+
+`xnu_x86_boot_kc_validate_primary_target()` checks a supplied format-11
+unauthenticated primary-cache word against the complete outer segment list.
+It uses the lowest segment VM address as the base and requires the requested
+access span to be file-backed and mapped to owned physical bytes with the
+requested supervisor permissions. It does not prove the word is in a valid
+chain, inspect the target's contents, apply rebases, or validate full root
+ownership. The caller must first validate BootKC placement with the same
+arguments, layout and snapshot, bind the word and metadata to the same stable
+image, and audit and retain the snapshot before use.
+
+`xnu_x86_boot_kc_validate_primary_chains()` walks the bounded format-11 starts
+and words before rebasing. It rejects malformed or overlapping records,
+unsupported authenticated/non-primary words, unbacked targets and words that
+lack writable supervisor mappings, including a terminal word split across
+pages. It also rejects words overlapping the fixup payload, which XNU reads
+again while rebasing. Target mapping covers one byte; later dereferences require their own
+span and protection checks. The preflight caps page entries and words at one
+million each and may be expensive; it is not wired into the native entry path.
+It assumes the caller has bound and retained the source, staged bytes, segment
+list, metadata and full audited page-table snapshot together.
 
 For the Intel 25G342 OTA BootKC, the [CI inventory](https://github.com/Personed/liXNU/actions/runs/46313990442/job/141506537134)
 recorded 621 outer segments and 401,600 format-11 chained words. All were
 unauthenticated level-zero pointers whose targets were file-backed; five
 terminal words crossed a page boundary. This is evidence about the inspected
 source bytes, not proof that XNU's runtime rebase has executed safely.
+
+The OTA staging CI also invokes the C chain preflight on the downloaded
+collection after verifying the source and staged bytes. It constructs an
+uninstalled, synthetic owned page-table snapshot and checks the source chains
+against that snapshot. It compares the C walk's completed-word count with the
+independent Python inventory. This is an offline compatibility check: it does not
+install those tables, apply fixups, enter XNU, or validate host recovery.
 
 The Intel BootKC in the verified 25G342 OTA has an embedded `__TEXT` at VM `0xffffff80002e8000` and file offset `0xe8000`. Its `__HIB` starts at the earlier VM `0xffffff8000100000` and the later file offset `0x126c000`. A flat copy of the collection cannot preserve those relative locations. The outer fixup blob starts at file offset `0x406b928`. XNU looks it up by adding `0xd67928` to the slid outer `__LINKEDIT` VM address, which gives unslid VM `0xffffff800416b928`. The fixture uses these observed member and fixup offsets with synthetic outer `__TEXT`, slides, and page tables. It fails when only the flat-copy location remains mapped. [25G342 OTA inspection](https://github.com/Personed/liXNU/pull/222#issuecomment-7232007136) · [Pinned fixup address calculation](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h#L268-L294)
 

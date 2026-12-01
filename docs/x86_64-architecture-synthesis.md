@@ -23,6 +23,14 @@ The entry-architecture matrix records that cooperative patched execution avoids 
 
 Patching XNU can remove or rewrite some internal expectations—for example, direct use of GS, CR3, LAPIC, or syscall MSRs—but it cannot by itself create production-safe module-visible interposition for syscall, exception, and context mediation. Those events are architecturally delivered to the Linux-owned entry path first.
 
+## Result of the test-only kernel mediation probe
+
+PR [#397](https://github.com/Personed/liXNU/pull/397) built a disposable Linux 6.12 test kernel with explicit opt-in hooks for one synthetic syscall and controlled `#PF`/`#GP` callbacks. Its [QEMU TCG run #3](https://github.com/Personed/liXNU/actions/runs/46754483326) verified dispatch to a temporary module, callback removal before unload, `getpid` while the module was loaded and after it was unloaded, and the synthetic syscall's `-ENOSYS` fallback after unload.
+
+This narrows the experimental question: a kernel with purpose-built dispatch hooks can exercise the callback shape. It does **not** establish an upstream Linux interface or a module-safe production mediation boundary; the experiment modifies Linux syscall and exception dispatch in the test kernel. It also does not execute XNU, mediate arbitrary production syscalls or exceptions, transfer CR3/GS/IDT ownership, establish rollback from foreign execution, or validate host recovery on physical Intel or AMD systems.
+
+The probe therefore does not change the decision above. The next gate is evidence for a supported kernel-cooperation interface with production ownership guarantees, or a reviewed change of architecture toward deeper XNU paravirtualization or virtualization. The test-only hooks remain test-only.
+
 ## Enabler mapping, without selecting one
 
 | Blocker family | Possible enabler categories |

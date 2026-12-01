@@ -3,14 +3,19 @@
 # Patch and build only a disposable upstream Linux 6.12 test source tree.
 set -euo pipefail
 
-if [[ $# != 2 ]]; then
-  echo "usage: $0 DISPOSABLE_LINUX_6_12_SOURCE BUILD_DIRECTORY" >&2
+if [[ $# != 2 && $# != 3 ]]; then
+  echo "usage: $0 DISPOSABLE_LINUX_6_12_SOURCE BUILD_DIRECTORY [ADDITIONAL_TEST_PATCH]" >&2
   exit 2
 fi
 source_dir=$(cd "$1" && pwd)
 mkdir -p "$2"
 build_dir=$(cd "$2" && pwd)
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+additional_patch=
+if [[ $# == 3 ]]; then
+  additional_patch=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
+  test -f "$additional_patch"
+fi
 
 # These files pin the early-boot call order and memblock API used by the patch.
 # CI additionally verifies the complete upstream source archive digest.
@@ -23,6 +28,9 @@ dfa6cecef3ee0c4ef3e9768d161f7739d9fbfa5c0a821c11ee53afde8dca3ec6  init/main.c
 9c760581331ec7fc5f3539a6d67bb9f7b1d0b62f6903f7bef7d1e16e2c594457  arch/x86/kernel/Makefile
 SUMS
   patch -p1 --forward --batch < "$repo/patches/linux/x86_64/0001-bounded-boot-reservation.patch"
+  if [[ -n $additional_patch ]]; then
+    patch -p1 --forward --batch < "$additional_patch"
+  fi
 )
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig
 "$source_dir/scripts/config" --file "$build_dir/.config" \

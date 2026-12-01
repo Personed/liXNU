@@ -99,8 +99,14 @@ the fixture's zero final byte for the copied `__PRELINK_INFO` span, which the
 version-1 test verifier deliberately rejects as a missing end marker. The same
 synthetic case failed in [boot-reservation run #78](https://github.com/Personed/liXNU/actions/runs/46713096748)
 at base `0x36800000`. A local fixture change now sets that final marker and
-checks that each version-1 copy span ends nonzero; its CI run is pending. These
-are test/dev results, not integration into the normal x86 loader or a BootKC
+checks that each version-1 copy span ends nonzero. Commit `bb549bb` contains
+that fix. [OTA workflow run #201](https://github.com/Personed/liXNU/actions/runs/46715954827)
+then passed both the synthetic version-1 staging and the pinned 25G342
+version-2 manifest: 621 operations (620 copies and one zero-fill), 67,600,384
+image bytes, and matching staged-image digest (`834d252be2542316700810c6977f06c2f7d337aa448c6b0972f71d1f4223f91d`).
+The deliberately wrong image digest was rejected with `-EIO`, and the valid
+manifest passed through both the carveout probe and the FKI copy probe. This
+is test/dev evidence, not integration into the normal x86 loader or a BootKC
 boot.
 
 The [pinned OTA inventory run #117](https://github.com/Personed/liXNU/actions/runs/46391342311)

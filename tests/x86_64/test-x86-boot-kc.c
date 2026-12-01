@@ -26,6 +26,9 @@
 #define HIB_VA (HIGH_ALIAS + 0x00100000ULL)
 #define HIB_FILEOFF 0x1000ULL
 #define HIB_BYTES 4096ULL
+#define PRELINK_INFO_VA (HIGH_ALIAS + 0x00cfc000ULL)
+#define PRELINK_INFO_FILEOFF 0x00afc000ULL
+#define PRELINK_INFO_BYTES 4096ULL
 #define DATA_VMSIZE 0xa00000ULL
 #define DATA_FILESIZE 0x9ff128ULL
 #define FIXUPS_PA (OWNED_PA + 0x0416b928ULL)
@@ -40,8 +43,8 @@
 #define FIXUPS_FILEOFF 0x0406b928U
 #define FIXUPS_BYTES 0x00008caaU
 #define FIXUPS_STARTS_OFFSET 28U
-#define FIXUPS_IMPORTS_OFFSET 72U
-#define FIXUPS_CHAIN_RECORD_OFFSET 20U
+#define FIXUPS_IMPORTS_OFFSET 76U
+#define FIXUPS_CHAIN_RECORD_OFFSET 24U
 #define FIXUPS_CHAIN_WORD_OFFSET 16U
 #define LOCAL_RELOC_FILEOFF (LINKEDIT_FILEOFF + 0x100U)
 #define LOCAL_HIB_RELOC_COUNT 14U
@@ -134,15 +137,16 @@ static void make_outer_commands(void)
 {
 	unsigned char *entry = collection + MACH_HEADER_BYTES;
 	unsigned char *text = entry + FILESET_ENTRY_BYTES;
-	unsigned char *hib = text + SEGMENT_COMMAND_BYTES;
-	unsigned char *data = hib + SEGMENT_COMMAND_BYTES;
-	unsigned char *linkedit = data + SEGMENT_COMMAND_BYTES;
+	unsigned char *prelink_info = text + SEGMENT_COMMAND_BYTES;
+	unsigned char *data = prelink_info + SEGMENT_COMMAND_BYTES;
+	unsigned char *hib = data + SEGMENT_COMMAND_BYTES;
+	unsigned char *linkedit = hib + SEGMENT_COMMAND_BYTES;
 	unsigned char *dysymtab = linkedit + SEGMENT_COMMAND_BYTES;
 	unsigned char *fixups = dysymtab + DYSYMTAB_COMMAND_BYTES;
 	unsigned char *thread = fixups + FIXUPS_COMMAND_BYTES;
 
-	put_header(collection, 12, 8, FILESET_ENTRY_BYTES +
-		   4 * SEGMENT_COMMAND_BYTES + DYSYMTAB_COMMAND_BYTES +
+	put_header(collection, 12, 9, FILESET_ENTRY_BYTES +
+		   5 * SEGMENT_COMMAND_BYTES + DYSYMTAB_COMMAND_BYTES +
 		   FIXUPS_COMMAND_BYTES + THREAD_COMMAND_BYTES);
 	put_u32(entry, 0x80000035); /* LC_FILESET_ENTRY */
 	put_u32(entry + 4, FILESET_ENTRY_BYTES);
@@ -151,13 +155,18 @@ static void make_outer_commands(void)
 	put_u32(entry + 24, 32);
 	memcpy(entry + 32, "com.apple.kernel", sizeof("com.apple.kernel"));
 	put_segment(text, "__TEXT", OUTER_TEXT_VA, OUTER_TEXT_BYTES, 0, OUTER_TEXT_BYTES);
-	put_segment(hib, "__HIB", HIB_VA, HIB_BYTES, HIB_FILEOFF, HIB_BYTES);
-	/* The writable relocation base is after __HIB, as in the Tahoe layout. */
-	put_u32(hib + 56, 5);
-	put_u32(hib + 60, 5);
+	/* Tahoe's first writable outer segment is __PRELINK_INFO. The later
+	 * __HIB is writable too, but must not become the relocation base. */
+	put_segment(prelink_info, "__PRELINK_INFO", PRELINK_INFO_VA,
+		    PRELINK_INFO_BYTES, PRELINK_INFO_FILEOFF, PRELINK_INFO_BYTES);
+	put_u32(prelink_info + 56, 3);
+	put_u32(prelink_info + 60, 3);
 	put_segment(data, "__DATA", KERNEL_VA, DATA_VMSIZE, KERNEL_FILEOFF, DATA_FILESIZE);
 	put_u32(data + 56, 7);
 	put_u32(data + 60, 7);
+	put_segment(hib, "__HIB", HIB_VA, HIB_BYTES, HIB_FILEOFF, HIB_BYTES);
+	put_u32(hib + 56, 7);
+	put_u32(hib + 60, 7);
 	put_segment(linkedit, "__LINKEDIT", LINKEDIT_VA, LINKEDIT_BYTES,
 		    LINKEDIT_FILEOFF, LINKEDIT_BYTES);
 	put_u32(dysymtab, 0xb); /* LC_DYSYMTAB */
@@ -175,12 +184,13 @@ static void make_outer_commands(void)
 	put_u32(collection + FIXUPS_FILEOFF + 16, 0); /* imports_count */
 	put_u32(collection + FIXUPS_FILEOFF + 20, 1); /* imports_format */
 	put_u32(collection + FIXUPS_FILEOFF + 24, 0); /* symbols_format */
-	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET, 4);
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET, 5);
 	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 4, 0);
-	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 8,
-		FIXUPS_CHAIN_RECORD_OFFSET);
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 8, 0);
 	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 12, 0);
-	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 16, 0);
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 16,
+		FIXUPS_CHAIN_RECORD_OFFSET);
+	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET + 20, 0);
 	put_u32(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET +
 		FIXUPS_CHAIN_RECORD_OFFSET, 24);
 	put_u16(collection + FIXUPS_FILEOFF + FIXUPS_STARTS_OFFSET +
@@ -206,13 +216,13 @@ static void make_outer_commands(void)
 	put_u64(thread + 16 + 16 * 8, HIB_VA);
 	for (unsigned int i = 0; i < LOCAL_HIB_RELOC_COUNT; i++) {
 		put_u32(collection + LOCAL_RELOC_FILEOFF + i * 8U,
-			(xnu_boot_u32)(HIB_VA + 0x100U + i * 8U - KERNEL_VA));
+			(xnu_boot_u32)(HIB_VA + 0x100U + i * 8U - PRELINK_INFO_VA));
 		put_u32(collection + LOCAL_RELOC_FILEOFF + i * 8U + 4U, 2U << 25);
 		put_u32(collection + HIB_FILEOFF + 0x100U + i * 8U,
 			0x00101040U + i * 0x100U);
 	}
 	put_u32(collection + LOCAL_RELOC_FILEOFF + LOCAL_HIB_RELOC_COUNT * 8U,
-		0x2000U);
+		(xnu_boot_u32)(KERNEL_VA + 0x2000U - PRELINK_INFO_VA));
 	put_u32(collection + LOCAL_RELOC_FILEOFF + LOCAL_HIB_RELOC_COUNT * 8U + 4U,
 		3U << 25);
 	put_u64(collection + KERNEL_FILEOFF + 0x2000U,
@@ -459,7 +469,7 @@ int main(int argc, char **argv)
 			unsigned char *last_record = collection + LOCAL_RELOC_FILEOFF +
 				LOCAL_HIB_RELOC_COUNT * 8U;
 			unsigned char *dysymtab = collection + MACH_HEADER_BYTES +
-				FILESET_ENTRY_BYTES + 4 * SEGMENT_COMMAND_BYTES;
+				FILESET_ENTRY_BYTES + 5 * SEGMENT_COMMAND_BYTES;
 			unsigned char *chain_record = collection + FIXUPS_FILEOFF +
 				FIXUPS_STARTS_OFFSET + FIXUPS_CHAIN_RECORD_OFFSET;
 			xnu_boot_u32 saved_address = get_u32(first_record);
@@ -484,6 +494,13 @@ int main(int argc, char **argv)
 				assert(apply_audit.relocation_count == LOCAL_RELOC_COUNT &&
 				       apply_audit.width32_count == LOCAL_HIB_RELOC_COUNT &&
 				       apply_audit.width64_count == 1U);
+				for (i = 0; i < LOCAL_HIB_RELOC_COUNT; i++) {
+					unsigned long target = hib_offset + 0x100U + i * 8U;
+					xnu_boot_u32 original = get_u32(image + target);
+
+					assert(get_u32(apply_image + target) ==
+					       original + (xnu_boot_u32)args.kslide);
+				}
 				assert(get_u32(apply_image + hib_offset + 0x100U) ==
 				       original32 + (xnu_boot_u32)args.kslide);
 				assert(get_u64(apply_image + kernel_target_offset) ==
@@ -565,7 +582,7 @@ int main(int argc, char **argv)
 			assert(memcmp(saved_targets + 4, image + kernel_target_offset, 8) == 0);
 			/* The initial chain word must also be protected. */
 			put_u32(first_record, (xnu_boot_u32)(HIB_VA +
-				FIXUPS_CHAIN_WORD_OFFSET - KERNEL_VA));
+				FIXUPS_CHAIN_WORD_OFFSET - PRELINK_INFO_VA));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
@@ -576,7 +593,7 @@ int main(int argc, char **argv)
 				       collection, sizeof(collection), image, args.ksize - 1,
 				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -EINVAL);
 			put_u32(last_record,
-				(xnu_boot_u32)(HIB_VA + 0x100U - KERNEL_VA));
+				(xnu_boot_u32)(HIB_VA + 0x100U - PRELINK_INFO_VA));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
@@ -624,20 +641,20 @@ int main(int argc, char **argv)
 				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
 			put_u32(first_record, saved_address);
 			memcpy(changed_outer, outer, sizeof(outer));
-			changed_outer[1].vmaddr = HIGH_ALIAS + 0xfffffff0ULL;
+			changed_outer[3].vmaddr = HIGH_ALIAS + 0xfffffff0ULL;
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, changed_outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
 				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
-			changed_outer[1] = outer[1];
-			changed_outer[2].vmaddr += PAGE_BYTES;
+			changed_outer[3] = outer[3];
+			changed_outer[2].vmaddr = HIGH_ALIAS + 0x01000000ULL;
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, changed_outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
 				       target_scratch, LOCAL_RELOC_COUNT, &audit) == -ENOEXEC);
 			memcpy(changed_outer, outer, sizeof(outer));
 			put_u32(first_record, (xnu_boot_u32)(FIXUPS_PA -
-				((xnu_boot_u32)KERNEL_VA + args.kslide)));
+				((xnu_boot_u32)PRELINK_INFO_VA + args.kslide)));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
@@ -645,7 +662,7 @@ int main(int argc, char **argv)
 			put_u32(first_record, saved_address);
 			/* Hit only the second word, proving byte-stride chain traversal. */
 			put_u32(first_record, (xnu_boot_u32)(HIB_VA +
-				FIXUPS_CHAIN_WORD_OFFSET + 8U - KERNEL_VA));
+				FIXUPS_CHAIN_WORD_OFFSET + 8U - PRELINK_INFO_VA));
 			assert(xnu_x86_boot_kc_preflight_local_relocations(
 				       &args, &observed_layout, outer, outer_count,
 				       collection, sizeof(collection), image, args.ksize,
@@ -744,7 +761,7 @@ int main(int argc, char **argv)
 			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
 							     image, args.ksize, scratch, 8) == -ENOEXEC);
 			put_u64(data_cmd + 24, KERNEL_VA);
-			put_u64(data_cmd + 40, HIB_FILEOFF);
+			put_u64(data_cmd + 40, PRELINK_INFO_FILEOFF);
 			memcpy(image + outer_offset, collection, OUTER_TEXT_BYTES);
 			assert(xnu_x86_boot_kc_verify_staged(&args, collection, sizeof(collection),
 							     image, args.ksize, scratch, 8) == -ENOEXEC);
@@ -811,22 +828,22 @@ int main(int argc, char **argv)
 					       OUTER_TEXT_VA, outer, outer_count,
 					       sizeof(collection)) == -ENOEXEC);
 	memcpy(changed_outer, outer, sizeof(outer));
-	changed_outer[1].initprot = 3;
+	changed_outer[3].initprot = 3;
 	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
 					       OUTER_TEXT_VA, changed_outer, outer_count,
 					       sizeof(collection)) == -ENOEXEC);
-	changed_outer[1].initprot = 5;
-	changed_outer[1].maxprot = 3;
-	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
-					       OUTER_TEXT_VA, changed_outer, outer_count,
-					       sizeof(collection)) == -ENOEXEC);
-	memcpy(changed_outer, outer, sizeof(outer));
-	changed_outer[1].filesize = 0;
+	changed_outer[3].initprot = 5;
+	changed_outer[3].maxprot = 3;
 	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
 					       OUTER_TEXT_VA, changed_outer, outer_count,
 					       sizeof(collection)) == -ENOEXEC);
 	memcpy(changed_outer, outer, sizeof(outer));
-	changed_outer[outer_count] = changed_outer[1];
+	changed_outer[3].filesize = 0;
+	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
+					       OUTER_TEXT_VA, changed_outer, outer_count,
+					       sizeof(collection)) == -ENOEXEC);
+	memcpy(changed_outer, outer, sizeof(outer));
+	changed_outer[outer_count] = changed_outer[3];
 	assert(xnu_x86_boot_kc_validate_entry(&args, &layout, &snapshot, &observed_layout,
 					       OUTER_TEXT_VA, changed_outer, outer_count + 1,
 					       sizeof(collection)) == -ENOEXEC);

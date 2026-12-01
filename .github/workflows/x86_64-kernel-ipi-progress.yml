@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: x86_64 test-only kernel IPI progress
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'patches/linux/x86_64/0001-bounded-boot-reservation.patch'
+      - 'patches/linux/x86_64/0002-lixnu-test-mediation.patch'
+      - 'tests/x86_64/kernel-mediation/**'
+      - 'tests/x86_64/kernel-ipi-progress/**'
+      - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
+      - 'tests/x86_64/test-kernel-ipi-progress-vm.sh'
+      - '.github/workflows/x86_64-kernel-ipi-progress.yml'
+  pull_request:
+    paths:
+      - 'patches/linux/x86_64/0001-bounded-boot-reservation.patch'
+      - 'patches/linux/x86_64/0002-lixnu-test-mediation.patch'
+      - 'tests/x86_64/kernel-mediation/**'
+      - 'tests/x86_64/kernel-ipi-progress/**'
+      - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
+      - 'tests/x86_64/test-kernel-ipi-progress-vm.sh'
+      - '.github/workflows/x86_64-kernel-ipi-progress.yml'
+
+jobs:
+  linux-612-ipi-progress-vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kernel build and VM dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc bison flex libelf-dev libssl-dev qemu-system-x86 busybox-static cpio
+      - name: Fetch and verify pinned Linux source
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/linux-6.12.tar.gz" https://github.com/torvalds/linux/archive/refs/tags/v6.12.tar.gz
+          echo 'c148131ddf77ec5252eb1067cad8ed62b498c4bee79cc46b44659f2348cbd494  '"$RUNNER_TEMP/linux-6.12.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/linux-6.12.tar.gz" -C "$RUNNER_TEMP"
+      - name: Build disposable Linux test kernel
+        run: |
+          bash tests/x86_64/build-boot-reserve-test-kernel.sh \
+            "$RUNNER_TEMP/linux-6.12" "$RUNNER_TEMP/linux-build" \
+            "$GITHUB_WORKSPACE/patches/linux/x86_64/0002-lixnu-test-mediation.patch"
+      - name: Verify asynchronous call-function IPI progress in QEMU
+        run: |
+          bash tests/x86_64/test-kernel-ipi-progress-vm.sh \
+            "$RUNNER_TEMP/linux-build" \
+            "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" \
+            "$(command -v busybox)"

@@ -18,10 +18,10 @@ index 7199729..16506d0 100644
 +obj-y	+= lixnu_test_mediation.o
 diff --git a/arch/x86/kernel/lixnu_test_mediation.c b/arch/x86/kernel/lixnu_test_mediation.c
 new file mode 100644
-index 0000000..29cf1d5
+index 0000000..1cf5331
 --- /dev/null
 +++ b/arch/x86/kernel/lixnu_test_mediation.c
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,202 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Opt-in callback slots for a disposable x86 test kernel only. */
 +#include <linux/errno.h>
@@ -32,6 +32,7 @@ index 0000000..29cf1d5
 +#include <linux/preempt.h>
 +#include <linux/rcupdate.h>
 +#include <linux/sched.h>
++#include <linux/sched/task.h>
 +#include <linux/slab.h>
 +#include <linux/smp.h>
 +#include <linux/spinlock.h>

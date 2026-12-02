@@ -35,8 +35,10 @@ has SHA-256
 `c148131ddf77ec5252eb1067cad8ed62b498c4bee79cc46b44659f2348cbd494`.
 The disposable kernel applies the repository's bounded boot-reservation and
 TLB-marker patches plus a separately reviewed test-bridge patch. Record the
-hash of every patch and the final `.config` hash in the runner output; the
-the open companion PR #422 adds this logging; bridge review still requires its updated head to pass and emit the final values.
+hash of every patch and the final `.config` hash in the runner output. The
+companion PR #422 now records this provenance for its marker-only profile
+(run `46828380709` passed); that profile contains no bridge patch, so a future
+bridge run must emit its own patch and configuration evidence.
 
 The experiment must use one frozen build profile:
 
@@ -337,14 +339,25 @@ transition or identify the failing step. In particular, resolve:
    callback and request-info pointer until completion. The negative control
    must retain the shadow IDT and require a target-CPU/vector delivery marker
    from the terminal call-function gate before the timeout counts.
-6. The actual disposable-kernel `.config` hash and effective entry/IBT/FRED
-   settings must be emitted with the probe record before the bridge design
-   is accepted; the current builder does not yet capture that evidence.
-7. The pinned runtime must emit and assert the task `preempt_count` baseline,
+6. The TLB-marker job in companion PR #422, head `db1f859`, now emits the
+   source archive hash, each applied-patch hash, the final `.config` hash, and
+   effective `PREEMPT*`, `X86_KERNEL_IBT`, `X86_FRED`, `X86_5LEVEL`,
+   `CPU_MITIGATIONS`, `KVM_INTEL`, and `MITIGATION_*` states. Run
+   `46828380709` passed with `.config` hash
+   `46a9926549a2feba3cd9bd69194c4b573161cc10e47f42012531bc946201706d`;
+   it recorded `PREEMPT=n`, `PREEMPT_COUNT=y`, `PREEMPT_DYNAMIC=n`,
+   `X86_KERNEL_IBT=n`, `X86_FRED=n`, `X86_5LEVEL=n`,
+   `CPU_MITIGATIONS=y`, `MITIGATION_PAGE_TABLE_ISOLATION=y`,
+   `KVM_INTEL=undef`, and `MITIGATION_SLS=n`. This evidence is for the
+   marker-only profile, which does not include the bridge patch. The bridge
+   profile must emit its own provenance and effective configuration before
+   design acceptance.
+7. The bridge runtime must emit and assert the task `preempt_count` baseline,
    `hardirq_stack_inuse` state, task-vs-hardirq/softirq context, and
-   lockdep/RCU state before and after the wrapper. The current builder does
-   not publish these values, and the direct wrapper path remains unapproved
-   until they are tied to the exact `.config`.
+   lockdep/RCU state before and after the wrapper. The marker job records
+   compile-time `PREEMPT*` settings only; it does not publish these runtime
+   values. The direct wrapper path remains unapproved until a bridge-specific
+   run measures and checks them against its exact `.config`.
 8. The bridge must implement and verify a target-local one-shot latch with
    `ARMED -> SERVICING -> SERVED` transitions. A later `0xfb`/`0xfc` gate
    must log CPU/vector and fail-stop before another wrapper call; the current

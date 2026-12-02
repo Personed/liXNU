@@ -171,7 +171,7 @@
     "cpu": {
       "status": "pending",
       "upper_passing_record": {
-        "record_id": "",
+        "record_id": "REPLACE-WITH-UPPER-PASS-RECORD-ID",
         "status": "pending",
         "uri": null,
         "sha256": null,
@@ -179,7 +179,7 @@
         "observed_gate": ""
       },
       "lower_rejected_record": {
-        "record_id": "",
+        "record_id": "REPLACE-WITH-LOWER-REJECTION-RECORD-ID",
         "status": "pending",
         "uri": null,
         "sha256": null,
@@ -193,7 +193,7 @@
     "ram": {
       "status": "pending",
       "upper_passing_record": {
-        "record_id": "",
+        "record_id": "REPLACE-WITH-UPPER-PASS-RECORD-ID",
         "status": "pending",
         "uri": null,
         "sha256": null,
@@ -201,7 +201,7 @@
         "observed_gate": ""
       },
       "lower_rejected_record": {
-        "record_id": "",
+        "record_id": "REPLACE-WITH-LOWER-REJECTION-RECORD-ID",
         "status": "pending",
         "uri": null,
         "sha256": null,
@@ -215,7 +215,7 @@
     "linux_kernel": {
       "status": "pending",
       "upper_passing_record": {
-        "record_id": "",
+        "record_id": "REPLACE-WITH-UPPER-PASS-RECORD-ID",
         "status": "pending",
         "uri": null,
         "sha256": null,
@@ -223,7 +223,7 @@
         "observed_gate": ""
       },
       "lower_rejected_record": {
-        "record_id": "",
+        "record_id": "REPLACE-WITH-LOWER-REJECTION-RECORD-ID",
         "status": "pending",
         "uri": null,
         "sha256": null,

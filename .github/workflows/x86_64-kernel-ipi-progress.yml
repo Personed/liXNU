@@ -7,6 +7,7 @@ on:
       - 'patches/linux/x86_64/0001-bounded-boot-reservation.patch'
       - 'patches/linux/x86_64/0002-lixnu-test-mediation.patch'
       - 'patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch'
+      - 'patches/linux/x86_64/0007-lixnu-test-ipi-wrapper-tags.patch'
       - 'tests/x86_64/kernel-mediation/**'
       - 'tests/x86_64/kernel-ipi-progress/**'
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
@@ -17,6 +18,7 @@ on:
       - 'patches/linux/x86_64/0001-bounded-boot-reservation.patch'
       - 'patches/linux/x86_64/0002-lixnu-test-mediation.patch'
       - 'patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch'
+      - 'patches/linux/x86_64/0007-lixnu-test-ipi-wrapper-tags.patch'
       - 'tests/x86_64/kernel-mediation/**'
       - 'tests/x86_64/kernel-ipi-progress/**'
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
@@ -50,7 +52,8 @@ jobs:
           bash tests/x86_64/build-boot-reserve-test-kernel.sh \
             "$RUNNER_TEMP/linux-6.12" "$RUNNER_TEMP/linux-build" \
             "$GITHUB_WORKSPACE/patches/linux/x86_64/0002-lixnu-test-mediation.patch" \
-            "$GITHUB_WORKSPACE/patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch"
+            "$GITHUB_WORKSPACE/patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch" \
+            "$GITHUB_WORKSPACE/patches/linux/x86_64/0007-lixnu-test-ipi-wrapper-tags.patch"
       - name: Verify asynchronous call-function IPI progress in QEMU
         env:
           LIXNU_TEST_SOURCE_ARCHIVE: ${{ runner.temp }}/linux-6.12.tar.gz
@@ -91,6 +94,7 @@ jobs:
           linux-6.12-bzImage|$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage
           0002-lixnu-test-mediation.patch|$GITHUB_WORKSPACE/patches/linux/x86_64/0002-lixnu-test-mediation.patch
           0006-lixnu-test-ipi-wrapper-audit.patch|$GITHUB_WORKSPACE/patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch
+          0007-lixnu-test-ipi-wrapper-tags.patch|$GITHUB_WORKSPACE/patches/linux/x86_64/0007-lixnu-test-ipi-wrapper-tags.patch
           lixnu_ipi_progress_probe.c|$GITHUB_WORKSPACE/tests/x86_64/kernel-ipi-progress/lixnu_ipi_progress_probe.c
           test-kernel-ipi-progress-vm.sh|$GITHUB_WORKSPACE/tests/x86_64/test-kernel-ipi-progress-vm.sh
           EOF

@@ -24,9 +24,15 @@ probe records CPU, preempt_count, IRQ-disabled state, hardirq/softirq/task
 context, pending softirqs, RCU-watching state, the Linux hardirq-stack-in-use
 flag, and a stack-pointer sample. The report parser checks the expected
 callback interrupt context and emits a versioned JSON result. A second
-remote target makes `smp_call_function()` use the generic call-function vector;
-the owner and observer CPU reports must show one single-call vector and the
-generic vector on the expected CPUs. The report includes entry and exit snapshots at the outer
+remote target makes `smp_call_function()` use the generic call-function vector.
+The test callbacks opt in to per-CPU tags while their expected Linux wrapper is
+active. The observer consumes and clears each tag at wrapper exit. Validation
+requires exactly one tagged single-call callback on the owner CPU and one tagged
+generic callback on each expected target. Untagged wrapper samples stay in the
+report as background traffic; buffer overflow still fails the fixture. These
+tags correlate callbacks with wrappers only in this Linux 6.12 TCG fixture and
+do not demonstrate a bridge or XNU path. The report includes entry and exit
+snapshots at the outer
 `sysvec_call_function_single` and `sysvec_call_function` wrapper boundaries.
 Entry follows `irqentry_enter()` but precedes the `irq_enter_rcu()` call inside
 `instr_*`; exit follows `irq_exit_rcu()` but precedes `irqentry_exit()`. These

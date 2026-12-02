@@ -199,6 +199,7 @@ summary_required = {
 	"owner_cpu", "owner_pid", "remote_cpu", "observer_cpu", "window_ns", "ipi_queued",
 	"callback_during", "completed_during", "callback_after",
 	"completed_after", "many_callback_owner", "many_callback_observer",
+	"wrapper_tag_errors",
 }
 if summary_required - set(summary):
 	errors.append("PASS marker is missing summary fields")
@@ -219,6 +220,7 @@ else:
 			"completed_during": 0,
 			"callback_after": 1,
 			"completed_after": 1,
+			"wrapper_tag_errors": 0,
 		}.items():
 			if summary[key] != expected:
 				errors.append("unexpected summary value: " + key)
@@ -246,7 +248,7 @@ wrapper_boolean_fields = {
 	"rcu_watching", "hardirq_stack_inuse", "lockdep_configured", "complete",
 }
 wrapper_integer_fields = {
-	"event", "cpu", "vector", "task_pid", "preempt_count",
+	"event", "cpu", "vector", "tag", "task_pid", "preempt_count",
 	"softirq_pending", "rcu_preempt_depth", "lockdep_hardirq_context",
 	"lockdep_softirq_context", "lockdep_hardirqs_enabled",
 	"lockdep_softirqs_enabled", "stack_pointer",
@@ -288,7 +290,7 @@ for (cpu, event_index), phases in sorted(wrapper_snapshots.items()):
 	if entry["complete"] is not True or exit_snapshot["complete"] is not True:
 		errors.append("wrapper event was not completed")
 	for key in (
-		"cpu", "vector", "task_pid", "preempt_count", "irqs_disabled",
+		"cpu", "vector", "tag", "task_pid", "preempt_count", "irqs_disabled",
 		"hardirq", "serving_softirq", "in_task", "in_nmi", "rcu_watching",
 		"hardirq_stack_inuse", "rcu_preempt_depth",
 		"lockdep_hardirq_context", "lockdep_softirq_context",
@@ -298,45 +300,74 @@ for (cpu, event_index), phases in sorted(wrapper_snapshots.items()):
 			errors.append("wrapper context did not return to its entry state: " + key)
 	for snapshot in (entry, exit_snapshot):
 		for key, expected in {
-			"irqs_disabled": True, "hardirq": False,
-			"serving_softirq": False, "in_task": True, "in_nmi": False,
-			"rcu_watching": True, "hardirq_stack_inuse": False,
+			"irqs_disabled": True, "in_nmi": False,
+			"rcu_watching": True,
 		}.items():
 			if snapshot.get(key) != expected:
 				errors.append("wrapper boundary has unexpected context: " + key)
 		if snapshot.get("lockdep_configured") and (
-				snapshot.get("lockdep_hardirq_context", -1) != 0 or
 				snapshot.get("lockdep_hardirqs_enabled", -1) != 0):
-			errors.append("lockdep did not report the outer task-context boundary")
+			errors.append("lockdep did not report IRQs disabled at wrapper boundary")
 	wrapper_events.append({"cpu": cpu, "event": event_index,
-			       "entry": entry, "exit": exit_snapshot})
+			       "tag": entry["tag"], "entry": entry,
+			       "exit": exit_snapshot})
 
-expected_wrapper_vectors = {
-	int(summary.get("owner_cpu", -1)): [251, 252],
-	int(summary.get("observer_cpu", -1)): [252],
+expected_wrapper_tags = {
+	int(summary.get("owner_cpu", -1)): {1: 251, 2: 252},
+	int(summary.get("observer_cpu", -1)): {2: 252},
 }
-wrapper_vectors_valid = set(wrapper_reports) == set(expected_wrapper_vectors)
-if not wrapper_vectors_valid:
+wrapper_callbacks_correlated = set(wrapper_reports) == set(expected_wrapper_tags)
+if not wrapper_callbacks_correlated:
 	errors.append("wrapper reports do not match the expected target CPUs")
-for cpu, expected_vectors in expected_wrapper_vectors.items():
+for cpu, expected_tags in expected_wrapper_tags.items():
 	report = wrapper_reports.get(cpu)
 	if report is None:
 		errors.append("missing wrapper report for CPU " + str(cpu))
-		wrapper_vectors_valid = False
+		wrapper_callbacks_correlated = False
 		continue
 	if report.get("overflow") != 0:
 		errors.append("wrapper event buffer overflowed on CPU " + str(cpu))
-		wrapper_vectors_valid = False
-	if report.get("count") != len(expected_vectors):
-		errors.append("unexpected wrapper event count on CPU " + str(cpu))
-		wrapper_vectors_valid = False
-	actual_vectors = [event["entry"]["vector"] for event in wrapper_events if event["cpu"] == cpu]
-	if actual_vectors != expected_vectors:
-		errors.append("unexpected wrapper vector sequence on CPU " + str(cpu))
-		wrapper_vectors_valid = False
+		wrapper_callbacks_correlated = False
 	if report.get("cpu") != cpu:
 		errors.append("wrapper report CPU field mismatch")
-		wrapper_vectors_valid = False
+		wrapper_callbacks_correlated = False
+	cpu_events = [event for event in wrapper_events if event["cpu"] == cpu]
+	if report.get("count") != len(cpu_events) or report.get("count", 0) > 8:
+		errors.append("wrapper report count does not match retained events on CPU " + str(cpu))
+		wrapper_callbacks_correlated = False
+	if [event["event"] for event in cpu_events] != list(range(len(cpu_events))):
+		errors.append("wrapper event indices are not contiguous on CPU " + str(cpu))
+		wrapper_callbacks_correlated = False
+	for event in cpu_events:
+		if event["entry"]["vector"] not in {251, 252}:
+			errors.append("unexpected call-function vector on CPU " + str(cpu))
+			wrapper_callbacks_correlated = False
+		if event["tag"] != 0 and event["tag"] not in expected_tags:
+			errors.append("unexpected callback tag on CPU " + str(cpu))
+			wrapper_callbacks_correlated = False
+		if event["tag"] != 0 and event["entry"]["vector"] != expected_tags.get(event["tag"]):
+			errors.append("callback tag does not match its call-function vector")
+			wrapper_callbacks_correlated = False
+		if event["tag"] != 0:
+			for snapshot in (event["entry"], event["exit"]):
+				for key, expected in {
+					"hardirq": False, "serving_softirq": False,
+					"in_task": True, "hardirq_stack_inuse": False,
+				}.items():
+					if snapshot.get(key) != expected:
+						errors.append("tagged wrapper event has unexpected outer context: " + key)
+						wrapper_callbacks_correlated = False
+				if snapshot.get("lockdep_configured") and \
+						snapshot.get("lockdep_hardirq_context", -1) != 0:
+					errors.append("tagged wrapper event is not in lockdep task context")
+					wrapper_callbacks_correlated = False
+	for tag, expected_vector in expected_tags.items():
+		matches = [event for event in cpu_events if event["tag"] == tag and
+			   event["entry"]["vector"] == expected_vector]
+		if len(matches) != 1:
+			errors.append("expected exactly one tagged callback on CPU " + str(cpu) +
+				      " for tag " + str(tag))
+			wrapper_callbacks_correlated = False
 
 kernel_config = Path(os.path.join(kdir, ".config"))
 config_text = kernel_config.read_text() if kernel_config.is_file() else ""
@@ -425,7 +456,7 @@ if failure_lines:
 release_path = os.path.join(kdir, "include/config/kernel.release")
 kernel_release = Path(release_path).read_text().strip() if os.path.isfile(release_path) else None
 report = {
-	"schema": "lixnu-test-ipi-progress-v3",
+	"schema": "lixnu-test-ipi-progress-v4",
 	"result": "pass" if not errors else "fail",
 	"execution": {
 		"guest": "disposable Linux x86_64 v6.12",
@@ -447,6 +478,7 @@ report = {
 		"kernel_image_sha256": sha256(kernel),
 		"mediation_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/0002-lixnu-test-mediation.patch")),
 		"wrapper_audit_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch")),
+		"wrapper_tags_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/0007-lixnu-test-ipi-wrapper-tags.patch")),
 		"probe_source_sha256": sha256(os.path.join(repo, "tests/x86_64/kernel-ipi-progress/lixnu_ipi_progress_probe.c")),
 		"test_harness_sha256": sha256(os.path.join(repo, "tests/x86_64/test-kernel-ipi-progress-vm.sh")),
 		"serial_log_sha256": sha256(log_path),
@@ -475,14 +507,14 @@ report = {
 		),
 		"wrapper_entry_exit_selected_context_fields_match": bool(wrapper_events) and all(
 			all(event["entry"].get(key) == event["exit"].get(key) for key in (
-				"vector", "cpu", "task_pid", "preempt_count", "irqs_disabled",
+				"vector", "tag", "cpu", "task_pid", "preempt_count", "irqs_disabled",
 				"hardirq", "serving_softirq", "in_task", "in_nmi", "rcu_watching",
 				"hardirq_stack_inuse", "rcu_preempt_depth",
 				"lockdep_hardirq_context", "lockdep_softirq_context",
 				"lockdep_hardirqs_enabled", "lockdep_softirqs_enabled",
 			)) for event in wrapper_events
 		),
-		"single_and_generic_vectors_observed_on_expected_cpus": wrapper_vectors_valid,
+		"test_callbacks_correlated_to_linux_wrappers": wrapper_callbacks_correlated,
 		"x86_fred_disabled": x86_fred_disabled,
 		"kernel_config_supports_three_vcpus": configured_nr_cpus == 4,
 		"linux_guest_poweroff_observed": powerdown,
@@ -490,6 +522,7 @@ report = {
 	"errors": errors,
 	"limitations": [
 		"Wrapper snapshots describe normal Linux v6.12 call-function IDT wrappers in a disposable QEMU TCG guest; entry is after irqentry_enter accounting and exit is before irqentry_exit.",
+		"Opt-in per-CPU tags correlate the test callbacks with their Linux wrapper snapshots in this fixture only; untagged wrapper samples are retained as background traffic.",
 		"The wrapper hooks do not prove pre-IPI state or post-iret return to baseline, and they do not cover the FRED path.",
 		"This does not exercise the TLB bridge, enter XNU, or establish host recovery or physical Intel/AMD support.",
 		"The stack pointer is a point sample, not a historical stack high-water, budget, or headroom measurement.",

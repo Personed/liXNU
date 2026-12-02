@@ -97,8 +97,15 @@ tests/x86_64/exception-recovery/test-vm.sh /path/to/x86_64/kernel-headers
 The fixture-based recovery packager test needs `qemu-img`, `sgdisk` (from `gdisk`), and `mformat`, `mmd`, `mcopy`,
 and `mdir` (from `mtools`), plus Python 3 for plist preflight. It builds sparse 4 GiB images from synthetic OpenCore
 and Recovery files, checks the GPT EFI partition and FAT32 sector count against each other, and verifies that the AMD
-reporter kext is present and enabled. It checks that the generated recovery image has mode `0600` and verifies the
-copied file contents for both supported Recovery pair names. It does not download or commit Apple recovery data.
+reporter kext is present, enabled, and has the pinned `Contents/Info.plist`; it also checks that the enabled HFS+
+driver in `config.plist` is the file included in the EFI tree. The `Info.plist` fixture is copied unmodified from the
+[OpenCore Legacy Patcher archive at commit `b36abba19ce8494ae0e3e036df23b960ed61e56c`](https://raw.githubusercontent.com/dortania/OpenCore-Legacy-Patcher/b36abba19ce8494ae0e3e036df23b960ed61e56c/payloads/Kexts/Misc/AppleMCEReporterDisabler-v1.0.0.zip)
+(SHA-256
+`79fb8659a4e8776fb3c8706d3e54e6f212579fb863d3823241ba0eca8ecb2a78`); the fixture SHA-256 is
+`597ee9b2c34ef29bc6b9c2774c2e0c41e2a7847e6a99bdad595072c0961f4253`. The test changes a metadata field while
+preserving bundle ID/version and verifies that packaging rejects the altered plist. It checks that the generated
+recovery image has mode `0600` and verifies copied file contents for both supported Recovery pair names. It does not
+download or commit Apple recovery data or the full kext payload.
 `test-create-install-disk.sh` uses a fake `qemu-img` to verify private permissions,
 destination no-clobber behavior, symlink rejection, and atomic publication under
 concurrent file and symlink races; it does not require QEMU or allocate a guest disk.

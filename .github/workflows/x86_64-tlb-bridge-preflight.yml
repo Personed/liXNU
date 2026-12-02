@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: x86_64 Linux TLB bridge ABI preflight (compile only)
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/x86_64/tlb-bridge-preflight/**'
+      - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
+      - 'patches/linux/x86_64/0001-bounded-boot-reservation.patch'
+      - 'patches/linux/x86_64/0004-lixnu-tlb-bridge-preflight.patch'
+      - '.github/workflows/x86_64-tlb-bridge-preflight.yml'
+  pull_request:
+    paths:
+      - 'tests/x86_64/tlb-bridge-preflight/**'
+      - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
+      - 'patches/linux/x86_64/0001-bounded-boot-reservation.patch'
+      - 'patches/linux/x86_64/0004-lixnu-tlb-bridge-preflight.patch'
+      - '.github/workflows/x86_64-tlb-bridge-preflight.yml'
+
+jobs:
+  linux-612-tlb-bridge-abi-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned kernel build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc bison flex libelf-dev libssl-dev
+      - name: Fetch and verify pinned Linux v6.12 source
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/linux-6.12.tar.gz" https://github.com/torvalds/linux/archive/refs/tags/v6.12.tar.gz
+          echo 'c148131ddf77ec5252eb1067cad8ed62b498c4bee79cc46b44659f2348cbd494  '"$RUNNER_TEMP/linux-6.12.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/linux-6.12"
+          tar -xzf "$RUNNER_TEMP/linux-6.12.tar.gz" -C "$RUNNER_TEMP"
+      - name: Build compile-only ABI preflight
+        env:
+          LIXNU_TEST_KERNEL_ENABLE_CONFIG: DEBUG_KERNEL DEBUG_PAGEALLOC DEBUG_ENTRY CPU_MITIGATIONS MITIGATION_PAGE_TABLE_ISOLATION PROVE_LOCKING TRACE_IRQFLAGS MITIGATION_CALL_DEPTH_TRACKING MITIGATION_RETHUNK OBJTOOL NOINSTR_VALIDATION
+          KCFLAGS: -fstack-usage
+        run: |
+          set -o pipefail
+          bash tests/x86_64/build-boot-reserve-test-kernel.sh             "$RUNNER_TEMP/linux-6.12" "$RUNNER_TEMP/linux-build"             "$GITHUB_WORKSPACE/patches/linux/x86_64/0004-lixnu-tlb-bridge-preflight.patch"             2>&1 | tee "$RUNNER_TEMP/tlb-bridge-preflight-build.log"
+      - name: Collect linked compile artifacts
+        run: |
+          mkdir -p preflight-artifacts
+          bash tests/x86_64/tlb-bridge-preflight/collect-artifacts.sh             "$RUNNER_TEMP/linux-build" "$GITHUB_WORKSPACE/preflight-artifacts"
+          cp "$RUNNER_TEMP/tlb-bridge-preflight-build.log" preflight-artifacts/
+          sha256sum "$RUNNER_TEMP/linux-6.12.tar.gz"             "$GITHUB_WORKSPACE/patches/linux/x86_64/0004-lixnu-tlb-bridge-preflight.patch"             > preflight-artifacts/input-hashes.sha256
+          gcc --version | head -n 1 > preflight-artifacts/compiler.txt
+      - name: Upload compile-only evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86_64-tlb-bridge-preflight
+          path: preflight-artifacts/
+          if-no-files-found: error

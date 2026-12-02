@@ -194,7 +194,9 @@
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
       "lower_rejected_record": {
         "record_id": "REPLACE-WITH-LOWER-REJECTION-RECORD-ID",
@@ -205,7 +207,9 @@
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
       "evidence": [],
       "rationale": "",
@@ -222,7 +226,9 @@
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
       "lower_rejected_record": {
         "record_id": "REPLACE-WITH-LOWER-REJECTION-RECORD-ID",
@@ -233,7 +239,9 @@
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
       "evidence": [],
       "rationale": "",
@@ -250,7 +258,9 @@
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
       "lower_rejected_record": {
         "record_id": "REPLACE-WITH-LOWER-REJECTION-RECORD-ID",
@@ -261,7 +271,9 @@
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
       "evidence": [],
       "rationale": "",

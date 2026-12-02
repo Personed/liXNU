@@ -198,10 +198,19 @@ the no-owner `-ENOSYS` fallback while the test module was loaded. It also
 exercised controlled faults and module unload.
 
 These purpose-built test-kernel hooks do not prove production CPU ownership or
-Linux IPI/TLB progress and quiescence while a CPU is ceded. They also do not
-prove host-state transfer, address-space composition, XNU entry/return,
+general Linux IPI/TLB progress and quiescence while a CPU is ceded. They also
+do not prove host-state transfer, address-space composition, XNU entry/return,
 production fault recovery or shutdown, a match to Tahoe 26.7.3's target XNU
 source, or either physical Intel or AMD profile.
+
+PR [#406](https://github.com/Personed/liXNU/pull/406) separately probes one
+Linux v6.12 synchronous kernel-range TLB flush in a disposable QEMU guest. It
+observes either call-function vector pending in the target's local APIC IRR,
+then confirms the remote callback completes after the test restores local
+interrupts. This narrows uncertainty about that specific `vfree()` path; it
+does not test `native_flush_tlb_multi()`, keep a Linux service path active
+under XNU, or prove progress for a ceded CPU. The Linux progress gate remains
+open.
 
 ## Decision requested by this proposal
 

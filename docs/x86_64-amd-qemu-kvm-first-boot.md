@@ -20,6 +20,9 @@ that target.
   `CPU_MODEL=host` by default.
 - The CPU feature floor checked by the launcher: SSE4.2, AVX, FMA, MOVBE,
   POPCNT, LZCNT (`lzcnt` or `abm`), BMI1, AVX2 and BMI2.
+- Check the CPU family against the pinned AMD_Vanilla source below. That
+  revision lists families 15h, 16h, 17h, and 19h; meeting the feature floor
+  alone does not establish AMD patch support for another family.
 - QEMU 10 or newer, `qemu-img`, OVMF 4 MiB firmware, `flock`, `sgdisk` from
   `gdisk`, and `mtools` (`mformat`, `mmd`, `mcopy`, and `mdir`).
 - A graphical Linux session for the default GTK display. `QEMU_DISPLAY=sdl` can
@@ -56,9 +59,9 @@ qemu-system-x86_64 --version
 test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
 ```
 
-Record the CPU vendor/model, Linux kernel, QEMU version, available host RAM,
-and whether the Linux host itself is running on bare metal. `/dev/kvm` access
-alone does not distinguish a physical PC from a nested VM.
+Record the CPU vendor/family/model, Linux kernel, QEMU version, available host
+RAM, and whether the Linux host itself is running on bare metal. `/dev/kvm`
+access alone does not distinguish a physical PC from a nested VM.
 
 ## Download Apple's recovery image
 
@@ -109,22 +112,25 @@ For the AMD guest, pin the AMD kernel patch source at commit
 [README](https://github.com/AMD-OSX/AMD_Vanilla/blob/eaf52ef292abf4ebec899df6d48626569ba50cc6/README.md)
 and [`patches.plist`](https://github.com/AMD-OSX/AMD_Vanilla/blob/eaf52ef292abf4ebec899df6d48626569ba50cc6/patches.plist).
 The README lists Tahoe 26 and states that `ProvideCurrentCpuInfo` is required.
-Apply the AMD patch entries that cover Darwin kernel version 25, set
-`Kernel -> Quirks -> ProvideCurrentCpuInfo` to `true`, and change the AMD core
-count patch replacement to match the cores exposed to the macOS guest. Keep the
-other patch fields and version limits from the pinned source; do not enable
-Intel-only patches. Follow that pinned README for AMD generation-specific
-requirements, including its Zen 4 IOPCIFamily note.
+Apply the AMD patch entries that cover Darwin kernel version 25 and set
+`Kernel -> Quirks -> ProvideCurrentCpuInfo` to `true`. The default launcher
+profile exposes four guest cores (`CPUS=4`); set the Darwin 25 core-count
+replacement to `BA 04 00 00 00`. If you change the vCPU topology, use the guest's
+physical core count, not the host's SMT thread count. Keep the other patch
+fields and version limits from the pinned source; do not enable Intel-only
+patches. Follow that pinned README for AMD generation-specific requirements,
+including its Zen 4 IOPCIFamily note.
 
 For this AMD desktop guest, use `MacPro7,1` in `PlatformInfo -> Generic ->
 SystemProductName` and generate unique SMBIOS values for this VM. The board ID
 passed to `macrecovery.py` selects Apple's recovery download; it does not have
-to match the guest's SMBIOS model. Dortania's AMD guide uses `MacPro7,1` for
-AMD desktop systems, and its SMBIOS notes caution against iMac models that
-expect an iGPU on AMD systems. Tahoe supports the 2019 Mac Pro model. This
-virtual VGA profile still does not test GPU acceleration. Do not copy another
-machine's serial values. Keep the QEMU-provided Apple SMC device and do not add
-an SMC key to `config.plist`.
+to match the guest's SMBIOS model. The [Dortania AMD guide](https://dortania.github.io/OpenCore-Install-Guide/AMD/zen.html)
+uses `MacPro7,1` for its AMD desktop example; its [SMBIOS guidance](https://dortania.github.io/OpenCore-Install-Guide/extras/smbios-support.html)
+cautions AMD/iGPU-less systems against iMac models that expect an iGPU. The
+[Tahoe notes](https://dortania.github.io/OpenCore-Install-Guide/extras/tahoe.html)
+list the 2019 Mac Pro as supported. This virtual VGA profile still does not
+test GPU acceleration. Do not copy another machine's serial values. Keep the
+QEMU-provided Apple SMC device and do not add an SMC key to `config.plist`.
 Create the EFI folder from the release files and install the configured plist:
 
 ```sh

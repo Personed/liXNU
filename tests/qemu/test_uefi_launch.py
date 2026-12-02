@@ -68,7 +68,9 @@ class UefiLaunchTest(unittest.TestCase):
             with mock.patch("shutil.which", return_value="qemu-system-aarch64"):
                 with mock.patch(
                     "subprocess.run",
-                    side_effect=subprocess.TimeoutExpired("qemu-system-aarch64 -L help", 15),
+                    side_effect=subprocess.TimeoutExpired(
+                        "qemu-system-aarch64 -L help", 15
+                    ),
                 ) as run:
                     with self.assertRaisesRegex(
                         AssertionError, "QEMU firmware discovery did not finish"
@@ -201,7 +203,11 @@ class UefiLaunchTest(unittest.TestCase):
             vm_dir = Path(directory)
             disk = vm_dir / "guest.qcow2"
             firmware_vars = vm_dir / "guest-vars.fd"
-            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(disk), "1G"], timeout=30, check=True)
+            subprocess.run(
+                ["qemu-img", "create", "-q", "-f", "qcow2", str(disk), "1G"],
+                timeout=30,
+                check=True,
+            )
             firmware_vars.write_bytes(firmware_vars_template.read_bytes())
 
             command = [

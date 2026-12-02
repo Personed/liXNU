@@ -1,0 +1,227 @@
+{
+  "schema_version": "1.0",
+  "campaign_id": "REPLACE-WITH-PAIRED-INTEL-AMD-CAMPAIGN-ID",
+  "record_id": "REPLACE-WITH-UNIQUE-MACHINE-RUN-ID",
+  "machine": {
+    "asset_alias": "REPLACE-WITH-PSEUDONYMOUS-HOST-ID",
+    "vendor": "intel",
+    "cpu_model": "",
+    "cpu_family": null,
+    "cpu_model_number": null,
+    "cpu_stepping": null,
+    "microcode": null,
+    "physical_confirmation": {
+      "status": "pending",
+      "verifier_role": "",
+      "independent_of_executor": false,
+      "evidence": []
+    }
+  },
+  "independent_review": {
+    "status": "pending",
+    "reviewer_role": "",
+    "independent_of_executor": false,
+    "evidence": []
+  },
+  "host_profiles": {
+    "before_artifact": {
+      "status": "pending",
+      "captured_at_utc": null,
+      "uri": null,
+      "sha256": null,
+      "evidence": []
+    },
+    "at_native_boot": {
+      "status": "pending",
+      "captured_at_utc": null,
+      "uri": null,
+      "sha256": null,
+      "evidence": []
+    }
+  },
+  "runtime_cpu_assignment": {
+    "status": "pending",
+    "selected_logical_cpus": [],
+    "workers": [],
+    "evidence": []
+  },
+  "linux_kernel": {
+    "distribution": "",
+    "release": "",
+    "build_string": "",
+    "source_revision": null,
+    "headers_release": "",
+    "headers_sha256": null,
+    "config_source": "",
+    "config_sha256": null,
+    "config_matches_running_kernel": "unknown",
+    "page_size_bytes": null,
+    "compiler_identity": "",
+    "compiler_version": "",
+    "kbuild_version": "",
+    "build_manifest_evidence": []
+  },
+  "tahoe_xnu": {
+    "macos_version": "26.7.3",
+    "build": "25G342",
+    "source_revision": null,
+    "source_uri": null,
+    "source_tree_sha256": null,
+    "source_evidence": [],
+    "kernel_artifact_name": null,
+    "kernel_artifact_uri": null,
+    "kernel_artifact_sha256": null,
+    "artifact_evidence": []
+  },
+  "build_artifacts": {
+    "fki": {
+      "source_commit": null,
+      "artifact_name": null,
+      "artifact_uri": null,
+      "artifact_sha256": null,
+      "build_manifest_evidence": []
+    },
+    "xnu_module": {
+      "source_commit": null,
+      "artifact_name": null,
+      "artifact_uri": null,
+      "artifact_sha256": null,
+      "build_manifest_evidence": []
+    },
+    "machine_layer": {
+      "source_commit": null,
+      "artifact_name": null,
+      "artifact_uri": null,
+      "artifact_sha256": null,
+      "build_manifest_evidence": []
+    }
+  },
+  "memory": {
+    "installed_ram_bytes": null,
+    "installed_ram_evidence": [],
+    "before_artifact": {
+      "mem_total_kib": null,
+      "mem_available_kib": null,
+      "captured_at_utc": null,
+      "evidence": []
+    },
+    "at_native_boot": {
+      "mem_total_kib": null,
+      "mem_available_kib": null,
+      "captured_at_utc": null,
+      "evidence": []
+    },
+    "memory_limit_boot_arguments": [],
+    "firmware_reservations_bytes": null,
+    "firmware_reservation_evidence": [],
+    "fki_carveout": {
+      "status": "pending",
+      "base_physical_address": null,
+      "size_bytes": null,
+      "ownership_description": "",
+      "evidence": []
+    },
+    "xnu_managed_memory_bytes": null,
+    "evidence": []
+  },
+  "stages": {
+    "preflight": {
+      "status": "pending",
+      "evidence": [],
+      "notes": ""
+    },
+    "hosted_xnu_boot_marker": {
+      "status": "pending",
+      "evidence": [],
+      "notes": ""
+    },
+    "guest_initiated_shutdown": {
+      "status": "pending",
+      "evidence": [],
+      "notes": ""
+    },
+    "module_unload": {
+      "status": "pending",
+      "evidence": [],
+      "notes": ""
+    },
+    "post_run_linux_host_integrity": {
+      "status": "pending",
+      "evidence": [],
+      "notes": ""
+    }
+  },
+  "overall_status": "pending",
+  "overall_evidence": [],
+  "floor_assessments": {
+    "cpu": {
+      "status": "pending",
+      "upper_passing_record": {
+        "record_id": "",
+        "status": "pending",
+        "uri": null,
+        "sha256": null,
+        "expected_gate": "",
+        "observed_gate": ""
+      },
+      "lower_rejected_record": {
+        "record_id": "",
+        "status": "pending",
+        "uri": null,
+        "sha256": null,
+        "expected_gate": "",
+        "observed_gate": ""
+      },
+      "one_resource_varied": false,
+      "evidence": [],
+      "rationale": ""
+    },
+    "ram": {
+      "status": "pending",
+      "upper_passing_record": {
+        "record_id": "",
+        "status": "pending",
+        "uri": null,
+        "sha256": null,
+        "expected_gate": "",
+        "observed_gate": ""
+      },
+      "lower_rejected_record": {
+        "record_id": "",
+        "status": "pending",
+        "uri": null,
+        "sha256": null,
+        "expected_gate": "",
+        "observed_gate": ""
+      },
+      "one_resource_varied": false,
+      "evidence": [],
+      "rationale": ""
+    },
+    "linux_kernel": {
+      "status": "pending",
+      "upper_passing_record": {
+        "record_id": "",
+        "status": "pending",
+        "uri": null,
+        "sha256": null,
+        "expected_gate": "",
+        "observed_gate": ""
+      },
+      "lower_rejected_record": {
+        "record_id": "",
+        "status": "pending",
+        "uri": null,
+        "sha256": null,
+        "expected_gate": "",
+        "observed_gate": ""
+      },
+      "one_resource_varied": false,
+      "evidence": [],
+      "rationale": ""
+    }
+  },
+  "limitations": [
+    "No physical run is included. All statuses remain pending; this template does not claim x86 support or a measured resource floor."
+  ]
+}

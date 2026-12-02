@@ -427,6 +427,24 @@ for phase, snapshot in snapshots.items():
 owner_before = snapshots.get("owner_before", {})
 owner_irq_off = snapshots.get("owner_irq_off", {})
 owner_after = snapshots.get("owner_after", {})
+owner_cpu = summary.get("owner_cpu")
+owner_pid = summary.get("owner_pid")
+owner_preempt_baseline = owner_before.get("preempt_count")
+if not isinstance(owner_cpu, int) or not isinstance(owner_pid, int) or \
+		owner_pid <= 0 or not isinstance(owner_preempt_baseline, int):
+	errors.append("missing owner identity or preempt_count baseline for wrapper audit")
+	wrapper_callbacks_correlated = False
+else:
+	for event in wrapper_events:
+		if event["cpu"] != owner_cpu or event["tag"] not in {1, 2}:
+			continue
+		for snapshot in (event["entry"], event["exit"]):
+			if snapshot.get("task_pid") != owner_pid:
+				errors.append("tagged owner wrapper ran in a task other than owner_pid")
+				wrapper_callbacks_correlated = False
+			if snapshot.get("preempt_count") != owner_preempt_baseline + 1:
+				errors.append("tagged owner wrapper preempt_count is not baseline plus one")
+				wrapper_callbacks_correlated = False
 callback_snapshots = [
 	snapshots[phase]
 	for phase in ("callback_entry", "callback_exit")

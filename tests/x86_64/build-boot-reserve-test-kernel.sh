@@ -16,6 +16,25 @@ if [[ $# == 3 ]]; then
   additional_patch=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
   test -f "$additional_patch"
 fi
+# A workflow may opt into extra Kconfig symbols without changing the default
+# disposable-kernel profile used by existing callers.
+config_enable_args=(
+  -e 64BIT -e BLK_DEV_INITRD -e RD_GZIP -e BINFMT_ELF -e BINFMT_SCRIPT
+  -e MODULES -e MODULE_UNLOAD -e TTY -e SERIAL_8250 -e SERIAL_8250_CONSOLE
+  -e FW_LOADER -e CRYPTO -e CRYPTO_SHA256 -e CRYPTO_LIB_SHA256
+  -e NET -e NETDEVICES -e ETHERNET
+  -e PRINTK -e SYSFS -e PROC_FS -e DEVTMPFS -e TMPFS -e KALLSYMS -e SMP -e ACPI -e PCI
+)
+if [[ -n ${LIXNU_TEST_KERNEL_ENABLE_CONFIG:-} ]]; then
+  read -r -a extra_config <<< "$LIXNU_TEST_KERNEL_ENABLE_CONFIG"
+  for symbol in "${extra_config[@]}"; do
+    if [[ ! $symbol =~ ^[A-Z][A-Z0-9_]*$ || $symbol == CONFIG_* ]]; then
+      echo "invalid Kconfig symbol in LIXNU_TEST_KERNEL_ENABLE_CONFIG: $symbol" >&2
+      exit 2
+    fi
+    config_enable_args+=(-e "$symbol")
+  done
+fi
 
 # These files pin the early-boot call order and memblock API used by the patch.
 # CI additionally verifies the complete upstream source archive digest.
@@ -34,13 +53,17 @@ SUMS
 )
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig
 "$source_dir/scripts/config" --file "$build_dir/.config" \
-  -e 64BIT -e BLK_DEV_INITRD -e RD_GZIP -e BINFMT_ELF -e BINFMT_SCRIPT \
-  -e MODULES -e MODULE_UNLOAD -e TTY -e SERIAL_8250 -e SERIAL_8250_CONSOLE \
-  -e FW_LOADER -e CRYPTO -e CRYPTO_SHA256 -e CRYPTO_LIB_SHA256 \
-  -e NET -e NETDEVICES -e ETHERNET \
-  -e PRINTK -e SYSFS -e PROC_FS -e DEVTMPFS -e TMPFS -e KALLSYMS -e SMP -e ACPI -e PCI \
+  "${config_enable_args[@]}" \
   --set-str LOCALVERSION -lixnutest -d LOCALVERSION_AUTO
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 olddefconfig
+if [[ -n ${LIXNU_TEST_KERNEL_ENABLE_CONFIG:-} ]]; then
+  for symbol in "${extra_config[@]}"; do
+    if ! grep -Fxq "CONFIG_${symbol}=y" "$build_dir/.config"; then
+      echo "requested Kconfig symbol was not enabled: CONFIG_${symbol}" >&2
+      exit 1
+    fi
+  done
+fi
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
 if (( jobs > 8 )); then jobs=8; fi
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 -j"$jobs" bzImage modules

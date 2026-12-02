@@ -2,10 +2,7 @@ diff --git a/arch/x86/Kconfig b/arch/x86/Kconfig
 index 7b9a7e8..efbdbaa 100644
 --- a/arch/x86/Kconfig
 +++ b/arch/x86/Kconfig
-@@ -37,6 +37,15 @@ config X86_64
- 	select ZONE_DMA32
- 	select EXECMEM if DYNAMIC_FTRACE
- 
+@@ -39,0 +40,9 @@
 +config LIXNU_TEST_IPI_WRAPPER_AUDIT
 +	bool "Disposable Linux call-function IPI wrapper audit"
 +	depends on X86_64 && SMP && MODULES
@@ -15,17 +12,11 @@ index 7b9a7e8..efbdbaa 100644
 +	  wrapper boundaries. This is for disposable test kernels only and does
 +	  not validate an external interrupt bridge or another operating system.
 +
- config FORCE_DYNAMIC_FTRACE
- 	def_bool y
- 	depends on X86_32
 diff --git a/arch/x86/include/asm/idtentry.h b/arch/x86/include/asm/idtentry.h
 index ad5c68f..84f68be 100644
 --- a/arch/x86/include/asm/idtentry.h
 +++ b/arch/x86/include/asm/idtentry.h
-@@ -10,6 +10,25 @@
- #ifndef __ASSEMBLY__
- #include <linux/entry-common.h>
- #include <linux/hardirq.h>
+@@ -12,0 +13,19 @@
 +#ifdef CONFIG_LIXNU_TEST_IPI_WRAPPER_AUDIT
 +#include <linux/lixnu_test_ipi_wrapper_audit.h>
 +#include <asm/irq_vectors.h>
@@ -45,19 +36,10 @@ index ad5c68f..84f68be 100644
 +#define LIXNU_TEST_IPI_WRAPPER_AUDIT_ENTER(func) do { } while (0)
 +#define LIXNU_TEST_IPI_WRAPPER_AUDIT_EXIT(func) do { } while (0)
 +#endif
- 
- #include <asm/irq_stack.h>
- 
-@@ -259,7 +278,9 @@ __visible noinstr void func(struct pt_regs *regs)			\
- 									\
- 	kvm_set_cpu_l1tf_flush_l1d();                                   \
- 	instrumentation_begin();					\
+@@ -261,0 +262,1 @@
 +	LIXNU_TEST_IPI_WRAPPER_AUDIT_ENTER(func);		\
- 	instr_##func (regs);						\
+@@ -262,0 +264,1 @@
 +	LIXNU_TEST_IPI_WRAPPER_AUDIT_EXIT(func);		\
- 	instrumentation_end();						\
- 	irqentry_exit(regs, state);					\
- }									\
 diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
 index f791898..6449492 100644
 --- a/arch/x86/kernel/Makefile

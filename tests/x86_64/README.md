@@ -87,11 +87,17 @@ loads the supplied `fki.ko`. The default runner command below builds its own FKI
 
 ```sh
 bash tests/x86_64/test-launcher.sh
+bash tests/x86_64/test-prepare-recovery-disk.sh
 bash tests/x86_64/test-tcg-smoke.sh
 tests/x86_64/tcg-smoke.sh /path/to/x86_64/vmlinuz /path/to/initrd.cpio.gz
 tests/x86_64/test-boundary-probe-vm.sh /path/to/x86_64/kernel-headers
 tests/x86_64/exception-recovery/test-vm.sh /path/to/x86_64/kernel-headers
 ```
+
+The launcher contract covers the `INSTALL_DISK` QEMU arguments and rejects an install target that aliases the boot
+source or its managed overlay. The Recovery disk packer integration test uses fixture EFI and Recovery files and needs
+`qemu-img`, `sgdisk` (`gdisk` package), and `mtools`; it checks the GPT partition bounds, the FAT32 volume size, and
+the copied files. GitHub Actions installs these tools for the test.
 
 The smoke initramfs must print `XNU_LINUX_TCG_BOOTED` on its serial console and shut down before the timeout. TCG boots
 only a disposable Linux guest; it does not demonstrate macOS boot, KVM, Intel/AMD compatibility or useful performance.

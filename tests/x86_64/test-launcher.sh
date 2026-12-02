@@ -293,6 +293,51 @@ grep -Fq "osk = \"$SMC_KEY\"" "$QEMU_SMC_CONFIG_LOG" || fail 'temporary SMC conf
 
 [[ "$SOURCE_BEFORE" == "$(sha256sum -- "$DISK" | awk '{print $1}')" ]] || fail 'source disk was modified'
 
+# INSTALL_DISK is a separate, directly writable target. Exercise QEMU's
+# argument encoding with a path that contains both spaces and commas.
+INSTALL_DISK="$FIXTURE_DIR/install target,comma.qcow2"
+printf 'disposable install target\n' >"$INSTALL_DISK"
+INSTALL_DISK_BEFORE="$(sha256sum -- "$INSTALL_DISK" | awk '{print $1}')"
+INSTALL_LAUNCH_OUTPUT="$TMP_DIR/install-target-launch.out"
+env "${BASE_ENV[@]}" "INSTALL_DISK=$INSTALL_DISK" INSTALL_DISK_FORMAT=qcow2 \
+  ACCEL=tcg "$LAUNCHER" >"$INSTALL_LAUNCH_OUTPUT" 2>&1 || {
+  cat "$INSTALL_LAUNCH_OUTPUT" >&2
+  fail 'valid INSTALL_DISK launch failed'
+}
+python3 - "$QEMU_LOG" "$INSTALL_DISK" <<'PY'
+from pathlib import Path
+import sys
+
+args = [arg.decode() for arg in Path(sys.argv[1]).read_bytes().split(b"\0") if arg]
+install_disk = str(Path(sys.argv[2]).resolve()).replace(",", ",,")
+expected_drive = f"file={install_disk},format=qcow2,if=none,id=disk1"
+assert expected_drive in args
+assert "ide-hd,drive=disk1,bus=sata.3" in args
+print("INSTALL_DISK QEMU argument contract passed")
+PY
+[[ "$INSTALL_DISK_BEFORE" == "$(sha256sum -- "$INSTALL_DISK" | awk '{print $1}')" ]] \
+  || fail 'fake QEMU changed the INSTALL_DISK fixture'
+
+# Reject the source and managed boot overlay even when a different path names
+# the same inode. These checks run before QEMU receives writable media.
+rm -f -- "$QEMU_LOG"
+SOURCE_HARDLINK="$TMP_DIR/source disk hardlink.raw"
+ln -- "$DISK" "$SOURCE_HARDLINK"
+expect_check_failure install_hardlink_to_source 'INSTALL_DISK must be a separate file from DISK' \
+  "INSTALL_DISK=$SOURCE_HARDLINK"
+
+MANAGED_BOOT_OVERLAY="$(find "$STATE_DIR" -maxdepth 1 -type f -name 'disk-*.qcow2' -print -quit)"
+[[ -n "$MANAGED_BOOT_OVERLAY" ]] || fail 'managed boot overlay was not created'
+MANAGED_OVERLAY_HARDLINK="$TMP_DIR/managed boot overlay hardlink.qcow2"
+ln -- "$MANAGED_BOOT_OVERLAY" "$MANAGED_OVERLAY_HARDLINK"
+expect_check_failure install_hardlink_to_overlay \
+  'INSTALL_DISK must be separate from the managed boot-disk overlay' \
+  "INSTALL_DISK=$MANAGED_OVERLAY_HARDLINK" "QEMU_IMG_BACKED_DISK=$MANAGED_BOOT_OVERLAY"
+expect_check_failure missing_install_disk 'INSTALL_DISK is not a readable and writable file' \
+  "INSTALL_DISK=$FIXTURE_DIR/missing install.qcow2"
+expect_check_failure invalid_install_format 'INSTALL_DISK_FORMAT must be raw or qcow2' \
+  "INSTALL_DISK=$INSTALL_DISK" INSTALL_DISK_FORMAT=vmdk
+
 rm -f -- "$QEMU_LOG"
 env "${BASE_ENV[@]}" ACCEL=tcg QEMU_HOLD_SECONDS=3 "$LAUNCHER" >"$TMP_DIR/launch-held.out" 2>&1 &
 HELD_LAUNCH_PID=$!

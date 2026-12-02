@@ -470,8 +470,8 @@ jobs:
           $reportPath = Join-Path $env:RUNNER_TEMP "puredarwin-tcg-boot-report.json"
           if (Test-Path $reportPath) {
             $report = Get-Content -Raw $reportPath | ConvertFrom-Json
-            $qemuProbeTimedOut = ($report.missing -contains "QEMU version probe") -and
-              ($report.error -like "QEMU version probe failed: unavailable (TimeoutExpired:*")
+            $qemuProbeTimedOut = ($report.result.missing_evidence -contains "QEMU version probe") -and
+              ($report.result.error -like "QEMU version probe failed: unavailable (TimeoutExpired:*")
             if ($qemuProbeTimedOut) {
               $message = "### Windows ARM64 TCG boot not attempted`n`n``qemu-system-aarch64.exe --version`` did not return within 60 seconds on this runner. The boot report and host diagnostics are retained as artifacts. This is an unavailable Windows QEMU preflight, not a guest boot pass; full TCG boot coverage remains on Linux and macOS."
               Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $message

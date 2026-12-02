@@ -71,7 +71,21 @@
     "kernel_artifact_name": null,
     "kernel_artifact_uri": null,
     "kernel_artifact_sha256": null,
-    "artifact_evidence": []
+    "artifact_evidence": [],
+    "pair_provenance": {
+      "status": "pending",
+      "owner_supplied": false,
+      "supplier_role": "",
+      "source_version": null,
+      "source_build": null,
+      "kernel_artifact_version": null,
+      "kernel_artifact_build": null,
+      "kdk_version": null,
+      "kdk_build": null,
+      "kdk_uri": null,
+      "kdk_sha256": null,
+      "evidence": []
+    }
   },
   "build_artifacts": {
     "fki": {
@@ -222,6 +236,7 @@
     }
   },
   "limitations": [
-    "No physical run is included. All statuses remain pending; this template does not claim x86 support or a measured resource floor."
+    "No physical run is included. All statuses remain pending; this template does not claim x86 support or a measured resource floor.",
+    "The exact owner-supplied XNU/KDK pair for Tahoe 26.7.3 (25G342) has not been verified; do not substitute XNU 26.5 / xnu-12377.121.6 with KDK 25F71."
   ]
 }

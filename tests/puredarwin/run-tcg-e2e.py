@@ -413,15 +413,26 @@ def main() -> int:
         )
         return 1
 
+    version_probe_timeout = 60 if os.name == "nt" else 15
     try:
         version = subprocess.run(
-            [qemu, "--version"], check=False, text=True, capture_output=True, timeout=15
+            [qemu, "--version"], check=False, text=True, capture_output=True,
+            timeout=version_probe_timeout,
         )
         version_text = version.stdout or version.stderr
         qemu_version = version_text.splitlines()[0] if version_text else f"unknown (exit {version.returncode})"
     except (OSError, subprocess.TimeoutExpired) as error:
         qemu_version = f"unavailable ({type(error).__name__}: {error})"
-    print(f"QEMU: {qemu_version}")
+    print(f"QEMU: {qemu_version}", flush=True)
+    if qemu_version.startswith("unavailable"):
+        error_message = f"QEMU version probe failed: {qemu_version}"
+        print(error_message, file=sys.stderr, flush=True)
+        save_boot_report(
+            args=args, host=host, qemu_version=qemu_version, input_hashes=input_hashes,
+            returncode=None, peak_rss_kib=None, timed_out=False,
+            missing=["QEMU version probe"], error=error_message,
+        )
+        return 1
 
     command = [
         qemu,

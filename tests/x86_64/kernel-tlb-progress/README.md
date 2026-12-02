@@ -37,10 +37,12 @@ test if they expire.
 After the IRQ-off window, the remote thread waits up to 30 seconds for `vfree()`
 completion. After `vfree()` returns, the owner separately waits up to 30 seconds
 for the remote worker to finish. Abort cleanup also waits up to 30 seconds
-before pinning the test module if a worker may still run. These bounds allow
-delayed QEMU host scheduling but do not turn a late or missing callback into a
-pass; expiry is a test failure. The owner has a 90-second overall completion
-limit, and the QEMU harness has a 180-second external timeout.
+before pinning the test module if a worker may still run. The abort-cleanup
+limit is 5 seconds; on expiry, the module leaves worker-owned memory intact and
+pins itself against unload. These bounds allow delayed QEMU host scheduling but
+do not turn a late or missing callback into a pass; expiry is a test failure.
+The owner has a 90-second overall completion limit, and the QEMU harness has a
+180-second external timeout.
 
 The workflow reports the QEMU host and guest profile separately: GitHub
 Actions Ubuntu 24.04, QEMU `q35`/TCG, CPU `max,+hypervisor`, two vCPUs, and 1

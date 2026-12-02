@@ -47,6 +47,8 @@ assert_image_layout() {
   [[ "$(stat -c '%s' -- "$image")" == 4294967296 ]] || fail "$label is not exactly 4 GiB"
   sgdisk --verify "$image" >/dev/null || fail "$label GPT verification failed"
   partition_info="$(sgdisk --info=1 "$image")" || fail "$label has no EFI partition"
+  grep -Fq 'Partition GUID code: C12A7328-F81F-11D2-BA4B-00A0C93EC93B' <<<"$partition_info" \
+    || fail "$label EFI partition has an unexpected GPT type"
   first_sector="$(awk -F: '/^First sector:/ {print $2}' <<<"$partition_info" | awk '{print $1}')"
   last_sector="$(awk -F: '/^Last sector:/ {print $2}' <<<"$partition_info" | awk '{print $1}')"
   partition_sectors="$(awk -F: '/^Partition size:/ {print $2}' <<<"$partition_info" | awk '{print $1}')"

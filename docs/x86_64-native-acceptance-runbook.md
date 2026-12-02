@@ -1,23 +1,25 @@
-# Native x86_64 hosted-XNU acceptance records (v1)
+# Native x86_64 hosted-XNU acceptance records (v1.1)
 
 This record captures one **physical Linux x86_64 machine** and one acceptance run. Create a separate record for each physical Intel and AMD machine; do not combine vendors or machines into one record. The campaign ID may link the pair. x86_64 stays experimental and fail-closed until the native route is implemented and accepted.
 
 - Schema: [x86_64-native-acceptance-record-v1.schema.json](x86_64-native-acceptance-record-v1.schema.json)
-- Copy this template once per machine: [x86_64-native-acceptance-record-v1.template.json](x86_64-native-acceptance-record-v1.template.json)
+- Copy this template once per machine: [x86_64-native-acceptance-record-v1.template.json](x86_64-native-acceptance-record-v1.template.json) (schema version 1.1).
+
+Use a JSON Schema validator with date-time format assertion enabled. In the 2020-12 dialect, `format` may be annotation-only; the schema also requires UTC timestamps ending in `Z`.
 
 ## Evidence handling
 
 Keep OS images, firmware, Apple artifacts, secrets, and raw machine-unique identifiers out of Git and public logs. Store evidence in an access-controlled bundle outside the source tree. The JSON record should contain only pseudonymous machine aliases, evidence URIs or bundle-relative paths, and SHA-256 values. Hash every profile, log, build manifest, source/artifact reference, and independent confirmation before attaching it.
 
-A status stays `pending` until its required evidence exists and its SHA-256 reference is recorded. The schema rejects non-pending stage/profile/review results without evidence. An overall run `pass` additionally requires a non-empty machine alias/model; external physical confirmation and independent review; both host profiles and recorded CPU assignment; complete Linux distribution, running release/build, source/header/config, compiler, Kbuild, and page-size provenance with matching config and hashed build evidence; named and hashed FKI, XNU-module, and machine-layer artifacts with manifests; measured installed RAM, before/boot `MemTotal` and `MemAvailable`, firmware reservations, FKI carve-out ownership, and XNU-managed memory, each with evidence; the owner-supplied verified Tahoe 26.7.3 (25G342) XNU/KDK pair; and all five acceptance stages passing with evidence. A hash proves byte identity only; it does not prove that a host is physical or that a claimed event occurred.
+A status stays `pending` until its required evidence exists and its SHA-256 reference is recorded. The schema rejects non-pending stage/profile/review results without evidence. An overall run `pass` additionally requires a non-empty machine alias/model/family/model-number/stepping/microcode; measured socket/core/thread/logical-CPU topology; external physical confirmation and independent review; both timestamped host profiles and recorded CPU assignment, including per-worker affinity evidence plus an independent cross-check that worker affinities match selected CPUs and the per-CPU feature profile; complete Linux distribution, running release/build, source/header/config, compiler, Kbuild, and page-size provenance with matching config and hashed build evidence; named and hashed FKI, XNU-module, and machine-layer artifacts with manifests; measured installed RAM, before/boot `MemTotal` and `MemAvailable`, firmware reservations, FKI carve-out ownership, and XNU-managed memory, each with evidence; the owner-supplied verified Tahoe 26.7.3 (25G342) XNU/KDK pair; and all five acceptance stages passing with evidence. A hash proves byte identity only; it does not prove that a host is physical or that a claimed event occurred.
 
 The exact XNU/KDK pair for Tahoe 26.7.3 (25G342) must be supplied by the owner and verified with source, kernel artifact, and KDK identities and SHA-256 references. The source audit for this work found public Apple OSS through 26.5 and no public pair for 26.7.3/25G342. Do not substitute `xnu-12377.121.6` / XNU 26.5 with KDK 25F71. Leave `tahoe_xnu.pair_provenance.status` pending until an owner-supplied exact pair and matching evidence are attached; a mismatch or missing artifact cannot be recorded as accepted.
 
 ## Prepare one record per machine
 
-1. Copy the template into the private evidence bundle. Set a unique `record_id`, a shared `campaign_id`, the `vendor` (`intel` or `amd`), and a pseudonymous `asset_alias`. Record model/family/stepping/microcode without serial numbers.
+1. Copy the template into the private evidence bundle. Set a unique `record_id`, a shared `campaign_id`, the `vendor` (`intel` or `amd`), and a pseudonymous `asset_alias`. Record model, family, model number, stepping, microcode, and socket/core/thread/logical-CPU topology without serial numbers. The template defaults to `intel`; for AMD records, change the machine vendor and the vendor on every upper/lower floor reference and measurement to `amd`.
 2. Obtain an **external confirmation** that this exact machine is physical from someone independent of the run executor. Record the verifier's role, method, and a hash-addressed confirmation artifact. A clear `systemd-detect-virt` result or the host-profile collector's output is advisory and does not establish physicality.
-3. Capture a host profile before artifact preparation and again at the native boot boundary. If the collector from PR #425 is available, it may be used:
+3. Capture a host profile before artifact preparation and again at the native boot boundary. Preserve the collector's per-logical-CPU `cpu_record` rows, flags, and topology values. If the collector from PR #425 is available, it may be used:
    `sudo tests/x86_64/capture-physical-host-profile.sh before-artifact > <bundle>/host-before.tsv`
    and
    `sudo tests/x86_64/capture-physical-host-profile.sh at-boot > <bundle>/host-at-boot.tsv`.
@@ -42,6 +44,19 @@ Do not mark the overall record `pass` unless all five stages pass, a separate re
 
 ## Establish a resource floor
 
-Keep CPU, RAM, and Linux-kernel assessments separate and repeat Intel and AMD independently. A single run-level `pass` does not establish any floor; keep all `floor_assessments` pending until each has its own comparison records. A floor can be `established` only when an upper profile completes the full native route and a lower profile is rejected at the documented expected compatibility/resource gate. Change one resource dimension at a time; preserve the other inputs or explain why the comparison is not controlled. Link both records and the comparison evidence, and name the expected and observed rejection gate. A build failure is only a build constraint; a VM/QEMU result, the fail-closed stub's refusal, or a crash/unexplained failure does not establish a native floor. Until the pair of records and comparison evidence are attached, leave the floor status `pending`.
+Keep CPU, RAM, and Linux-kernel floors separate, and establish each independently for Intel and AMD. A run-level pass never establishes a resource floor. The v1.1 schema requires each established assessment to identify:
+
+- hash-addressed upper and lower physical run records from the same CPU vendor;
+- the upper record's complete native-route pass and the lower record's rejection at the expected runtime compatibility/resource gate;
+- structured upper/lower measurements for the specific resource dimension;
+- a hash-addressed independent review confirming record identity, physical status, matching vendor, that only the declared dimension changed, and that the observed lower gate matches the expected gate.
+
+The schema requires the declared vendors on the upper record, lower record, and pair review to match, but it cannot dereference record URIs or verify their contents. The independent reviewer must compare each record's ID and SHA-256 with the attached records, verify both physical confirmations and the matching vendor, compare all non-varied inputs, confirm that exactly the declared dimension differs, and confirm the expected and observed gate are identical. Record the reviewer's role and attach a hash-addressed comparison report that names both record IDs and hashes.
+
+For CPU measurements, record model, family, model number, stepping, microcode, socket/core/thread/logical-CPU topology, a hash-addressed per-logical-CPU feature matrix, the selected logical CPUs, and effective affinity evidence for every worker. The host-profile evidence must preserve each `cpu_record` and the topology fields emitted by the collector. The independent affinity review must confirm that selected CPU IDs exist in the profile and each worker's effective affinity matches the recorded assignment.
+
+For RAM measurements, record installed bytes, Linux `MemTotal` and `MemAvailable` at native boot, firmware reservations, FKI carve-out size, and XNU-managed memory. For Linux-kernel measurements, record distribution, release/build string, source revision, headers release/hash, running-kernel config hash and match result, page size, compiler, and Kbuild version. Include evidence for each upper and lower measurement.
+
+Do not establish a floor from build failure, crash, hang, unrelated failure, the fail-closed stub's refusal, or any VM/QEMU result. A lower run must reach the declared native runtime gate and include a `stage_log` evidence reference for that rejection; its expected and observed gates must match. The schema rejects a build-failure, crash/hang, or unrelated-failure status as a lower runtime-gate rejection. If any pairing check or measurement is missing, set the assessment to `not_established` or leave it `pending`; do not infer a threshold. If only some measurements are available, keep the assessment `pending` or set it to `not_established` and retain the available structured data in `comparison`: include `resource_dimension` and each available upper/lower measurement. Every included measurement still needs its evidence. An `established` assessment requires both measurements and a confirmed pair review. Do not infer a threshold from partial data.
 
 This template contains no hardware run. It does not enable x86_64 execution or make a support claim.

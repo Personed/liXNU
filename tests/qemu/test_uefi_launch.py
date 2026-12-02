@@ -70,42 +70,46 @@ class UefiLaunchTest(unittest.TestCase):
             code.touch()
             variables.touch()
 
-            with mock.patch("os.name", "nt"):
-                with mock.patch.dict(
-                    os.environ,
-                    {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
-                ):
-                    with mock.patch(
-                        "shutil.which",
-                        return_value=str(install_dir / "qemu-system-aarch64.exe"),
+            path_type = type(install_dir)
+            with mock.patch.object(sys.modules[__name__], "Path", path_type):
+                with mock.patch("os.name", "nt"):
+                    with mock.patch.dict(
+                        os.environ,
+                        {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
                     ):
                         with mock.patch(
-                            "subprocess.run",
-                            side_effect=AssertionError(
-                                "Windows discovery must not run qemu -L help"
-                            ),
-                        ) as run:
-                            self.assertEqual(self.firmware_pair(), (code, variables))
+                            "shutil.which",
+                            return_value=str(install_dir / "qemu-system-aarch64.exe"),
+                        ):
+                            with mock.patch(
+                                "subprocess.run",
+                                side_effect=AssertionError(
+                                    "Windows discovery must not run qemu -L help"
+                                ),
+                            ) as run:
+                                self.assertEqual(self.firmware_pair(), (code, variables))
 
             run.assert_not_called()
 
     def test_firmware_discovery_timeout_is_reported(self):
-        with mock.patch("os.name", "posix"):
-            with mock.patch.dict(
-                os.environ,
-                {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
-            ):
-                with mock.patch("shutil.which", return_value="qemu-system-aarch64"):
-                    with mock.patch(
-                        "subprocess.run",
-                        side_effect=subprocess.TimeoutExpired(
-                            "qemu-system-aarch64 -L help", 15
-                        ),
-                    ) as run:
-                        with self.assertRaisesRegex(
-                            AssertionError, "QEMU firmware discovery did not finish"
-                        ):
-                            self.firmware_pair()
+        path_type = type(Path())
+        with mock.patch.object(sys.modules[__name__], "Path", path_type):
+            with mock.patch("os.name", "posix"):
+                with mock.patch.dict(
+                    os.environ,
+                    {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
+                ):
+                    with mock.patch("shutil.which", return_value="qemu-system-aarch64"):
+                        with mock.patch(
+                            "subprocess.run",
+                            side_effect=subprocess.TimeoutExpired(
+                                "qemu-system-aarch64 -L help", 15
+                            ),
+                        ) as run:
+                            with self.assertRaisesRegex(
+                                AssertionError, "QEMU firmware discovery did not finish"
+                            ):
+                                self.firmware_pair()
         self.assertEqual(run.call_args.kwargs["timeout"], 15)
 
     def firmware_pair(self):

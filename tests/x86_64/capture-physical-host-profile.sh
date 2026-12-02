@@ -231,7 +231,7 @@ else
     function emit_device(bytes) {
       if (!in_device || size == "" || size == "No Module Installed") return
       count++
-      print "dimm\t" size "\t" form_factor "\t" memory_type "\t" speed "\t" configured_speed
+      print "dimm_record\t" size "\t" form_factor "\t" memory_type "\t" speed "\t" configured_speed
       bytes = bytes_for(size)
       if (bytes < 0) unknown_capacity = 1
       else total_bytes += bytes

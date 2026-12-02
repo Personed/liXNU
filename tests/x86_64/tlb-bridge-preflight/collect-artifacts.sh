@@ -34,7 +34,7 @@ require_define LIXNU_TLB_BRIDGE_CONTROL_SIZE 160
 require_define LIXNU_TLB_BRIDGE_CONTROL_LINUX_REGS_ADDR 152
 require_define LIXNU_TLB_BRIDGE_PTREGS_SIZE 168
 require_define LIXNU_TLB_BRIDGE_PTREGS_FLAGS 144
-if ! grep -Eq '^#define[[:space:]]+LIXNU_TLB_BRIDGE_THREAD_SIZE[[:space:]]+[0-9]+([[:blank:]]+\/\*.*\*\/)?[[:blank:]]*
+if ! grep -Eq '^#define[[:space:]]+LIXNU_TLB_BRIDGE_THREAD_SIZE[[:space:]]+[0-9]+([[:blank:]]+/[*].*[*]/)?[[:blank:]]*$' "$offsets"; then
 	echo "generated task-stack size is missing" >&2
 	exit 1
 fi

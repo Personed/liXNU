@@ -41,7 +41,7 @@ MCE_REPORTER_KEXT="$EFI_DIR/OC/Kexts/AppleMCEReporterDisabler.kext"
 MCE_REPORTER_PLIST="$MCE_REPORTER_KEXT/Contents/Info.plist"
 [[ -d "$MCE_REPORTER_KEXT" && -s "$MCE_REPORTER_PLIST" ]] \
   || fail 'required AMD kext is missing or empty: AppleMCEReporterDisabler.kext'
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 python3 - "$EFI_DIR/OC/config.plist" "$MCE_REPORTER_PLIST" "$EFI_DIR/OC/Drivers" "$SCRIPT_DIR" <<'PY'
 import hashlib
 import os

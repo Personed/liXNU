@@ -26,13 +26,16 @@ marker after queuing that callback and sending an IPI, before the synchronous
 completion wait ([v6.12 source](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L853-L885)).
 If the callback queue was already non-empty and the normal send was coalesced,
 the test patch sends an additional IPI to the remote callback mask before
-publishing the marker. The remote vCPU starts its measured IRQ-off window only
-after observing this marker, so neither delayed IPI delivery nor a coalesced
-queue can create a false pass or a timeout. After restoring interrupts, the
-probe allows up to 30 seconds for the pending callback, `vfree()`, and worker
-completion to run; this absorbs delayed QEMU host scheduling without weakening
-the bounded IRQ-off interval. Precondition and marker waits remain bounded at
-5 seconds, and the owner has a 90-second overall completion limit.
+publishing the marker. The marker proves that the matching callback was queued
+and an IPI send was attempted; it does not prove delivery. The remote vCPU
+starts its measured IRQ-off window only after observing the marker, so service
+of a pending TLB IPI after that 100 ms window is the expected path. After
+restoring interrupts, the probe allows up to 30 seconds for the callback,
+`vfree()`, and worker completion to run, absorbing delayed QEMU host scheduling
+without weakening the measured IRQ-off interval. A longer delay fails the test
+conservatively. Precondition and marker waits remain bounded at 5 seconds, the
+owner has a 90-second overall completion limit, and the QEMU harness has a
+180-second external timeout.
 
 The workflow reports the QEMU host and guest profile separately: GitHub
 Actions Ubuntu 24.04, QEMU `q35`/TCG, CPU `max,+hypervisor`, two vCPUs, and 1

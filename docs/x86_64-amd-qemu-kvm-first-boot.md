@@ -81,6 +81,7 @@ Use OpenCorePkg 1.0.8 and its published release asset. The SHA-256 below is the
 GitHub release digest for `OpenCore-1.0.8-RELEASE.zip`:
 
 ```sh
+REPO_DIR="$(git rev-parse --show-toplevel)"
 VM_DIR="$HOME/VMs/xnulinux-tahoe26"
 mkdir -p "$VM_DIR"
 cd "$VM_DIR"
@@ -137,7 +138,7 @@ non-zero UUID, and a six-byte `ROM` encoded as 12 hexadecimal characters
 without separators. Do not copy another machine's serial values.
 
 ```sh
-cp docs/x86_64-amd-qemu-kvm-smbios.template.json "$VM_DIR/smbios.json"
+cp "$REPO_DIR/docs/x86_64-amd-qemu-kvm-smbios.template.json" "$VM_DIR/smbios.json"
 chmod 600 "$VM_DIR/smbios.json"
 ${EDITOR:-vi} "$VM_DIR/smbios.json"
 ```
@@ -161,7 +162,7 @@ EFI_DIR="$VM_DIR/EFI"
 mkdir -p "$EFI_DIR"
 cp -a "$VM_DIR/OpenCore-1.0.8/X64/EFI/BOOT" "$EFI_DIR/"
 cp -a "$VM_DIR/OpenCore-1.0.8/X64/EFI/OC" "$EFI_DIR/"
-python3 scripts/x86_64/configure_opencore_amd.py \
+python3 "$REPO_DIR/scripts/x86_64/configure_opencore_amd.py" \
   --sample "$VM_DIR/OpenCore-1.0.8/Docs/Sample.plist" \
   --amd-patches "$VM_DIR/AMD_Vanilla-patches.plist" \
   --smbios-json "$VM_DIR/smbios.json" \
@@ -203,7 +204,7 @@ on Linux with `sgdisk` and `mtools`; it does not download or modify Apple's
 files.
 
 ```sh
-scripts/x86_64/prepare-recovery-disk.sh \
+"$REPO_DIR/scripts/x86_64/prepare-recovery-disk.sh" \
   "$VM_DIR/tahoe-recovery.raw" \
   "$EFI_DIR" \
   "$RECOVERY_DIR"
@@ -243,8 +244,8 @@ export INSTALL_DISK_FORMAT=qcow2
 read -r -s -p 'Apple SMC OSK (64 characters): ' APPLE_SMC_OSK
 export APPLE_SMC_OSK
 printf '\n'
-scripts/x86_64/xnulinux-boot.sh --check
-scripts/x86_64/xnulinux-boot.sh
+"$REPO_DIR/scripts/x86_64/xnulinux-boot.sh" --check
+"$REPO_DIR/scripts/x86_64/xnulinux-boot.sh"
 unset APPLE_SMC_OSK
 ```
 
@@ -260,7 +261,7 @@ Start from the versioned [record template](x86_64-amd-qemu-kvm-first-boot-record
 and check it against the [record schema](x86_64-amd-qemu-kvm-first-boot-record-v1.schema.json):
 
 ```sh
-cp docs/x86_64-amd-qemu-kvm-first-boot-record-v1.template.json \
+cp "$REPO_DIR/docs/x86_64-amd-qemu-kvm-first-boot-record-v1.template.json" \
   "$VM_DIR/amd-tahoe-first-boot.json"
 ```
 

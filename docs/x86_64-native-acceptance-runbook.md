@@ -5,6 +5,8 @@ This record captures one **physical Linux x86_64 machine** and one acceptance ru
 - Schema: [x86_64-native-acceptance-record-v1.schema.json](x86_64-native-acceptance-record-v1.schema.json)
 - Copy this template once per machine: [x86_64-native-acceptance-record-v1.template.json](x86_64-native-acceptance-record-v1.template.json) (schema version 1.1).
 
+Use a JSON Schema validator with date-time format assertion enabled. In the 2020-12 dialect, `format` may be annotation-only; the schema also requires UTC timestamps ending in `Z`.
+
 ## Evidence handling
 
 Keep OS images, firmware, Apple artifacts, secrets, and raw machine-unique identifiers out of Git and public logs. Store evidence in an access-controlled bundle outside the source tree. The JSON record should contain only pseudonymous machine aliases, evidence URIs or bundle-relative paths, and SHA-256 values. Hash every profile, log, build manifest, source/artifact reference, and independent confirmation before attaching it.

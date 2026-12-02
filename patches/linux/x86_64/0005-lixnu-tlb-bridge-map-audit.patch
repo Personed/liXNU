@@ -199,7 +199,7 @@ new file mode 100644
 +			if (error)
 +				return error;
 +			page = root->pages[root->nr_pages - 1];
-+			table_pa = page_to_phys(page);
++			table_pa = PFN_PHYS(page_to_pfn(page));
 +			if (table_pa & ~((phys_addr_t)PTE_PFN_MASK))
 +				return -ERANGE;
 +			entry = (table_pa & PTE_PFN_MASK) |
@@ -320,7 +320,7 @@ new file mode 100644
 +		error = error ?: -EINVAL;
 +		goto out;
 +	}
-+	if ((data_map.pa & PAGE_MASK) != page_to_phys(data_page)) {
++	if ((data_map.pa & PAGE_MASK) != PFN_PHYS(page_to_pfn(data_page))) {
 +		failure = "linux_data_backing";
 +		error = -EINVAL;
 +		goto out;

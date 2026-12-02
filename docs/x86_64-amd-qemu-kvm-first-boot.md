@@ -59,6 +59,18 @@ qemu-system-x86_64 --version
 test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
 ```
 
+Resolve a failed KVM check before preparing images. If `/dev/kvm` is missing,
+enable SVM/AMD-V in the PC's UEFI setup and try loading the AMD KVM module with
+`sudo modprobe kvm_amd`. If Linux itself is a VM, its parent hypervisor must
+expose nested virtualization; nested KVM still does not count as the required
+physical-PC acceptance. If `/dev/kvm` exists but the current user cannot read
+and write it, on Debian/Ubuntu add the user to the `kvm` group and then fully
+log out and back in:
+
+```sh
+sudo usermod -aG kvm "$USER"
+```
+
 Record the CPU vendor/family/model, Linux kernel, QEMU version, available host
 RAM, and whether the Linux host itself is running on bare metal. `/dev/kvm`
 access alone does not distinguish a physical PC from a nested VM.

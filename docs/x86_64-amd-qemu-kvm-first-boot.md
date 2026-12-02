@@ -116,10 +116,15 @@ other patch fields and version limits from the pinned source; do not enable
 Intel-only patches. Follow that pinned README for AMD generation-specific
 requirements, including its Zen 4 IOPCIFamily note.
 
-For this recovery recipe, use `iMac20,1` in `PlatformInfo -> Generic ->
-SystemProductName`, matching the Tahoe recovery board ID above. Generate unique
-SMBIOS values for this VM; do not copy another machine's serial values. Keep
-the QEMU-provided Apple SMC device and do not add an SMC key to `config.plist`.
+For this AMD desktop guest, use `MacPro7,1` in `PlatformInfo -> Generic ->
+SystemProductName` and generate unique SMBIOS values for this VM. The board ID
+passed to `macrecovery.py` selects Apple's recovery download; it does not have
+to match the guest's SMBIOS model. Dortania's AMD guide uses `MacPro7,1` for
+AMD desktop systems, and its SMBIOS notes caution against iMac models that
+expect an iGPU on AMD systems. Tahoe supports the 2019 Mac Pro model. This
+virtual VGA profile still does not test GPU acceleration. Do not copy another
+machine's serial values. Keep the QEMU-provided Apple SMC device and do not add
+an SMC key to `config.plist`.
 Create the EFI folder from the release files and install the configured plist:
 
 ```sh

@@ -79,7 +79,11 @@ virtual-to-physical translations and permissions in both roots:
 All synthetic-root bridge-island mappings have the global bit clear; the
 Linux root retains native attributes. Both roots must use the same
 virtual-to-physical translations and page permissions for shared regions.
-They remain pinned and unreclaimed for the full QEMU run. The bridge code,
+Before arming, a built-in mapping audit walks the effective Linux and
+synthetic page tables for every shared region and records VA, PA, page
+permissions, and the global bit. If any mapping or permission cannot be
+proven, setup fails closed. The mappings remain pinned and unreclaimed for
+the full QEMU run. The bridge code,
 descriptor, IDT, control page, shared bridge stack, shim stack, and each
 selected IST fail-stop stack must be mapped before the first switch. Each
 stack needs explicit bounds, guard pages, and sentinels. Aliases and

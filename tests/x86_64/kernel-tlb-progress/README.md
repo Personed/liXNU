@@ -28,20 +28,21 @@ If the callback queue was already non-empty and the normal send was coalesced,
 the test patch sends an additional IPI to the remote callback mask before
 publishing the marker. The marker proves the send occurred, not that the remote
 APIC received it. With local IRQs still masked, the remote vCPU polls its local
-APIC IRR for `CALL_FUNCTION_VECTOR`; only after observing that pending vector
-does it begin the measured 100 ms IRQ-off window. This confirms arrival at the
-local APIC, not handler execution; the callback runs after IRQs are restored.
-The marker and pending-vector waits are each bounded at 5 seconds and fail the
-test if they expire.
+APIC IRR for `CALL_FUNCTION_SINGLE_VECTOR` or `CALL_FUNCTION_VECTOR`; Linux can
+use the single-call vector when only one remote CPU is targeted. Only after
+observing either pending vector does the probe begin the measured 100 ms
+IRQ-off window, and the pass log records which vector arrived. This confirms
+arrival at the local APIC, not handler execution; the callback runs after IRQs
+are restored. The marker and pending-vector waits are each bounded at 5 seconds
+and fail the test if they expire.
 
 After the IRQ-off window, the remote thread waits up to 30 seconds for `vfree()`
 completion. After `vfree()` returns, the owner separately waits up to 30 seconds
-for the remote worker to finish. Abort cleanup also waits up to 30 seconds
-before pinning the test module if a worker may still run. The abort-cleanup
-limit is 5 seconds; on expiry, the module leaves worker-owned memory intact and
-pins itself against unload. These bounds allow delayed QEMU host scheduling but
-do not turn a late or missing callback into a pass; expiry is a test failure.
-The owner has a 90-second overall completion limit, and the QEMU harness has a
+for the remote worker to finish. Abort cleanup has a separate 5-second wait; on
+expiry, the module leaves worker-owned memory intact and pins itself against
+unload. The normal completion bounds allow delayed QEMU host scheduling but do
+not turn a late or missing callback into a pass; expiry is a test failure. The
+owner has a 90-second overall completion limit, and the QEMU harness has a
 180-second external timeout.
 
 The workflow reports the QEMU host and guest profile separately: GitHub

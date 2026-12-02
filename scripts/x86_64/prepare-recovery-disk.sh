@@ -41,23 +41,44 @@ MCE_REPORTER_KEXT="$EFI_DIR/OC/Kexts/AppleMCEReporterDisabler.kext"
 MCE_REPORTER_PLIST="$MCE_REPORTER_KEXT/Contents/Info.plist"
 [[ -d "$MCE_REPORTER_KEXT" && -s "$MCE_REPORTER_PLIST" ]] \
   || fail 'required AMD kext is missing or empty: AppleMCEReporterDisabler.kext'
-python3 - "$EFI_DIR/OC/config.plist" "$MCE_REPORTER_PLIST" <<'PY' || fail 'AppleMCEReporterDisabler.kext must be enabled in config.plist and have the expected bundle identity'
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+python3 - "$EFI_DIR/OC/config.plist" "$MCE_REPORTER_PLIST" "$EFI_DIR/OC/Drivers" "$SCRIPT_DIR" <<'PY'
+import hashlib
+import os
 import plistlib
+import stat
 import sys
+
+sys.path.insert(0, sys.argv[4])
+from configure_opencore_amd import APPLE_MCE_REPORTER_INFO_SHA256
+
+
+def reject(message):
+    print(f"xnulinux recovery disk: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
 
 try:
     with open(sys.argv[1], "rb") as source:
         config = plistlib.load(source)
     with open(sys.argv[2], "rb") as source:
-        bundle = plistlib.load(source)
+        info_bytes = source.read()
+    bundle = plistlib.loads(info_bytes)
 except (OSError, plistlib.InvalidFileException, ValueError):
-    sys.exit(1)
+    reject("config.plist or AppleMCEReporterDisabler.kext Info.plist is invalid")
+
+actual_sha256 = hashlib.sha256(info_bytes).hexdigest()
+if actual_sha256 != APPLE_MCE_REPORTER_INFO_SHA256:
+    reject(
+        "AppleMCEReporterDisabler.kext Contents/Info.plist SHA-256 does not match the pinned source "
+        f"(expected {APPLE_MCE_REPORTER_INFO_SHA256}, got {actual_sha256})"
+    )
 
 if not isinstance(config, dict) or not isinstance(bundle, dict):
-    sys.exit(1)
+    reject("config.plist and AppleMCEReporterDisabler.kext Info.plist must contain dictionaries")
 kernel = config.get("Kernel")
 if not isinstance(kernel, dict) or not isinstance(kernel.get("Add"), list):
-    sys.exit(1)
+    reject("config.plist Kernel.Add must be an array")
 entries = [
     entry
     for entry in kernel["Add"]
@@ -69,7 +90,29 @@ if (
     or bundle.get("CFBundleIdentifier") != "org.xlnc.disabler.MCEReporter"
     or bundle.get("CFBundleVersion") != "1.2"
 ):
-    sys.exit(1)
+    reject("AppleMCEReporterDisabler.kext must be enabled in config.plist and have the expected bundle identity")
+
+uefi = config.get("UEFI")
+if not isinstance(uefi, dict) or not isinstance(uefi.get("Drivers"), list):
+    reject("config.plist UEFI.Drivers must be an array")
+hfs_drivers = [
+    entry
+    for entry in uefi["Drivers"]
+    if isinstance(entry, dict)
+    and entry.get("Path") in {"OpenHfsPlus.efi", "HfsPlus.efi"}
+    and entry.get("Enabled") is True
+]
+if not hfs_drivers:
+    reject("config.plist must enable an HFS+ driver (OpenHfsPlus.efi or HfsPlus.efi)")
+for hfs_driver in hfs_drivers:
+    enabled_hfs_driver = hfs_driver["Path"]
+    driver_path = os.path.join(sys.argv[3], enabled_hfs_driver)
+    try:
+        driver_stat = os.lstat(driver_path)
+    except OSError:
+        reject(f"enabled HFS+ driver is missing from EFI tree: {enabled_hfs_driver}")
+    if not stat.S_ISREG(driver_stat.st_mode) or driver_stat.st_size == 0:
+        reject(f"enabled HFS+ driver is missing or empty in EFI tree: {enabled_hfs_driver}")
 PY
 
 RECOVERY_FILES=()

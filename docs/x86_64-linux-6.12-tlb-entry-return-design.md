@@ -56,6 +56,34 @@ The experiment must use one frozen build profile:
 | Other control state | The bounded shim intentionally changes CR3, GS/KERNEL_GS, IDTR, RSP, `RFLAGS.IF`, local APIC mask state, and `CR4.PGE`. Require CR0, EFER, non-PGE CR4 bits, segment selectors, GDTR, and TR to match their saved Linux state; reject if the design changes any additional control state. |
 | Global translations | Save the original `CR4.PGE` and keep PGE clear whenever the synthetic CR3 is active. Before entering Linux C, load the Linux CR3 with PGE clear, then restore the saved PGE value. After the sysvec wrapper returns, clear PGE again before switching back to the synthetic CR3, because Linux C may have refilled global TLB entries. The final shim-to-Linux return loads Linux CR3 with PGE clear, then restores the saved value. |
 
+### Normal CPL0 IDT prologue versus the direct wrapper call
+
+The Linux v6.12 IDT macro executes `ENDBR`, `ASM_CLAC`, `cld`, pushes
+`orig_ax=-1`, and enters `error_entry()` before calling the sysvec C
+wrapper ([`entry_64.S`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S#L329-L365)).
+The bridge calls the wrapper directly, so its assembly ABI must account for
+the steps that the normal stub supplies:
+
+| Normal CPL0 entry step | v6.12 expansion or state | Bridge requirement |
+| --- | --- | --- |
+| `ENDBR` | Empty when `CONFIG_X86_KERNEL_IBT=n` ([`ibt.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/ibt.h#L83-L110)). | Pin the config; if IBT is enabled in a later profile, prove every indirect target has the required landing instruction. |
+| `ASM_CLAC` | The alternative emits `clac` only when runtime `X86_FEATURE_SMAP` is active ([`smap.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/smap.h#L19-L25)). | The bridge must enter C with AC clear. Record the runtime feature and prove the patched instruction or an equivalent checked RFLAGS transition; the marker-only #422 log does not record `X86_FEATURE_SMAP`. |
+| `cld` and `orig_ax` | `cld` is unconditional; the stub pushes `-1` for `orig_ax` before `error_entry()`. | Execute `cld` and construct the complete Linux `pt_regs` with `orig_ax=-1`; keep the shim's hardware frame separate. |
+| CPL0 `error_entry()` | After saving/clearing GPRs, the kernel-mode path does not `swapgs`, switch CR3, enter IBRS, or run the user-return untraining sequence. It does execute `FENCE_SWAPGS_KERNEL_ENTRY`, `CALL_DEPTH_ACCOUNT`, and `VALIDATE_UNRET_END` before returning the register-frame pointer ([`entry_64.S`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S#L1034-L1060)). | Restore and validate Linux state before C; explicitly reproduce each active alternative below or prove an equivalent sequence for the pinned profile. |
+| `FENCE_SWAPGS_KERNEL_ENTRY` | The alternative emits `lfence` only when runtime `X86_FEATURE_FENCE_SWAPGS_KERNEL` is active ([`calling.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/calling.h#L362-L367)). | Record the runtime feature and show the matching bridge instruction sequence; `CPU_MITIGATIONS=y` alone does not establish the patched alternative. |
+| `CALL_DEPTH_ACCOUNT` | Active only when `CONFIG_MITIGATION_CALL_DEPTH_TRACKING=y` and runtime `X86_FEATURE_CALL_DEPTH` is active ([`nospec-branch.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/nospec-branch.h#L311-L316)). The marker-only #422 config has the Kconfig symbol enabled but does not log that runtime feature. | Log both gates and the per-CPU call-depth value before and after the wrapper; prove the direct call and return leave the counter balanced. |
+| `VALIDATE_UNRET_END` and returns | The validation macro is an objtool annotation plus `nop` when `CONFIG_NOINSTR_VALIDATION` and `CONFIG_MITIGATION_UNRET_ENTRY` or `CONFIG_MITIGATION_SRSO` are enabled ([`nospec-branch.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/nospec-branch.h#L204-L210)). The #422 report records UNRET and SRSO, but not `CONFIG_NOINSTR_VALIDATION`; its profile also has `MITIGATION_RETHUNK=y`. | Record `CONFIG_NOINSTR_VALIDATION`, inspect the linked bridge/trampoline disassembly under the exact profile, and verify the C return plus custom IRET path rather than assuming the stock `error_return` sequence. |
+
+These exclusions narrow the candidate path, but do not approve a direct
+wrapper call. Before implementation acceptance, a bridge-specific build and
+run must emit its own source/patch/config hashes, `CONFIG_NOINSTR_VALIDATION`,
+and the runtime `SMAP`, `FENCE_SWAPGS_KERNEL`, and `CALL_DEPTH` gates. It
+must also show the linked assembly expansion, check AC=0 and DF=0 before
+Linux C, and prove that call-depth, lockdep, RCU, IRQ, and preemption state
+return to their measured baselines. The #422 run `46828380709` is marker
+only and supplies none of this bridge-specific runtime or disassembly
+evidence.
+
 The bridge must reject startup if any assertion fails. The point of this
 profile is to make one test path reviewable; it does not cover PCID-enabled operation, PTI enabled at runtime,
 five-level paging, FRED, or production host-kernel configurations.

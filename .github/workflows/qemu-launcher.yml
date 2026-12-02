@@ -70,6 +70,7 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install qemu
       - name: Start an ARM64 guest through UEFI
+        timeout-minutes: 5
         env:
           QEMU_TEST_REQUIRED: "1"
         run: python tests/qemu/test_uefi_launch.py UefiLaunchTest.test_launcher_starts_headless_uefi_guest

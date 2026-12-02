@@ -319,6 +319,9 @@ expected_wrapper_tags = {
 wrapper_callbacks_correlated = set(wrapper_reports) == set(expected_wrapper_tags)
 if not wrapper_callbacks_correlated:
 	errors.append("wrapper reports do not match the expected target CPUs")
+if set(event["cpu"] for event in wrapper_events) != set(expected_wrapper_tags):
+	errors.append("wrapper events include a CPU outside the expected target set")
+	wrapper_callbacks_correlated = False
 for cpu, expected_tags in expected_wrapper_tags.items():
 	report = wrapper_reports.get(cpu)
 	if report is None:

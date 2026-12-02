@@ -21,7 +21,8 @@
 
 #define TLB_IRQ_OFF_WINDOW_NS 100000000ULL
 #define TLB_WORKER_TIMEOUT_MS 5000
-#define TLB_OWNER_WAIT_TIMEOUT_MS 20000
+#define TLB_COMPLETION_TIMEOUT_MS 30000
+#define TLB_OWNER_WAIT_TIMEOUT_MS 90000
 #define TLB_TEST_PAGE_VALUE 0x5a
 
 extern atomic_t lixnu_test_tlb_progress_armed;
@@ -135,7 +136,7 @@ restore_irqs:
 	atomic_set(&probe->remote_irq_off, 0);
 	if (!error &&
 	    !wait_for_completion_timeout(&probe->vfree_done,
-					 msecs_to_jiffies(TLB_WORKER_TIMEOUT_MS)))
+					 msecs_to_jiffies(TLB_COMPLETION_TIMEOUT_MS)))
 		error = -ETIMEDOUT;
 out:
 	probe->remote_error = error;
@@ -152,7 +153,7 @@ static void lixnu_tlb_abort_remote(struct lixnu_tlb_progress_probe *probe)
 	atomic_set(&probe->abort, 1);
 	complete_all(&probe->remote_start);
 	if (!wait_for_completion_timeout(&probe->remote_done,
-					 msecs_to_jiffies(TLB_WORKER_TIMEOUT_MS))) {
+					 msecs_to_jiffies(TLB_COMPLETION_TIMEOUT_MS))) {
 		probe->workers_safe_to_unload = 0;
 		return;
 	}
@@ -222,7 +223,7 @@ static int lixnu_tlb_owner_thread(void *opaque)
 	complete(&probe->vfree_done);
 
 	if (!wait_for_completion_timeout(&probe->remote_done,
-					 msecs_to_jiffies(TLB_WORKER_TIMEOUT_MS))) {
+					 msecs_to_jiffies(TLB_COMPLETION_TIMEOUT_MS))) {
 		probe->workers_safe_to_unload = 0;
 		error = -ETIMEDOUT;
 		goto out;

@@ -28,7 +28,11 @@ If the callback queue was already non-empty and the normal send was coalesced,
 the test patch sends an additional IPI to the remote callback mask before
 publishing the marker. The remote vCPU starts its measured IRQ-off window only
 after observing this marker, so neither delayed IPI delivery nor a coalesced
-queue can create a false pass or a timeout.
+queue can create a false pass or a timeout. After restoring interrupts, the
+probe allows up to 30 seconds for the pending callback, `vfree()`, and worker
+completion to run; this absorbs delayed QEMU host scheduling without weakening
+the bounded IRQ-off interval. Precondition and marker waits remain bounded at
+5 seconds, and the owner has a 90-second overall completion limit.
 
 The workflow reports the QEMU host and guest profile separately: GitHub
 Actions Ubuntu 24.04, QEMU `q35`/TCG, CPU `max,+hypervisor`, two vCPUs, and 1

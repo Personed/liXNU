@@ -75,7 +75,7 @@ set +e
 timeout --kill-after=20 180 qemu-system-x86_64 -machine q35 -accel tcg \
 	-cpu max,+hypervisor -smp 2 -m 1024 -kernel "$kernel" \
 	-initrd "$stage/initrd.gz" \
-	-append 'console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 no5lvl debug_pagealloc=on' \
+	-append 'console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 no5lvl nopcid nopti debug_pagealloc=on' \
 	-display none -serial stdio -monitor none -no-reboot \
 	> "$stage/qemu.log" 2>&1
 status=$?

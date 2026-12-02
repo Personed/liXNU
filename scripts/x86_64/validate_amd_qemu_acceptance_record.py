@@ -30,6 +30,8 @@ def _is_rfc3339_date_time(value: object) -> bool:
         return True
     if not RFC3339_DATE_TIME.fullmatch(value):
         return False
+    if value.endswith("-00:00"):
+        return False
     normalized = value[:-1] + "+00:00" if value[-1:] in {"Z", "z"} else value
     try:
         parsed = datetime.fromisoformat(normalized)

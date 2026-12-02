@@ -50,6 +50,7 @@ def main() -> int:
             "02/12/2026 20:22",
             "2026-12-02T20:22:00+01:30",
             "2026-12-02T20:22:00+01:60",
+            "2026-12-02T20:22:00-00:00",
         ):
             record_data["reported_at_utc"] = invalid_value
             record.write_text(json.dumps(record_data), encoding="utf-8")

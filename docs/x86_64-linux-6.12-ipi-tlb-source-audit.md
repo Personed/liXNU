@@ -70,10 +70,23 @@ and `1` for `munmap`, and each owner operation returned only after the target
 restored interrupts and serviced the callback. The kernel-range case and
 module cleanup passed in the same disposable guest.
 
-Together, #406 and #410 exercise selected test-only Linux v6.12 TLB paths in
-QEMU. They do not establish a production callback route while a CPU executes
-XNU, host-state preservation or recovery during XNU, CPU-hotplug handling, or
-physical Intel/AMD behavior. The ceded-CPU progress gate remains open.
+PR [#413](https://github.com/Personed/liXNU/pull/413), merged as `a938859`,
+extends this probe to exercise both CPU-role directions in
+[run #46801926593](https://github.com/Personed/liXNU/actions/runs/46801926593).
+For owner vCPU 0/target vCPU 1 and owner vCPU 1/target vCPU 0, the test ran
+`mprotect(PROT_NONE)` (`freed_tables=0`) and a touched 4 MiB `munmap()`
+(`freed_tables=1`). All four owner calls returned after the target restored
+interrupts and serviced the callback, and both role-pass markers were
+observed. The kernel-range case, module cleanup, and guest poweroff also
+passed. This is direction coverage for the disposable Linux 6.12/QEMU path;
+it does not test a production callback route while XNU is active, host-state
+preservation, CPU hotplug, or physical Intel/AMD behavior.
+
+Together, #406, #410, and #413 exercise selected test-only Linux v6.12 TLB
+paths in QEMU. They do not establish a production callback route while a CPU
+executes XNU, host-state preservation or recovery during XNU, CPU-hotplug
+handling, or physical Intel/AMD behavior. The ceded-CPU progress gate remains
+open.
 
 ## Evidence required before XNU entry
 

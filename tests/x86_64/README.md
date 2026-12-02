@@ -266,10 +266,14 @@ sudo tests/x86_64/capture-physical-host-profile.sh at-boot > intel-at-boot.tsv
 
 Use distinct filenames for each machine and phase. The TSV records Linux-reported per-CPU model/features, topology,
 visible and available memory, boot memory-limit arguments, page size, kernel release/build string, config hash and
-selected Kconfig values. The `system_compiler_context` row reports the host's default `cc` version only; record
-the exact Kbuild/compiler provenance for each artifact separately. When run as root with `dmidecode` installed, it
-also reports installed DIMM sizes and a firmware-derived total; the firmware report may be incomplete. The collector
-omits the hostname, DIMM serials, and the raw kernel command line. Its virtualization detector is advisory: no detected hypervisor does not prove the host
+selected Kconfig values. It prefers \`/proc/config.gz\` for the running kernel; fallback \`/boot/config-<release>\` and
+module build-tree configs are labeled as release-associated but unverified. The \`system_compiler_context\` row reports
+the host's default \`cc\` version only; record exact Kbuild/compiler provenance for each artifact separately. Topology
+comes from \`lscpu\`; if that command is missing or fails, the profile labels the source and records only the logical
+CPU count. When run as root with \`dmidecode\` installed, it reports populated type-17 DIMM entries and a
+firmware-derived total; if firmware reports no populated entries or usable capacities, the count or total is marked
+unknown rather than zero. The firmware report may be incomplete. The collector omits the hostname, DIMM serials, and
+the raw kernel command line. Its virtualization detector is advisory: no detected hypervisor does not prove the host
 is physical. Review the report before sharing it.
 
 The profile is supporting evidence only. It does not boot XNU, verify host integrity or shutdown, or establish a CPU,

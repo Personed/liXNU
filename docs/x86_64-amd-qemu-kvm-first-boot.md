@@ -111,8 +111,6 @@ For this recovery recipe, use `iMac20,1` in `PlatformInfo -> Generic ->
 SystemProductName`, matching the Tahoe recovery board ID above. Generate unique
 SMBIOS values for this VM; do not copy another machine's serial values. Keep
 the QEMU-provided Apple SMC device and do not add an SMC key to `config.plist`.
-Validate the completed plist with OpenCore's `ocvalidate` before packaging it.
-
 Create the EFI folder from the release files and install the configured plist:
 
 ```sh
@@ -126,6 +124,18 @@ cp "$VM_DIR/OpenCore-1.0.8/Docs/Sample.plist" "$EFI_DIR/OC/config.plist"
 Edit `$EFI_DIR/OC/config.plist` before continuing. The commands above only
 stage the release files and sample schema; they do not configure OpenCore for
 the AMD virtual machine.
+
+Validate the configured file with the Linux validator included in the same
+OpenCore 1.0.8 release:
+
+```sh
+"$VM_DIR/OpenCore-1.0.8/Utilities/ocvalidate/ocvalidate.linux" \
+  "$EFI_DIR/OC/config.plist"
+```
+
+The release-matched validator accepts the config path as its argument. A valid
+result checks the OpenCore configuration structure; it does not prove that the
+AMD patches are correct or that the VM will boot.
 
 ## Assemble the two virtual disks
 

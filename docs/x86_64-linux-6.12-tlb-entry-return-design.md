@@ -125,7 +125,11 @@ preemption, saves the caller's IRQ flags, and disables local IRQs. The Linux
 continuation at bridge service time therefore has IF=0; the saved caller
 flags are restored only after the worker has returned to its ordinary Linux
 continuation. The test keeps preemption disabled until the worker is fully
-back in Linux state.
+back in Linux state. Before entering the shim, record and assert the exact
+task-context `preempt_count` baseline for the pinned `.config`, that the
+target is outside hardirq/softirq/NMI context, and that
+`pcpu_hot.hardirq_stack_inuse` is false. After the wrapper balances its
+IRQ-entry accounting, the worker must still have the same baseline.
 
 The shim sets IF only in the synthetic context. Save the target's local APIC
 mask state before arming and restore it only after the worker has returned to
@@ -204,15 +208,25 @@ and exact v6.12 `pt_regs` layout before the design can be accepted.
 | 2. Save foreign state | Assembly-only bridge saves all GPRs, the original frame, original shim RSP, vector, CR3, CR4, GS/KERNEL_GS bases, selectors, and bridge generation into the pinned control record. It does not read GS/per-CPU data or call C. | The first bridge instructions and all stores must work in the synthetic root. No Linux callback or Linux per-CPU access is allowed. |
 | 3. Normalize translations | With IF still clear and PGE=0, load the saved Linux CR3 with PCIDE=0. The bridge island remains mapped at the same virtual addresses. | Verify CR3 root and `CR4.PCIDE=0`; no PCID/no-flush interpretation is permitted. The initial Linux-to-synthetic switch cleared PGE, so no global translation from the Linux root remains. |
 | 4. Restore Linux entry state | Restore the saved Linux CR4 after Linux CR3 is active, then restore Linux GS and KERNEL_GS bases, selectors, and the recorded Linux task RSP. Load the original Linux IDTR before the sysvec wrapper so normal nested Linux IRQs remain valid. Execute the v6.12 entry prologue operations applicable to the pinned `.config`, including `ASM_CLAC` and `cld`; the exact fence/call-depth/entry mitigations must be pinned or reproduced. | Check CPU identity, `current`, RCU watching, preemption baseline, stack bounds, Linux root, complete CR4, GS, DF=0, AC=0, GDTR/TR, and IST state before any Linux C. Failure is terminal. |
-| 5. Build wrapper frame | On the Linux task stack, construct the full v6.12 `struct pt_regs` expected by the sysvec wrapper. `r15`, `r14`, `r13`, `r12`, `bp`, `bx`, `r11`, `r10`, `r9`, `r8`, `ax`, `cx`, `dx`, `si`, and `di` contain the saved Linux GPRs; `orig_ax=-1`; `ip` is a mapped Linux bridge continuation; `cs=__KERNEL_CS`; `flags` are the saved Linux continuation flags with IF=0, DF=0, AC=0; `sp` points to the saved Linux task-stack continuation; `ss=__KERNEL_DS`. Do not pass any shim GPR, RSP, or flags as Linux state. | Place the struct in the task stack with verified bounds and alignment. Align the wrapper call stack so `%rsp` is 16-byte aligned immediately before `call`. Keep the target pinned and preemption disabled; `current` cannot change. The frame's IF=0 must agree with real disabled hardware IF and Linux's saved IRQ state. |
-| 6. Run normal sysvec wrapper | Call the in-tree `sysvec_call_function_single(&regs)` or `sysvec_call_function(&regs)` wrapper matching the delivered vector with hardware IF=0 at entry. The wrapper performs Linux IRQ-entry accounting and invokes the regular sysvec handler, which acknowledges APIC and drains the Linux CSD queue. IRQ exit may temporarily enable IF while processing softirq; the original Linux IDTR and fully restored Linux state are active during that interval. | Call only after Linux CR3/GS/RSP and the original Linux IDTR are valid and the pinned entry prologue has run. Do not call `error_entry`, `error_return`, `generic_smp_*`, the CSD callback, or `do_kernel_range_flush` directly. Do not issue a second APIC EOI in the bridge. |
-| 7. Validate completion | The queue-drain hook validates every CSD before callback dispatch. Test instrumentation checks that the selected generation ran once on the target CPU, owner-local callback was counted separately, APIC EOI occurred once, and the selected synchronous CSD was released. | A vector marker, queue marker, APIC IRR observation, or owner-local callback does not count as remote service. Any nonselected CSD aborts before its callback. Require IF=0 after the wrapper, no softirq processed, and Linux task/CPU identity plus preemption/RCU accounting verified. |
+| 5. Build wrapper frame | On the Linux task stack, construct the full v6.12 `struct pt_regs` expected by the sysvec wrapper. `r15`, `r14`, `r13`, `r12`, `bp`, `bx`, `r11`, `r10`, `r9`, `r8`, `ax`, `cx`, `dx`, `si`, and `di` contain the saved Linux GPRs; `orig_ax=-1`; `ip` is a mapped Linux bridge continuation; `cs=__KERNEL_CS`; `flags` are the saved Linux continuation flags with IF=0, DF=0, AC=0; `sp` points to the saved Linux task-stack continuation; `ss=__KERNEL_DS`. Do not pass any shim GPR, RSP, or flags as Linux state. This is an intentionally synthetic Linux return context for the direct C-wrapper call, not the hardware frame captured by the shadow IDT; retain that actual shim frame and its IF=1 separately in the pinned control record. The wrapper's `irqentry_exit()` consults `regs->flags`; IF=0 keeps Linux hardirq tracing disabled, matching the worker's saved IRQ-disabled state. The bridge must not imply that this `pt_regs` image describes the hardware interruption. | Place the struct in the task stack with verified bounds and alignment. Align the wrapper call stack so `%rsp` is 16-byte aligned immediately before `call`. Keep the target pinned and preemption disabled; `current` cannot change. The frame's IF=0 must agree with real disabled hardware IF and Linux's saved IRQ state. Source/disassembly review must prove that every field consumed by the wrapper, IRQ-stack path, handler, and enabled instrumentation is valid for this synthetic image. |
+| 6. Run normal sysvec wrapper | Call the in-tree `sysvec_call_function_single(&regs)` or `sysvec_call_function(&regs)` wrapper matching the delivered vector with hardware IF=0 at entry. The wrapper performs Linux IRQ-entry accounting and invokes the regular sysvec handler, which acknowledges APIC and drains the Linux CSD queue. `irq_exit_rcu()` may process softirq and enable IF; the original Linux IDTR and fully restored Linux state are active during that interval. | Call only after Linux CR3/GS/RSP and the original Linux IDTR are valid and the pinned entry prologue has run. Assert the expected task `preempt_count` baseline, no hardirq/softirq nesting, and `hardirq_stack_inuse == false` before entry. Do not call `error_entry`, `error_return`, `generic_smp_*`, the CSD callback, or `do_kernel_range_flush` directly. Do not issue a second APIC EOI in the bridge. |
+| 7. Validate completion | The queue-drain hook validates every CSD before callback dispatch. Test instrumentation checks that the selected generation ran once on the target CPU, owner-local callback was counted separately, APIC EOI occurred once, and the selected synchronous CSD was released. | A vector marker, queue marker, APIC IRR observation, or owner-local callback does not count as remote service. Any nonselected CSD aborts before its callback. Require IF=0 after the wrapper, no softirq processed, `hardirq_stack_inuse == false`, the original task `preempt_count` baseline, and Linux task/CPU identity plus preemption/RCU accounting verified. |
 | 8. Leave Linux C | On return from the sysvec wrapper, require hardware IF=0, then restore the shadow IDTR while Linux CR3/GS are still active. The bridge continues in assembly only and moves to the shared bridge stack/control page before changing roots; the Linux task stack is not mapped in the synthetic root. Clear PGE again after the wrapper, before loading the synthetic CR3. | No Linux C, per-CPU access, callback, or lockdep operation may run after this point until the worker later returns through its normal Linux continuation. |
 | 9. Restore shim | With IF and PGE clear, restore the saved synthetic CR4 (PGE=0), load the synthetic CR3, restore shim GS/KERNEL_GS and GPRs, point RSP at the original three-word hardware frame, then execute the bridge's `iretq`. | The IRET restores the shim RIP/CS/RFLAGS and IF=1 while PGE remains 0 and the shadow IDTR is active. The bridge must not use stock `error_return`; CR3, CR4, and GS are restored explicitly before IRET. |
 
 The normal wrapper and callback must execute only after the Linux context
 has been verified. The bridge must not resume a partial context or unwind
-through unchecked host state.
+through unchecked host state. The worker starts with local IRQs disabled and
+lockdep/tracing in the corresponding hardirqs-off state, while the synthetic
+shim temporarily runs with hardware IF=1 and no Linux-instrumented code. The
+synthetic `pt_regs` passed to the wrapper describes the saved Linux worker
+continuation (IF=0), not the actual shim IPI frame (IF=1). The design must
+prove that the wrapper's lockdep/RCU entry and exit are balanced from that
+baseline, that no unexpected second service can enter the wrapper, and that
+every exit to the worker restores its exact IRQ/preemption baseline. If any
+wrapper or instrumentation path instead requires `pt_regs` to mirror the
+hardware-saved shim IF=1, the bridge needs an explicitly reviewed
+hardirq-tracing transition; it may not silently mix the two frames.
 
 ## Return from the test shim to the Linux worker
 
@@ -270,7 +284,7 @@ The review must use the pinned v6.12 sources, not current `master`:
 - [`irq_vectors.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/irq_vectors.h#L63-L65): call-function vectors `0xfb` and `0xfc`.
 - [`idt.c`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/idt.c#L33-L50) and [`idt.c` sysvec gates](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/idt.c#L133-L138): Linux gate type, selector, DPL, and IST.
 - [`idt.c` setup](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/idt.c#L172-L178), [IST setup](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/idt.c#L84-L109), [`idt.c` read-only setup](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/idt.c#L307-L314), and [`idt_install_sysvec()`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/idt.c#L343-L353): static/read-only IDT, IST assignments, and init-only installation.
-- [`entry_64.S` sysvec prologue](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S#L329-L365): `ENDBR64` and assembly state clearing before normal entry, including `ASM_CLAC`/`cld` and config-selected entry steps.
+- [`entry_64.S` sysvec prologue](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S#L329-L365): `ENDBR64` and assembly state clearing before normal entry, including `ASM_CLAC`/`cld` and config-selected entry steps. The hardware frame retains pre-entry RFLAGS; these instructions normalize live state and do not rewrite the saved IF/DF/AC bits.
 - [`idtentry.h` sysvec wrapper](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/idtentry.h#L248-L265): `irqentry_enter/exit` and IRQ-stack path.
 - [`entry_64.S` IDT entry](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S#L288-L316) and [kernel-mode `error_entry`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S#L1003-L1060): the normal CPL0 path does not switch CR3 or GS.
 - [`entry_64.S` error return](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S#L1088-L1094) and [kernel restore path](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S#L619-L659): `iretq` restores the saved frame but does not switch address spaces or GS.
@@ -278,7 +292,7 @@ The review must use the pinned v6.12 sources, not current `master`:
 - [`kernel/smp.c` queue processing](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L450-L490), [CSD callback dispatch and completion](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L527-L542), and [synchronous wait](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L879-L885): upstream dispatch/completion semantics; the generation validation is a proposed test-only hook inserted before dispatch.
 - [`ptrace.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/ptrace.h#L103-L170): exact v6.12 `pt_regs` layout.
 - [`irq_stack.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/irq_stack.h#L132-L152) and [`irq_stack.h` sysvec path](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/irq_stack.h#L169-L182): hardirq stack selection.
-- [`entry/common.c`](https://github.com/torvalds/linux/blob/v6.12/kernel/entry/common.c#L303-L367): IRQ exit and conditional reschedule behavior.
+- [`entry/common.c`](https://github.com/torvalds/linux/blob/v6.12/kernel/entry/common.c#L236-L367): kernel-mode `irqentry_enter()` lockdep/RCU setup, `irqentry_exit()` interpretation of `regs->flags`, and conditional reschedule behavior.
 - [`softirq.c`](https://github.com/torvalds/linux/blob/v6.12/kernel/softirq.c#L535-L539) and [`softirq.c` IRQ exit](https://github.com/torvalds/linux/blob/v6.12/kernel/softirq.c#L627-L649): softirq processing can enable IRQs and may run from IRQ exit.
 - [`tlbflush.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/tlbflush.h#L421-L425): PGE toggle used to flush global translations.
 
@@ -289,11 +303,15 @@ correct. Reviewers must either approve the exact bridge ABI and every state
 transition or identify the failing step. In particular, resolve:
 
 1. Whether a direct in-tree call to the v6.12 sysvec wrapper with a
-   constructed `pt_regs` preserves all `irqentry`, lockdep, RCU,
-   preemption, and IRQ-stack invariants for this task context.
-2. The exact `pt_regs` values/alignment, pinned `entry_64.S` prologue
-   operations, and saved IF/DF/AC semantics accepted by the wrapper,
-   including proof that the target cannot reschedule before shim restoration.
+   synthetic `pt_regs` preserves all `irqentry`, lockdep, RCU, preemption,
+   and IRQ-stack invariants for this task context. In particular, prove that
+   `irqentry_enter()`/`irqentry_exit()` are balanced when the worker's
+   hardirqs-off state spans a shim interval with hardware IF=1 and the
+   wrapper frame intentionally describes the IF=0 worker continuation.
+2. The exact synthetic `pt_regs` values/alignment, its distinction from
+   the saved hardware shim frame, pinned `entry_64.S` prologue operations,
+   and saved/live IF/DF/AC semantics accepted by the wrapper, including
+   proof that the target cannot reschedule before shim restoration.
 3. The CR3/PCID/KPTI/PGE sequence and mapping audit for the shared bridge
    island and every stack; in particular, prove that clearing PGE after the
    wrapper flushes global translations before the synthetic root is loaded.
@@ -309,6 +327,11 @@ transition or identify the failing step. In particular, resolve:
 6. The actual disposable-kernel `.config` hash and effective entry/IBT/FRED
    settings must be emitted with the probe record before the bridge design
    is accepted; the current builder does not yet capture that evidence.
+7. The pinned runtime must emit and assert the task `preempt_count` baseline,
+   `hardirq_stack_inuse` state, task-vs-hardirq/softirq context, and
+   lockdep/RCU state before and after the wrapper. The current builder does
+   not publish these values, and the direct wrapper path remains unapproved
+   until they are tied to the exact `.config`.
 
 If any item cannot be verified against the pinned source and a proposed
 assembly ABI, the bridge remains blocked before implementation. A future

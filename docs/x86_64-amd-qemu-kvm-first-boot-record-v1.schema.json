@@ -48,7 +48,10 @@
         "physical_evidence": { "type": "array", "items": { "$ref": "#/$defs/evidenceRef" } },
         "host_virtualized": { "type": ["boolean", "null"] },
         "cpu_vendor": { "type": "string" },
-        "cpu_family": { "type": ["string", "null"] },
+        "cpu_family": {
+          "type": ["string", "null"],
+          "description": "Linux lscpu decimal family number; the pinned AMD_Vanilla commit lists 15h/16h/17h/19h (21/22/23/25 decimal)."
+        },
         "cpu_model": { "type": "string" },
         "cpu_features": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "amd_v_enabled": { "type": ["boolean", "null"] },
@@ -207,6 +210,12 @@
               "physical_evidence": { "minItems": 1 },
               "host_virtualized": { "const": false },
               "cpu_vendor": { "const": "AuthenticAMD" },
+              "cpu_family": { "enum": ["21", "22", "23", "25"] },
+              "cpu_model": { "minLength": 1 },
+              "linux_distribution": { "minLength": 1 },
+              "kernel_release": { "minLength": 1 },
+              "available_ram_mib": { "type": "integer", "minimum": 1 },
+              "qemu_version": { "minLength": 1 },
               "amd_v_enabled": { "const": true },
               "kvm_device": { "properties": { "readable": { "const": true }, "writable": { "const": true } } },
               "qemu_version_major": { "type": "integer", "minimum": 10 },
@@ -225,7 +234,7 @@
                 ]
               }
             },
-            "required": ["physical_status", "host_virtualized", "cpu_vendor", "amd_v_enabled", "kvm_device", "qemu_version_major", "cpu_features"]
+            "required": ["physical_status", "host_virtualized", "cpu_vendor", "cpu_family", "cpu_model", "linux_distribution", "kernel_release", "available_ram_mib", "qemu_version", "amd_v_enabled", "kvm_device", "qemu_version_major", "cpu_features"]
           },
           "software": {
             "properties": {
@@ -237,8 +246,10 @@
               "core_count_patch_matches_vcpus": { "const": true },
               "recovery_dmg_sha256": { "$ref": "#/$defs/sha256" },
               "recovery_chunklist_sha256": { "$ref": "#/$defs/sha256" },
-              "recovery_disk_sha256": { "$ref": "#/$defs/sha256" }
-            }
+              "recovery_disk_sha256": { "$ref": "#/$defs/sha256" },
+              "install_disk_size_gib": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["install_disk_size_gib"]
           },
           "guest": {
             "properties": {

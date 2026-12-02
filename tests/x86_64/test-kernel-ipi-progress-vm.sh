@@ -97,6 +97,7 @@ python3 - "$stage/qemu.txt" "$stage/ipi-progress-evidence.json" \
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -297,16 +298,16 @@ for (cpu, event_index), phases in sorted(wrapper_snapshots.items()):
 			errors.append("wrapper context did not return to its entry state: " + key)
 	for snapshot in (entry, exit_snapshot):
 		for key, expected in {
-			"irqs_disabled": True, "hardirq": True,
-			"serving_softirq": False, "in_task": False, "in_nmi": False,
+			"irqs_disabled": True, "hardirq": False,
+			"serving_softirq": False, "in_task": True, "in_nmi": False,
 			"rcu_watching": True, "hardirq_stack_inuse": False,
 		}.items():
 			if snapshot.get(key) != expected:
 				errors.append("wrapper boundary has unexpected context: " + key)
 		if snapshot.get("lockdep_configured") and (
-				snapshot.get("lockdep_hardirq_context", 0) < 1 or
-				snapshot.get("lockdep_hardirqs_enabled") is not False):
-			errors.append("lockdep did not report hardirq entry state")
+				snapshot.get("lockdep_hardirq_context", -1) != 0 or
+				snapshot.get("lockdep_hardirqs_enabled", -1) != 0):
+			errors.append("lockdep did not report the outer task-context boundary")
 	wrapper_events.append({"cpu": cpu, "event": event_index,
 			       "entry": entry, "exit": exit_snapshot})
 
@@ -314,26 +315,38 @@ expected_wrapper_vectors = {
 	int(summary.get("owner_cpu", -1)): [251, 252],
 	int(summary.get("observer_cpu", -1)): [252],
 }
+wrapper_vectors_valid = set(wrapper_reports) == set(expected_wrapper_vectors)
+if not wrapper_vectors_valid:
+	errors.append("wrapper reports do not match the expected target CPUs")
 for cpu, expected_vectors in expected_wrapper_vectors.items():
 	report = wrapper_reports.get(cpu)
 	if report is None:
 		errors.append("missing wrapper report for CPU " + str(cpu))
+		wrapper_vectors_valid = False
 		continue
 	if report.get("overflow") != 0:
 		errors.append("wrapper event buffer overflowed on CPU " + str(cpu))
+		wrapper_vectors_valid = False
 	if report.get("count") != len(expected_vectors):
 		errors.append("unexpected wrapper event count on CPU " + str(cpu))
+		wrapper_vectors_valid = False
 	actual_vectors = [event["entry"]["vector"] for event in wrapper_events if event["cpu"] == cpu]
 	if actual_vectors != expected_vectors:
 		errors.append("unexpected wrapper vector sequence on CPU " + str(cpu))
+		wrapper_vectors_valid = False
 	if report.get("cpu") != cpu:
 		errors.append("wrapper report CPU field mismatch")
+		wrapper_vectors_valid = False
 
 kernel_config = Path(os.path.join(kdir, ".config"))
 config_text = kernel_config.read_text() if kernel_config.is_file() else ""
 x86_fred_disabled = "# CONFIG_X86_FRED is not set" in config_text
 if not x86_fred_disabled:
 	errors.append("CONFIG_X86_FRED is not disabled for wrapper-IDT audit")
+nr_cpus_match = re.search(r"^CONFIG_NR_CPUS=(\d+)$", config_text, re.MULTILINE)
+configured_nr_cpus = int(nr_cpus_match.group(1)) if nr_cpus_match else None
+if configured_nr_cpus != 4:
+	errors.append("CONFIG_NR_CPUS is not set to 4 for the three-vCPU guest")
 
 for phase, snapshot in snapshots.items():
 	if summary.get("owner_cpu") is not None and snapshot["cpu"] != summary["owner_cpu"]:
@@ -418,6 +431,7 @@ report = {
 		"guest": "disposable Linux x86_64 v6.12",
 		"accelerator": "QEMU TCG",
 		"virtual_cpus": 3,
+		"configured_nr_cpus": configured_nr_cpus,
 		"x86_fred_enabled": not x86_fred_disabled,
 		"qemu_exit_status": int(exit_status),
 		"linux_guest_poweroff": powerdown,
@@ -459,7 +473,7 @@ report = {
 			snapshot.get("hardirq") is True and snapshot.get("irqs_disabled") is True
 			for snapshot in callback_snapshots
 		),
-		"wrapper_entry_exit_snapshots_return_to_context_baseline": bool(wrapper_events) and all(
+		"wrapper_entry_exit_selected_context_fields_match": bool(wrapper_events) and all(
 			all(event["entry"].get(key) == event["exit"].get(key) for key in (
 				"vector", "cpu", "task_pid", "preempt_count", "irqs_disabled",
 				"hardirq", "serving_softirq", "in_task", "in_nmi", "rcu_watching",
@@ -468,10 +482,9 @@ report = {
 				"lockdep_hardirqs_enabled", "lockdep_softirqs_enabled",
 			)) for event in wrapper_events
 		),
-		"single_and_generic_vectors_observed_on_expected_cpus": not any(
-			"unexpected wrapper" in error for error in errors
-		),
+		"single_and_generic_vectors_observed_on_expected_cpus": wrapper_vectors_valid,
 		"x86_fred_disabled": x86_fred_disabled,
+		"kernel_config_supports_three_vcpus": configured_nr_cpus == 4,
 		"linux_guest_poweroff_observed": powerdown,
 	},
 	"errors": errors,

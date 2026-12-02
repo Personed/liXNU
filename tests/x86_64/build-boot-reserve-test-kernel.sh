@@ -22,6 +22,8 @@ done
 extra_config=()
 disabled_config=()
 config_disable_args=()
+config_set_args=()
+nr_cpus_value=${LIXNU_TEST_KERNEL_NR_CPUS:-}
 required_config_symbols=(64BIT SMP)
 required_disabled_config_symbols=()
 config_enable_args=(
@@ -41,6 +43,14 @@ if [[ -n ${LIXNU_TEST_KERNEL_ENABLE_CONFIG:-} ]]; then
     config_enable_args+=(-e "$symbol")
   done
   required_config_symbols+=("${extra_config[@]}")
+fi
+if [[ -n $nr_cpus_value ]]; then
+  if [[ ! $nr_cpus_value =~ ^[1-9][0-9]*$ ]] ||
+      (( nr_cpus_value < 3 || nr_cpus_value > 8192 )); then
+    echo "LIXNU_TEST_KERNEL_NR_CPUS must be between 3 and 8192" >&2
+    exit 2
+  fi
+  config_set_args+=(--set-val NR_CPUS "$nr_cpus_value")
 fi
 if [[ -n ${LIXNU_TEST_KERNEL_DISABLE_CONFIG:-} ]]; then
   read -r -a disabled_config <<< "$LIXNU_TEST_KERNEL_DISABLE_CONFIG"
@@ -78,6 +88,7 @@ make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig
 "$source_dir/scripts/config" --file "$build_dir/.config" \
   "${config_enable_args[@]}" \
   "${config_disable_args[@]}" \
+  "${config_set_args[@]}" \
   --set-str LOCALVERSION -lixnutest -d LOCALVERSION_AUTO
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 olddefconfig
 for symbol in "${required_config_symbols[@]}"; do
@@ -92,6 +103,11 @@ for symbol in "${required_disabled_config_symbols[@]}"; do
     exit 1
   fi
 done
+if [[ -n $nr_cpus_value ]] &&
+    ! grep -Fxq "CONFIG_NR_CPUS=$nr_cpus_value" "$build_dir/.config"; then
+  echo "required CONFIG_NR_CPUS value was not retained: $nr_cpus_value" >&2
+  exit 1
+fi
 
 printf 'LIXNU_TEST_KERNEL_CONFIG_SHA256=%s\n' \
   "$(sha256sum "$build_dir/.config" | awk '{print $1}')"
@@ -103,7 +119,7 @@ for symbol in \
   MITIGATION_PAGE_TABLE_ISOLATION MITIGATION_L1TF MITIGATION_RETPOLINE \
   MITIGATION_RETHUNK MITIGATION_UNRET_ENTRY MITIGATION_CALL_DEPTH_TRACKING \
   MITIGATION_IBPB_ENTRY MITIGATION_IBRS_ENTRY MITIGATION_SRSO MITIGATION_SLS \
-  MITIGATION_SPECTRE_BHI MITIGATION_SPECTRE_V1 MITIGATION_SPECTRE_V2 \
+  MITIGATION_SPECTRE_BHI MITIGATION_SPECTRE_V1 MITIGATION_SPECTRE_V2 NR_CPUS \
   HAVE_NOINSTR_VALIDATION NOINSTR_VALIDATION OBJTOOL \
   X86_KERNEL_IBT X86_FRED X86_5LEVEL; do
   state=$("$source_dir/scripts/config" --file "$build_dir/.config" --state "$symbol")

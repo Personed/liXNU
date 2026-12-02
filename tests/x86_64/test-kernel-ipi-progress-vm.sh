@@ -64,13 +64,13 @@ fi
 insmod /lixnu_mediation_probe.ko
 insmod /lixnu_ipi_progress_probe.ko
 dmesg > /ipi-progress-dmesg.log
-grep -F 'LIXNU_TEST_MEDIATION_MODULE_PASS' /ipi-progress-dmesg.log
-grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS' /ipi-progress-dmesg.log
+grep -F 'LIXNU_TEST_MEDIATION_MODULE_PASS' /ipi-progress-dmesg.log >/dev/null
+grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS' /ipi-progress-dmesg.log >/dev/null
 rmmod lixnu_ipi_progress_probe
 rmmod lixnu_mediation_probe
 dmesg > /ipi-progress-dmesg.log
-grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_UNLOADED' /ipi-progress-dmesg.log
-grep -F 'LIXNU_TEST_MEDIATION_MODULE_UNLOADED' /ipi-progress-dmesg.log
+grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_UNLOADED' /ipi-progress-dmesg.log >/dev/null
+grep -F 'LIXNU_TEST_MEDIATION_MODULE_UNLOADED' /ipi-progress-dmesg.log >/dev/null
 echo LIXNU_TEST_MEDIATION_IPI_PROGRESS_VM_PASS
 sync
 poweroff -f

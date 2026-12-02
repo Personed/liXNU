@@ -479,6 +479,27 @@ transition or identify the failing step. In particular, resolve:
    must log CPU/vector and fail-stop before another wrapper call; the current
    design has not been implemented or exercised.
 
+9. The bridge-control C layout, field widths, alignment, and assembly
+   constants are generated from `offsetof()` through the pinned
+   `asm-offsets` build and checked at compile time. The bridge build fails on
+   stale generated offsets or architecture/pointer-width mismatches; no
+   handwritten offsets are accepted.
+10. The stack budget is derived independently for the Linux task stack,
+    Linux hardirq stack, shared bridge stack, and shim stack. Record
+    `THREAD_SIZE`, `IRQ_STACK_SIZE`, effective bounds/guards, high-water use,
+    and remaining headroom for each during the full positive path. Include
+    bridge-specific `vmlinux` disassembly and compiler stack-usage output.
+    Any unmeasured stack keeps implementation blocked.
+11. The call-depth state transition is proven for the effective profile:
+    record both `CONFIG_MITIGATION_CALL_DEPTH_TRACKING` and runtime
+    `X86_FEATURE_CALL_DEPTH`; verify the `sarq $5` entry transform and
+    effective `x86_return_thunk`/call-thunk path in final disassembly; and
+    capture `pcpu_hot.call_depth` at worker baseline, after entry transform,
+    after wrapper return, and when the worker resumes in Linux. Match the
+    source-derived transition; preferably compare with a same-profile native
+    CPL0 IPI control. Do not require naive pre/post equality or assume
+    `iretq` reverses the entry transform.
+
 If any item cannot be verified against the pinned source and a proposed
 assembly ABI, the bridge remains blocked before implementation. A future
 passing QEMU probe would show only this single test path; it would not

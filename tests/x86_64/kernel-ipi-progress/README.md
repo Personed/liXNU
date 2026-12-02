@@ -49,7 +49,9 @@ IRQ-off window, during that window, and after `local_irq_restore()` and
 IRQ-off window, the test restores IRQs but keeps preemption disabled while it
 busy-waits, with a bounded timeout, for the tagged callbacks to finish. This
 keeps the owner kthread in task context while still allowing the IPI handlers
-to run. The parser
+to run. The remote worker waits for the owner loop to observe that the single
+callback has returned to task context before it queues the generic
+call-function IPI; the owner does not sleep between those callbacks. The parser
 requires the owner task PID and CPU to remain the same and compares the
 before/after preempt count and task-context flags, checking that the ordinary
 Linux owner context returned to its baseline. The IRQ-off sample must show

@@ -53,6 +53,7 @@ struct lixnu_ipi_progress_probe {
 	struct completion remote_start;
 	struct completion remote_done;
 	struct completion callback_done;
+	struct completion many_start;
 	struct task_struct *owner_task;
 	struct task_struct *remote_task;
 	struct lixnu_test_mediation_owner_token owner;
@@ -273,6 +274,12 @@ static int lixnu_ipi_remote_thread(void *opaque)
 		probe->workers_safe_to_unload = 0;
 	}
 	if (!probe->remote_error) {
+		/* Owner opens the gate only after the single wrapper returns. */
+		if (!wait_for_completion_timeout(&probe->many_start,
+						 msecs_to_jiffies(IPI_WORKER_TIMEOUT_MS)))
+			probe->remote_error = -ETIMEDOUT;
+	}
+	if (!probe->remote_error) {
 		/* Linux v6.12's many-target helper returns void. */
 		smp_call_function(lixnu_ipi_many_callback, probe, 1);
 		if (atomic_read(&probe->many_callback_owner) != 1 ||
@@ -317,6 +324,7 @@ static int lixnu_ipi_owner_thread(void *opaque)
 	unsigned long flags;
 	u64 start_ns, callback_deadline_ns;
 	int owner_cpu, remote_cpu, observer_cpu, error, cleanup_error;
+	bool many_start_sent = false;
 
 	probe->owner_pid = current->pid;
 	owner_cpu = get_cpu();
@@ -398,12 +406,22 @@ static int lixnu_ipi_owner_thread(void *opaque)
 	probe->remote_completed_during_window =
 		atomic_read(&probe->remote_completed);
 	local_irq_restore(flags);
-	/* Keep the owner kthread in task context while the test IPIs drain. */
+	/*
+	 * The remote worker waits for this task-context handoff before it queues
+	 * the generic call-function IPI. Keep the owner active so its wrapper
+	 * boundary can be measured against this task context.
+	 */
 	callback_deadline_ns = ktime_get_ns() +
 		(u64)IPI_WORKER_TIMEOUT_MS * NSEC_PER_MSEC;
 	while (!atomic_read(&probe->remote_completed) &&
-	       ktime_get_ns() < callback_deadline_ns)
+	       ktime_get_ns() < callback_deadline_ns) {
+		if (!many_start_sent && atomic_read(&probe->callback_seen) &&
+		    in_task() && !in_serving_softirq()) {
+			complete(&probe->many_start);
+			many_start_sent = true;
+		}
 		cpu_relax();
+	}
 	preempt_enable();
 
 	if (!probe->ipi_queued_during_window)
@@ -411,6 +429,8 @@ static int lixnu_ipi_owner_thread(void *opaque)
 	else if (probe->callback_during_window ||
 		 probe->remote_completed_during_window)
 		error = -EUCLEAN;
+	else if (!many_start_sent)
+		error = -ETIMEDOUT;
 	else if (!atomic_read(&probe->remote_completed))
 		error = -ETIMEDOUT;
 
@@ -561,6 +581,7 @@ static int __init lixnu_ipi_progress_init(void)
 	init_completion(&lixnu_ipi_probe.remote_start);
 	init_completion(&lixnu_ipi_probe.remote_done);
 	init_completion(&lixnu_ipi_probe.callback_done);
+	init_completion(&lixnu_ipi_probe.many_start);
 	atomic_set(&lixnu_ipi_probe.ipi_queued, 0);
 	atomic_set(&lixnu_ipi_probe.callback_seen, 0);
 	atomic_set(&lixnu_ipi_probe.callback_cpu, -1);

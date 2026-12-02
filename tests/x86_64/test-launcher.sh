@@ -147,6 +147,23 @@ expect_check_failure() {
   [[ ! -e "$QEMU_LOG" ]] || fail "$name started QEMU"
 }
 
+assert_install_disk_args() {
+  local disk_path="$1" disk_format="$2"
+  python3 - "$QEMU_LOG" "$disk_path" "$disk_format" <<'PY'
+from pathlib import Path
+import sys
+
+args = [arg.decode() for arg in Path(sys.argv[1]).read_bytes().split(b"\0") if arg]
+disk_path, disk_format = sys.argv[2:]
+expected_drive = f"file={disk_path.replace(',', ',,')},format={disk_format},if=none,id=disk1"
+assert args.count(expected_drive) == 1, f"expected one install disk drive: {expected_drive}"
+drive_index = args.index(expected_drive)
+assert args[drive_index - 1] == "-drive"
+assert args[drive_index + 1:drive_index + 3] == ["-device", "ide-hd,drive=disk1,bus=sata.3"]
+print(f"fake QEMU install disk contract passed ({disk_format})")
+PY
+}
+
 [[ -x "$LAUNCHER" ]] || fail "launcher is missing or not executable: $LAUNCHER"
 
 expect_check_failure missing_disk 'DISK is not a readable file' "DISK=$FIXTURE_DIR/missing disk.raw"
@@ -159,6 +176,17 @@ expect_check_failure unmatched_ovmf_vars 'OVMF_CODE must be set when OVMF_VARS_T
 expect_check_failure missing_smc 'APPLE_SMC_OSK must be set' APPLE_SMC_OSK=
 expect_check_failure invalid_smc 'APPLE_SMC_OSK must contain exactly 64 characters' APPLE_SMC_OSK=short
 expect_check_failure invalid_disk_format 'DISK_FORMAT must be raw or qcow2' DISK_FORMAT=vmdk
+expect_check_failure missing_install_disk 'INSTALL_DISK is not a readable and writable file' \
+  "INSTALL_DISK=$FIXTURE_DIR/missing install target.raw"
+INSTALL_DISK_FOR_BAD_FORMAT="$TMP_DIR/install target with invalid format.raw"
+printf 'separate writable install target\n' >"$INSTALL_DISK_FOR_BAD_FORMAT"
+expect_check_failure invalid_install_disk_format 'INSTALL_DISK_FORMAT must be raw or qcow2' \
+  "INSTALL_DISK=$INSTALL_DISK_FOR_BAD_FORMAT" INSTALL_DISK_FORMAT=vmdk
+INSTALL_DISK_HARDLINK_TO_SOURCE="$TMP_DIR/install target same source.raw"
+ln -- "$DISK" "$INSTALL_DISK_HARDLINK_TO_SOURCE"
+expect_check_failure same_install_disk_as_source 'INSTALL_DISK must be a separate file from DISK' \
+  "INSTALL_DISK=$INSTALL_DISK_HARDLINK_TO_SOURCE"
+rm -f -- "$INSTALL_DISK_HARDLINK_TO_SOURCE"
 expect_check_failure wrong_arch 'requires an x86_64 Linux host' HOST_ARCH=aarch64
 expect_check_failure missing_qemu_img 'qemu-img executable not found' QEMU_IMG="$BIN_DIR/missing qemu-img"
 expect_check_failure missing_flock 'flock executable not found' FLOCK="$BIN_DIR/missing flock"
@@ -292,6 +320,49 @@ grep -Fq "osk = \"$SMC_KEY\"" "$QEMU_SMC_CONFIG_LOG" || fail 'temporary SMC conf
 ! compgen -G "$STATE_DIR/qemu-smc.*" >/dev/null || fail 'temporary SMC config was not removed after QEMU exited'
 
 [[ "$SOURCE_BEFORE" == "$(sha256sum -- "$DISK" | awk '{print $1}')" ]] || fail 'source disk was modified'
+
+# INSTALL_DISK may not alias the launcher's managed boot overlay, even through
+# a separate hard link. Check this in preflight so QEMU cannot write through it.
+DISK_REALPATH="$(realpath -e -- "$DISK")"
+DISK_ID="$(printf '%s\0' "$DISK_REALPATH" | sha256sum | awk '{print substr($1, 1, 20)}')"
+MANAGED_BOOT_OVERLAY="$STATE_DIR/disk-$DISK_ID.qcow2"
+[[ -f "$MANAGED_BOOT_OVERLAY" ]] || fail 'managed boot overlay was not created at its expected path'
+INSTALL_DISK_HARDLINK_TO_OVERLAY="$TMP_DIR/install target same managed overlay.qcow2"
+ln -- "$MANAGED_BOOT_OVERLAY" "$INSTALL_DISK_HARDLINK_TO_OVERLAY"
+rm -f -- "$QEMU_LOG"
+expect_check_failure same_install_disk_as_managed_overlay \
+  'INSTALL_DISK must be separate from the managed boot-disk overlay' \
+  "INSTALL_DISK=$INSTALL_DISK_HARDLINK_TO_OVERLAY"
+rm -f -- "$INSTALL_DISK_HARDLINK_TO_OVERLAY"
+
+expect_check_failure same_install_disk_as_vars_file \
+  'INSTALL_DISK must be separate from the UEFI variables file' \
+  "INSTALL_DISK=$VARS_FILE" INSTALL_DISK_FORMAT=raw
+INSTALL_DISK_HARDLINK_TO_VARS_FILE="$TMP_DIR/install target same UEFI vars.fd"
+ln -- "$VARS_FILE" "$INSTALL_DISK_HARDLINK_TO_VARS_FILE"
+expect_check_failure same_install_disk_as_vars_file_hardlink \
+  'INSTALL_DISK must be separate from the UEFI variables file' \
+  "INSTALL_DISK=$INSTALL_DISK_HARDLINK_TO_VARS_FILE" INSTALL_DISK_FORMAT=raw
+rm -f -- "$INSTALL_DISK_HARDLINK_TO_VARS_FILE"
+
+INSTALL_DISK_QCOW2="$TMP_DIR/install target, qcow2.raw"
+printf 'qcow2 install target fixture\n' >"$INSTALL_DISK_QCOW2"
+env "${BASE_ENV[@]}" "INSTALL_DISK=$INSTALL_DISK_QCOW2" ACCEL=tcg "$LAUNCHER" \
+  >"$TMP_DIR/launch-install-disk-qcow2.out" 2>&1 || {
+  cat "$TMP_DIR/launch-install-disk-qcow2.out" >&2
+  fail 'valid default qcow2 INSTALL_DISK launch failed'
+}
+assert_install_disk_args "$INSTALL_DISK_QCOW2" qcow2
+
+INSTALL_DISK_RAW="$TMP_DIR/install target raw.raw"
+printf 'raw install target fixture\n' >"$INSTALL_DISK_RAW"
+env "${BASE_ENV[@]}" "INSTALL_DISK=$INSTALL_DISK_RAW" INSTALL_DISK_FORMAT=raw ACCEL=tcg "$LAUNCHER" \
+  >"$TMP_DIR/launch-install-disk-raw.out" 2>&1 || {
+  cat "$TMP_DIR/launch-install-disk-raw.out" >&2
+  fail 'valid raw INSTALL_DISK launch failed'
+}
+assert_install_disk_args "$INSTALL_DISK_RAW" raw
+[[ "$(<"$QEMU_IMG_COUNT")" == 1 ]] || fail 'INSTALL_DISK launch recreated the managed boot overlay'
 
 rm -f -- "$QEMU_LOG"
 env "${BASE_ENV[@]}" ACCEL=tcg QEMU_HOLD_SECONDS=3 "$LAUNCHER" >"$TMP_DIR/launch-held.out" 2>&1 &

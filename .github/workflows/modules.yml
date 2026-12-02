@@ -204,7 +204,7 @@ jobs:
         id: kernel
         run: |
           scripts/ci/disable-microsoft-apt-feed.sh
-          sudo apt-get update -qq
+          scripts/ci/apt-update-with-retries.sh
           pkg=$(apt-cache search --names-only '^linux-headers-[0-9.]+-[0-9]+-generic$' | awk '{print $1}' | sort -V | tail -1)
           echo "headers: $pkg"
           sudo apt-get install -y -qq "$pkg" >/dev/null

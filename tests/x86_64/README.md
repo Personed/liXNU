@@ -31,7 +31,8 @@ neither is marked supported until tested on physical hardware.
   (`/usr/share/edk2/x64`), and openSUSE (`/usr/share/qemu`) layouts. `OVMF_DIR` adds a custom directory; explicit
   `OVMF_CODE` and `OVMF_VARS_TEMPLATE` remain supported.
 - A bootable Tahoe 26 x86_64 raw or qcow2 disk with EFI/OpenCore already configured. AMD guests need matching OpenCore
-  AMD kernel patches.
+  AMD kernel patches. For a first install, the Linux recovery-image packer and a separate writable target disk are
+  documented in [`docs/x86_64-amd-qemu-kvm-first-boot.md`](../../docs/x86_64-amd-qemu-kvm-first-boot.md).
 - A locally supplied 64-byte Apple SMC OSK value in `APPLE_SMC_OSK`. Keep it out of the repository and logs. The launcher writes it to a mode-0600 temporary QEMU config, never puts it in QEMU's argv or environment, and removes the config when QEMU exits.
 
 The launcher defaults to `CPU_MODEL=host` in KVM mode so the guest receives the actual host CPU model/features. TCG
@@ -49,8 +50,10 @@ scripts/x86_64/xnulinux-boot.sh --check
 scripts/x86_64/xnulinux-boot.sh
 ```
 
-For a raw image, set `DISK_FORMAT=raw`. Override `OVMF_DIR`, `OVMF_CODE`, `OVMF_VARS_TEMPLATE`, `STATE_DIR`,
-`QEMU_DISPLAY`, `CPU_MODEL`, `CPUS`, or `RAM_MB` when the host needs different paths or resources. The default state directory is
+For a raw image, set `DISK_FORMAT=raw`. Set `INSTALL_DISK` and `INSTALL_DISK_FORMAT` to attach a separate writable disk
+for an installer target. The launcher writes to this file directly; make a fresh image and do not select a disk with
+data you need. Override `OVMF_DIR`, `OVMF_CODE`, `OVMF_VARS_TEMPLATE`, `STATE_DIR`, `QEMU_DISPLAY`, `CPU_MODEL`, `CPUS`,
+or `RAM_MB` when the host needs different paths or resources. The default state directory is
 `$XDG_STATE_HOME/xnulinux/x86_64` when `XDG_STATE_HOME` is set, or `~/.local/state/xnulinux/x86_64` otherwise. It
 stores writable OVMF variables and a persistent qcow2 overlay backed by the source disk. Only one QEMU process may use a
 state directory at a time; use one readable, writable, and searchable `STATE_DIR` per VM. Guest writes do not change the source image. Keep the source
@@ -84,11 +87,17 @@ loads the supplied `fki.ko`. The default runner command below builds its own FKI
 
 ```sh
 bash tests/x86_64/test-launcher.sh
+bash tests/x86_64/test-prepare-recovery-disk.sh
 bash tests/x86_64/test-tcg-smoke.sh
 tests/x86_64/tcg-smoke.sh /path/to/x86_64/vmlinuz /path/to/initrd.cpio.gz
 tests/x86_64/test-boundary-probe-vm.sh /path/to/x86_64/kernel-headers
 tests/x86_64/exception-recovery/test-vm.sh /path/to/x86_64/kernel-headers
 ```
+
+The fixture-based recovery packager test needs `qemu-img`, `sgdisk` (from `gdisk`), and `mformat`, `mmd`, `mcopy`,
+and `mdir` (from `mtools`). It builds sparse 4 GiB images from synthetic OpenCore and Recovery files, checks the GPT
+EFI partition and FAT32 sector count against each other, and verifies the copied file contents for both supported
+Recovery pair names. It does not download or commit Apple recovery data.
 
 The smoke initramfs must print `XNU_LINUX_TCG_BOOTED` on its serial console and shut down before the timeout. TCG boots
 only a disposable Linux guest; it does not demonstrate macOS boot, KVM, Intel/AMD compatibility or useful performance.

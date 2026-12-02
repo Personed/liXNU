@@ -32,7 +32,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           scripts/ci/disable-microsoft-apt-feed.sh
-          sudo apt-get update
+          scripts/ci/apt-update-with-retries.sh
           sudo apt-get install --yes qemu-system-arm qemu-efi-aarch64 qemu-utils
       - name: Install QEMU on Windows
         if: runner.os == 'Windows'
@@ -84,7 +84,7 @@ jobs:
       - name: Install QEMU and ARM64 UEFI firmware
         run: |
           scripts/ci/disable-microsoft-apt-feed.sh
-          sudo apt-get update
+          scripts/ci/apt-update-with-retries.sh
           sudo apt-get install --yes qemu-system-arm qemu-efi-aarch64 qemu-utils qemu-system-gui xvfb x11-utils
       - name: Start the graphical ARM64 guest through ${{ matrix.display_backend }}
         env:

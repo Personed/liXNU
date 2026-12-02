@@ -188,7 +188,7 @@ and lists the Tahoe artifact and ABI evidence still required before any XNU hand
 as validation objects without linking them into `xnu.ko`; on x86_64 `macho_rebase()` returns `-EOPNOTSUPP` rather than
 simulating PAC signing. `build-xnu-main.sh KDIR` remains a diagnostic probe and currently exposes AArch64-specific
 assumptions in `xnu_main.c`; it is not yet an x86_64 pass condition. The x86_64 fail-closed XNU target rejects CPUs
-that lack the documented feature floor before reaching its world-switch refusal. The native port must keep XNU execution
+that lack the documented feature floor before reaching its world-switch refusal; that gate tests refusal behavior only and is not a measured physical support minimum. Use the physical boundary procedure below to establish any claimed floor. The native port must keep XNU execution
 capability disabled until its context switch, memory isolation and exception paths are implemented.
 
 `tools/dev/x86_64/xnu-macho-inspect` is a host-side read-only inspector for a candidate `kernel.development` artifact.
@@ -232,7 +232,31 @@ the x86_64 parser job. No Tahoe artifact has yet been confirmed against this sub
 
 ## Acceptance evidence still required
 
-- Boot Tahoe 26 to the desktop on physical Intel and AMD PCs separately. Record CPU model/features, Linux kernel,
-  RAM, guest build, display/input/network/disk results, shutdown and host-integrity checks.
+- Boot macOS Tahoe 26.7.3 (25G342) to the desktop on physical Intel and AMD PCs separately. Record CPU model/features, Linux kernel,
+  RAM, XNU/Tahoe build, display/input/network/disk results, shutdown initiated by the hosted macOS system, and
+  host-integrity checks after shutdown.
 - Re-run the documented macOS 27 ARM64 desktop smoke on supported ARM64 hardware and record the result.
-- Keep support rows separate and claim only combinations with complete logs and passing results.
+- Keep support rows separate and claim only combinations with complete logs and passing results. One successful PC
+  does not establish universal compatibility.
+
+### Establishing CPU, RAM, and Linux kernel floors
+
+Measure Intel and AMD separately on physical PCs. For each claimed floor, the upper point must pass the
+complete native hosted-XNU route to the Tahoe desktop, including shutdown and host-integrity checks; the nearest
+tested lower point must fail at the relevant documented compatibility or resource gate. Vary one limit at a time
+while holding the other recorded inputs constant where the hardware permits. If CPU features/topology or memory
+visibility change together, record the complete profiles and leave a generalized floor unestablished. The
+fail-closed stub's refusal, a build-only result, or a QEMU/virtual-machine result never establishes a native physical
+floor. If a boundary has not been bracketed, mark its minimum as **not established**. CI and virtual-machine results
+do not establish physical minimums.
+
+| Floor | Evidence to record |
+| --- | --- |
+| CPU | Vendor, model, family/model/stepping, microcode, socket/core/thread counts, page size, and the complete CPU feature set. Establish a CPU floor only from a full physical native hosted-XNU pass and a lower physical CPU profile rejected at XNU's compatibility gate; the fail-closed stub's refusal never establishes an accepted floor. |
+| RAM | Installed DIMM capacity from hardware/firmware when available; Linux `MemTotal` and `MemAvailable` before artifact preparation and at boot; any `mem=` limit or firmware reservation; and the FKI carve-out size/ownership plus XNU-managed memory. Report installed RAM separately from memory visible and available to Linux. |
+| Linux kernel | Distribution, exact release, source/header provenance, kernel `.config` hash, compiler/Kbuild version, page size, and relevant config symbols. Keep the build floor separate from the runtime floor: an older-version build failure establishes only a build floor; a runtime floor requires the full native route on the oldest passing release and a lower tested release rejected at the expected runtime gate. |
+
+For each boundary run, retain the CPU and memory report, kernel/config provenance, XNU and FKI build identifiers,
+boot-stage logs, module load/unload results, the hosted macOS shutdown request, and the final Linux host state. A crash,
+host-integrity failure, or unexplained boot failure is not a valid minimum boundary; report it as a failed acceptance
+run.

@@ -233,6 +233,26 @@ the x86_64 parser job. No Tahoe artifact has yet been confirmed against this sub
 ## Acceptance evidence still required
 
 - Boot Tahoe 26 to the desktop on physical Intel and AMD PCs separately. Record CPU model/features, Linux kernel,
-  RAM, guest build, display/input/network/disk results, shutdown and host-integrity checks.
+  RAM, XNU/Tahoe build, display/input/network/disk results, shutdown initiated by the hosted macOS system, and
+  host-integrity checks after shutdown.
 - Re-run the documented macOS 27 ARM64 desktop smoke on supported ARM64 hardware and record the result.
-- Keep support rows separate and claim only combinations with complete logs and passing results.
+- Keep support rows separate and claim only combinations with complete logs and passing results. One successful PC
+  does not establish universal compatibility.
+
+### Establishing CPU, RAM, and Linux kernel floors
+
+Measure Intel and AMD separately on physical PCs. Start with a complete passing profile and vary one limit at a time
+while holding the other recorded inputs constant. Report the lowest passing point and the nearest tested lower point
+that fails at a documented, expected gate. If a boundary has not been bracketed, mark its minimum as **not
+established**. CI and virtual-machine results do not establish physical minimums.
+
+| Floor | Evidence to record |
+| --- | --- |
+| CPU | Vendor, model, family/model/stepping, microcode, socket/core/thread counts, page size, and the complete CPU feature set. State the lowest passing feature set and the nearest tested lower set rejected by the documented fail-closed gate. |
+| RAM | Physical `MemTotal` and `MemAvailable` before artifact preparation and at boot; the FKI reservation/carve-out size and ownership; and the lowest passing and nearest failing physical-memory levels. Keep total host RAM, available RAM, and XNU-managed memory distinct. |
+| Linux kernel | Distribution, exact release, matching headers and their provenance, kernel `.config` hash, compiler/Kbuild version, page size, and relevant config symbols. State the oldest passing release and nearest tested lower release rejected by the documented gate. |
+
+For each boundary run, retain the CPU and memory report, kernel/config provenance, XNU and FKI build identifiers,
+boot-stage logs, module load/unload results, the hosted macOS shutdown request, and the final Linux host state. A crash,
+host-integrity failure, or unexplained boot failure is not a valid minimum boundary; report it as a failed acceptance
+run.

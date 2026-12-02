@@ -307,9 +307,7 @@ jobs:
       - name: Test QEMU console marker parser
         run: python tests/qemu/test_boot_parser.py
       - name: Smoke test the ARM64 modules
-        run: |
-          qemu-system-aarch64 --version
-          python tests/qemu/boot.py qemu-guest
+        run: python tests/qemu/boot.py qemu-guest
   build-linux-6-12:
     # Debian 13 keeps the older 6.12 API path covered on native ARM64.
     runs-on: ubuntu-24.04-arm

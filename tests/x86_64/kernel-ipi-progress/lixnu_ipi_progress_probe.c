@@ -257,9 +257,13 @@ static int lixnu_ipi_remote_thread(void *opaque)
 		probe->remote_error = -ETIMEDOUT;
 		probe->workers_safe_to_unload = 0;
 	}
-	if (!probe->remote_error)
-		probe->remote_error = smp_call_function(
-			lixnu_ipi_many_callback, probe, 1);
+	if (!probe->remote_error) {
+		/* Linux v6.12's many-target helper returns void. */
+		smp_call_function(lixnu_ipi_many_callback, probe, 1);
+		if (atomic_read(&probe->many_callback_owner) != 1 ||
+		    atomic_read(&probe->many_callback_observer) != 1)
+			probe->remote_error = -EUCLEAN;
+	}
 	if (probe->remote_error) {
 		complete(&probe->remote_done);
 		lixnu_ipi_wait_for_stop();

@@ -82,6 +82,7 @@ find "$build_dir" -type f -name '*.su' -print0 |
 
 {
 	echo "scope=compile-only; no QEMU boot or runtime execution"
+	echo "alternative_sections=whole_vmlinux; fixture_attribution=not_checked; runtime_application=not_observed"
 	echo "runtime_stack_high_water=not_measured"
 	echo "full_call_chain_budget=not_established"
 	echo "bridge_or_XNU_execution=not_performed"

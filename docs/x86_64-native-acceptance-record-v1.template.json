@@ -136,7 +136,8 @@
       "evidence": []
     },
     "xnu_managed_memory_bytes": null,
-    "evidence": []
+    "evidence": [],
+    "xnu_memory_evidence": []
   },
   "stages": {
     "preflight": {

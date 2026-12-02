@@ -1,9 +1,9 @@
 # Linux synchronous TLB progress probe
 
-This test boots a disposable Linux v6.12 guest under QEMU TCG and loads a
-test-only module. The module touches one `vmalloc()` page on each of two online
-vCPUs. The target vCPU then masks local interrupts for a bounded 100 ms window
-while the other vCPU frees that page with `vfree()`.
+This workflow boots a disposable Linux v6.12 guest under QEMU TCG. Its first
+test-only module touches one `vmalloc()` page on each of two online vCPUs. The
+target vCPU then masks local interrupts for a bounded 100 ms window while the
+other vCPU frees that page with `vfree()`.
 
 The guest is built with `CONFIG_DEBUG_KERNEL` and `CONFIG_DEBUG_PAGEALLOC` and
 boots with `debug_pagealloc=on`. This configuration matters: ordinary Linux
@@ -20,10 +20,11 @@ that setting retain the prior kernel profile.
 
 The workflow also applies
 [`0003-lixnu-test-tlb-progress-marker.patch`](../../../patches/linux/x86_64/0003-lixnu-test-tlb-progress-marker.patch)
-to the disposable Linux source. The x86 TLB path records the expected
-`do_kernel_range_flush` callback. The generic Linux SMP path publishes the
-marker after queuing that callback and sending an IPI, before the synchronous
-completion wait ([v6.12 source](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L853-L885)).
+callback: `do_kernel_range_flush` for the kernel-range probe, or
+`flush_tlb_func` and the `freed_tables` bit for the user-mm probe. The generic
+Linux SMP path publishes the marker after queuing that callback and sending
+an IPI, before the synchronous completion wait
+([v6.12 source](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L853-L885)).
 If the callback queue was already non-empty and the normal send was coalesced,
 the test patch sends an additional IPI to the remote callback mask before
 publishing the marker. The marker proves the send occurred, not that the remote
@@ -35,6 +36,28 @@ IRQ-off window, and the pass log records which vector arrived. This confirms
 arrival at the local APIC, not handler execution; the callback runs after IRQs
 are restored. The marker and pending-vector waits are each bounded at 5 seconds
 and fail the test if they expire.
+
+## User-mm invalidation paths
+
+The same disposable guest also loads a separate test-only miscdevice and a
+statically linked userspace harness. Two pthreads in the same process are
+pinned to separate vCPUs. The target thread writes the mapped page(s), enters
+the module ioctl with its user `mm` still active, disables local interrupts,
+and waits for the kernel marker and pending call-function vector. The owner
+thread then runs one of two synchronous user-mm operations:
+
+- `mprotect(PROT_NONE)` on a resident page; the kernel marker must report
+  `freed_tables=0`.
+- `munmap()` of a touched 4 MiB mapping after requesting
+  `MADV_NOHUGEPAGE` where supported; the kernel marker must report
+  `freed_tables=1`, showing the page-table-freeing path was taken.
+
+For both operations the harness requires a call-function vector in the target
+CPU's local APIC IRR, a bounded 100 ms IRQ-off measurement, and an operation
+duration of at least half that window. The owner syscall can return only after
+the target restores interrupts and Linux services the queued callback. These
+checks exercise the pinned `native_flush_tlb_multi()` path with and without
+page-table freeing; they do not test a CPU executing XNU.
 
 After the IRQ-off window, the remote thread waits up to 30 seconds for `vfree()`
 completion. After `vfree()` returns, the owner separately waits up to 30 seconds
@@ -49,8 +72,8 @@ The workflow reports the QEMU host and guest profile separately: GitHub
 Actions Ubuntu 24.04, QEMU `q35`/TCG, CPU `max,+hypervisor`, two vCPUs, and 1
 GiB guest RAM. These values describe the CI test, not native-host minimums.
 
-This is evidence for one synchronous Linux kernel-range TLB flush path in a
-modified disposable Linux guest. It does not exercise Linux user-mm
-`native_flush_tlb_multi()`, an XNU address space or register context, a ceded
-CPU, production host recovery, physical Intel or AMD hardware, or a supported
-host profile. x86-64 remains experimental and fail-closed.
+This is evidence for one synchronous Linux kernel-range TLB flush and two
+user-mm invalidation cases in a modified disposable Linux guest. It does not
+exercise an XNU address space or register context, a ceded CPU, production
+host recovery, physical Intel or AMD hardware, or a supported host profile.
+x86-64 remains experimental and fail-closed.

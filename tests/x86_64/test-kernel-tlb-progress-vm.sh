@@ -18,10 +18,18 @@ test -s "$kernel" && test -x "$busybox"
 mkdir -p "$stage/tlb" "$stage/rootfs"/{bin,dev,proc,sys}
 cp "$repo/tests/x86_64/kernel-tlb-progress/"* "$stage/tlb/"
 make -C "$kdir" ARCH=x86_64 M="$stage/tlb" modules
+cc -O2 -Wall -Wextra -Werror -static -pthread \
+	-I "$repo/tests/x86_64/kernel-tlb-progress" \
+	"$repo/tests/x86_64/kernel-tlb-progress/user_mm_tlb_progress_test.c" \
+	-o "$stage/user_mm_tlb_progress_test"
 
 install -m 0755 "$busybox" "$stage/rootfs/bin/busybox"
 install -m 0644 "$stage/tlb/lixnu_tlb_progress_probe.ko" \
 	"$stage/rootfs/lixnu_tlb_progress_probe.ko"
+install -m 0644 "$stage/tlb/lixnu_user_mm_tlb_progress_probe.ko" \
+	"$stage/rootfs/lixnu_user_mm_tlb_progress_probe.ko"
+install -m 0755 "$stage/user_mm_tlb_progress_test" \
+	"$stage/rootfs/bin/user_mm_tlb_progress_test"
 printf '%s\n' "$(cat "$kdir/include/config/kernel.release")" > \
 	"$stage/rootfs/expected-kernel-release"
 cat > "$stage/rootfs/init" <<'INIT'
@@ -47,6 +55,13 @@ rmmod lixnu_tlb_progress_probe
 dmesg > /tlb-progress-dmesg.log
 grep -F 'LIXNU_TEST_TLB_PROGRESS_UNLOADED' /tlb-progress-dmesg.log
 echo LIXNU_TEST_TLB_PROGRESS_VM_PASS
+insmod /lixnu_user_mm_tlb_progress_probe.ko
+/bin/user_mm_tlb_progress_test
+dmesg > /tlb-progress-dmesg.log
+rmmod lixnu_user_mm_tlb_progress_probe
+dmesg > /tlb-progress-dmesg.log
+grep -F 'LIXNU_TEST_USER_MM_TLB_PROGRESS_UNLOADED' /tlb-progress-dmesg.log
+echo LIXNU_TEST_USER_MM_TLB_PROGRESS_VM_PASS
 sync
 poweroff -f
 INIT
@@ -68,9 +83,12 @@ set -e
 tr -d '\r' < "$stage/qemu.log" > "$stage/qemu.txt"
 if (( status != 0 )) || \
 	! grep -Fx 'LIXNU_TEST_TLB_PROGRESS_VM_PASS' "$stage/qemu.txt" >/dev/null || \
+	! grep -Fx 'LIXNU_TEST_USER_MM_TLB_PROGRESS_ALL_PASS' "$stage/qemu.txt" >/dev/null || \
+	! grep -Fx 'LIXNU_TEST_USER_MM_TLB_PROGRESS_VM_PASS' "$stage/qemu.txt" >/dev/null || \
 	! grep -F 'reboot: Power down' "$stage/qemu.txt" >/dev/null; then
 	cat "$stage/qemu.txt" >&2
 	echo "test-only Linux TLB progress VM failed (status $status)" >&2
 	exit 1
 fi
 grep -F 'LIXNU_TEST_TLB_PROGRESS_' "$stage/qemu.txt"
+grep -F 'LIXNU_TEST_USER_MM_TLB_PROGRESS_' "$stage/qemu.txt"

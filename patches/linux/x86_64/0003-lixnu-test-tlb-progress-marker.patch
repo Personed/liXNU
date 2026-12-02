@@ -1,0 +1,21 @@
+diff --git a/arch/x86/mm/tlb.c b/arch/x86/mm/tlb.c
+--- a/arch/x86/mm/tlb.c
++++ b/arch/x86/mm/tlb.c
+@@ -2,0 +3 @@
++#include <linux/atomic.h>
+@@ -14,0 +16 @@
++#include <linux/sched.h>
+@@ -24,0 +27,8 @@
++
++/* Test-only handshake for the disposable Linux TLB progress probe. */
++atomic_t lixnu_test_tlb_progress_armed = ATOMIC_INIT(0);
++EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_armed);
++atomic_t lixnu_test_tlb_progress_owner_pid = ATOMIC_INIT(-1);
++EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_owner_pid);
++atomic_t lixnu_test_tlb_progress_flush_entered = ATOMIC_INIT(0);
++EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_flush_entered);
+@@ -1072,0 +1083,4 @@
++		if (atomic_read_acquire(&lixnu_test_tlb_progress_armed) &&
++		    atomic_read(&lixnu_test_tlb_progress_owner_pid) == current->pid)
++			atomic_set_release(
++				&lixnu_test_tlb_progress_flush_entered, 1);

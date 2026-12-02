@@ -99,6 +99,9 @@ and `mdir` (from `mtools`), plus Python 3 for plist preflight. It builds sparse 
 and Recovery files, checks the GPT EFI partition and FAT32 sector count against each other, and verifies that the AMD
 reporter kext is present and enabled. It checks that the generated recovery image has mode `0600` and verifies the
 copied file contents for both supported Recovery pair names. It does not download or commit Apple recovery data.
+`test-create-install-disk.sh` uses a fake `qemu-img` to verify private permissions,
+destination no-clobber behavior, symlink rejection, and atomic publication under
+a concurrent destination race; it does not require QEMU or allocate a guest disk.
 
 The smoke initramfs must print `XNU_LINUX_TCG_BOOTED` on its serial console and shut down before the timeout. TCG boots
 only a disposable Linux guest; it does not demonstrate macOS boot, KVM, Intel/AMD compatibility or useful performance.

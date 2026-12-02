@@ -40,22 +40,29 @@ def main() -> int:
         if valid_timestamp.returncode != 0:
             raise AssertionError(f"RFC 3339 timestamp should validate: {valid_timestamp.stderr}")
 
-        record_data["reported_at_utc"] = "02/12/2026 20:22"
+        record_data["reported_at_utc"] = "2026-12-02T20:22:00+01:30"
         record.write_text(json.dumps(record_data), encoding="utf-8")
-        invalid_timestamp_bytes = record.read_bytes()
-        invalid_timestamp = run(record)
-        if invalid_timestamp.returncode != 1 or "reported_at_utc" not in invalid_timestamp.stderr:
-            raise AssertionError(
-                "local-format timestamp was accepted or reported without its field path: "
-                f"stdout={invalid_timestamp.stdout!r}, stderr={invalid_timestamp.stderr!r}"
-            )
-        if record.read_bytes() != invalid_timestamp_bytes:
-            raise AssertionError("validator modified the run record while checking it")
+        valid_offset = run(record)
+        if valid_offset.returncode != 0:
+            raise AssertionError(f"RFC 3339 timezone offset should validate: {valid_offset.stderr}")
+
+        for invalid_value in ("02/12/2026 20:22", "2026-12-02T20:22:00+01:60"):
+            record_data["reported_at_utc"] = invalid_value
+            record.write_text(json.dumps(record_data), encoding="utf-8")
+            invalid_timestamp_bytes = record.read_bytes()
+            invalid_timestamp = run(record)
+            if invalid_timestamp.returncode != 1 or "reported_at_utc" not in invalid_timestamp.stderr:
+                raise AssertionError(
+                    f"invalid timestamp {invalid_value!r} was accepted or reported without its field path: "
+                    f"stdout={invalid_timestamp.stdout!r}, stderr={invalid_timestamp.stderr!r}"
+                )
+            if record.read_bytes() != invalid_timestamp_bytes:
+                raise AssertionError("validator modified the run record while checking it")
 
         if original_bytes == invalid_timestamp_bytes:
             raise AssertionError("invalid timestamp fixture did not change the record")
 
-    print("PASS: acceptance record validates, rejects invalid date-time, and remains unchanged")
+    print("PASS: acceptance record validates RFC 3339 offsets, rejects invalid timestamps, and remains unchanged")
     return 0
 
 

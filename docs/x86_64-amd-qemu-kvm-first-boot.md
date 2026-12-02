@@ -227,11 +227,8 @@ files.
   "$VM_DIR/tahoe-recovery.raw" \
   "$EFI_DIR" \
   "$RECOVERY_DIR"
-(
-  umask 077
-  qemu-img create -f qcow2 "$VM_DIR/tahoe-install.qcow2" 100G
-)
-chmod 600 "$VM_DIR/tahoe-install.qcow2"
+"$REPO_DIR/scripts/x86_64/create-install-disk.sh" \
+  "$VM_DIR/tahoe-install.qcow2" 100
 ```
 
 The first disk is a sparse 4 GiB GPT/FAT32 UEFI boot source with OpenCore and
@@ -242,6 +239,9 @@ file. Both output images are private to the current user (mode `0600`): the
 recovery disk contains the generated SMBIOS config, and the install target may
 hold guest data. The install target's contents persist across VM runs. To start
 over, create a new target image rather than reusing a disk with data you need.
+The install-disk helper refuses existing files and symlinks, stages the image
+on the destination filesystem, and publishes it atomically without replacing a
+destination created concurrently.
 
 Record the downloaded image hashes and both disks' virtual sizes (not the
 sparse files' allocated sizes) for the run record:

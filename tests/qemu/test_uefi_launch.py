@@ -60,6 +60,35 @@ class UefiLaunchTest(unittest.TestCase):
         run.assert_called_once()
         qemu.kill.assert_called_once_with()
 
+    def test_windows_firmware_discovery_uses_qemu_install_data_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            install_dir = Path(directory) / "qemu"
+            data_dir = install_dir / "share" / "qemu"
+            data_dir.mkdir(parents=True)
+            code = data_dir / "edk2-aarch64-code.fd"
+            variables = data_dir / "edk2-arm-vars.fd"
+            code.touch()
+            variables.touch()
+
+            with mock.patch("os.name", "nt"):
+                with mock.patch.dict(
+                    os.environ,
+                    {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
+                ):
+                    with mock.patch(
+                        "shutil.which",
+                        return_value=str(install_dir / "qemu-system-aarch64.exe"),
+                    ):
+                        with mock.patch(
+                            "subprocess.run",
+                            side_effect=AssertionError(
+                                "Windows discovery must not run qemu -L help"
+                            ),
+                        ) as run:
+                            self.assertEqual(self.firmware_pair(), (code, variables))
+
+            run.assert_not_called()
+
     def test_firmware_discovery_timeout_is_reported(self):
         with mock.patch.dict(
             os.environ,
@@ -96,23 +125,30 @@ class UefiLaunchTest(unittest.TestCase):
         directories = [Path("/usr/share/AAVMF")]
         qemu = shutil.which("qemu-system-aarch64")
         if qemu:
-            try:
-                result = subprocess.run(
-                    [qemu, "-L", "help"],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    errors="replace",
-                    timeout=15,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired:
-                self.fail(
-                    "QEMU firmware discovery did not finish within 15 seconds "
-                    "(qemu-system-aarch64 -L help)"
-                )
-            directories.extend(Path(line.strip()) for line in (result.stdout or "").splitlines()
-                               if line.strip())
+            qemu_directory = Path(qemu).parent
+            directories.extend((
+                qemu_directory,
+                qemu_directory / "share",
+                qemu_directory / "share" / "qemu",
+            ))
+            if os.name != "nt":
+                try:
+                    result = subprocess.run(
+                        [qemu, "-L", "help"],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        errors="replace",
+                        timeout=15,
+                        check=False,
+                    )
+                except subprocess.TimeoutExpired:
+                    self.fail(
+                        "QEMU firmware discovery did not finish within 15 seconds "
+                        "(qemu-system-aarch64 -L help)"
+                    )
+                directories.extend(Path(line.strip()) for line in (result.stdout or "").splitlines()
+                                   if line.strip())
         for directory in directories:
             for code_name, vars_name in pairs:
                 code = directory / code_name

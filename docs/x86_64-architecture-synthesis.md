@@ -29,6 +29,8 @@ PR [#397](https://github.com/Personed/liXNU/pull/397) built a disposable Linux 6
 
 This narrows the experimental question: a kernel with purpose-built dispatch hooks can exercise callback and token-validation shapes. It does **not** establish an upstream Linux interface, production CPU ownership, or a module-safe production mediation boundary; the experiment modifies Linux syscall and exception dispatch in the test kernel. It also does not prove Linux IPI/TLB progress and quiescence while a CPU is ceded, transfer host CR3/PCID/GS/IDT state, compose address spaces, enter or return from XNU, recover production faults, shut down XNU, match the Tahoe 26.7.3 target source, or validate either physical Intel or AMD profile.
 
+PR [#403](https://github.com/Personed/liXNU/pull/403) adds a read-only audit of the pinned upstream Linux 6.12 TLB, call-function queue, IPI-handler, reschedule, and CPU-hotplug paths ([audit at merge commit](https://github.com/Personed/liXNU/blob/f40245dc60d09b9ed4db6bbd2217a06a4a3b6d3e/docs/x86_64-linux-6.12-ipi-tlb-source-audit.md)). It records the online-CPU target filter, queue coalescing, polling-idle service path, and the unbounded normal CSD wait. That source analysis does not implement a Linux service path or prove safe service/quiescence while XNU owns a CPU, so the entry gate remains open.
+
 The probe therefore does not change the decision above. The next gate is evidence for a supported kernel-cooperation interface with production ownership guarantees, or a reviewed change of architecture toward deeper XNU paravirtualization or virtualization. The test-only hooks remain test-only.
 
 ## Enabler mapping, without selecting one

@@ -7,7 +7,7 @@ diff --git a/arch/x86/kernel/lixnu_tlb_map_audit.c b/arch/x86/kernel/lixnu_tlb_m
 new file mode 100644
 --- /dev/null
 +++ b/arch/x86/kernel/lixnu_tlb_map_audit.c
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,425 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Read-only page-table comparison fixture for the disposable Linux v6.12
@@ -309,9 +309,17 @@ new file mode 100644
 +	}
 +
 +	error = lixnu_map_audit_walk(init_mm.pgd, text_va, &text_map);
-+	if (error || text_map.rw || text_map.user || !text_map.exec) {
++	if (error) {
++		failure = "linux_text_walk";
++		goto out;
++	}
++	if (text_map.rw || text_map.user || !text_map.exec) {
++		pr_emerg("LIXNU_TLB_MAP_AUDIT_TEXT_PROFILE rw=%d user=%d "
++			 "exec=%d global=%d leaf_size=%lu va=%#lx pa=%pa\n",
++			 text_map.rw, text_map.user, text_map.exec,
++			 text_map.global, text_map.leaf_size, text_va, &text_map.pa);
 +		failure = "linux_text_profile";
-+		error = error ?: -EINVAL;
++		error = -EINVAL;
 +		goto out;
 +	}
 +	error = lixnu_map_audit_walk(init_mm.pgd, data_va, &data_map);

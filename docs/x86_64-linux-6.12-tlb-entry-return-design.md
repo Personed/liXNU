@@ -296,7 +296,15 @@ numeric maximum wrapper/callback stack budget.
 With the frame at `[regs_base, regs_base + 168)`, use
 `%rsp = regs_base` at the call site: `%rsp % 16 == 0` before `call`,
 and the wrapper enters with `%rsp % 16 == 8` after the return address is
-pushed. Capture `worker_ip` and `saved_task_rsp` together in the pinned control record; set `regs->ip` and `regs->sp` to those worker-continuation values. In this pinned wrapper path they are descriptive metadata, not control-flow inputs. The C wrapper returns `void` to the separate assembly label immediately after `call`, through the SysV return address on the temporary call stack; it does not resume through `pt_regs.ip/sp. The exact bridge configuration and enabled instrumentation must be audited for any consumer that interprets those fields; if one does, fail closed or revise the frame contract. Its live `%rax`, `%rcx`, `%rdx`, `%rsi`, `%rdi`,
+pushed. Capture `worker_ip` and `saved_task_rsp` together in the pinned
+control record; set `regs->ip` and `regs->sp` to those worker-continuation
+values. In this pinned wrapper path they are descriptive metadata, not
+control-flow inputs. The C wrapper returns `void` to the separate assembly
+label immediately after `call`, through the SysV return address on the
+temporary call stack; it does not resume using `pt_regs.ip` or `pt_regs.sp`.
+The exact bridge configuration and enabled instrumentation must be audited
+for any consumer that interprets those fields; if one does, fail closed or
+revise the frame contract. Its live `%rax`, `%rcx`, `%rdx`, `%rsi`, `%rdi`,
 `%r8`-`%r11` values are caller-clobbered; the bridge must restore every
 value needed for shim restoration from the control record, not from live
 registers after the call.

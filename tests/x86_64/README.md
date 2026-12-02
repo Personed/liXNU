@@ -244,7 +244,7 @@ the x86_64 parser job. No Tahoe artifact has yet been confirmed against this sub
 Measure Intel and AMD separately on physical PCs. Start with a complete passing profile and vary one limit at a time
 while holding the other recorded inputs constant. Report the lowest passing point and the nearest tested lower point
 that fails at a documented, expected gate. If a boundary has not been bracketed, mark its minimum as **not
-established**. CI and virtual-machine results do not establish physical minimums.
+established**. CPU generations can change multiple flags and topology together; if tested processors do not isolate a feature difference, record the complete host profiles and leave a generalized CPU floor unestablished. CI and virtual-machine results do not establish physical minimums.
 
 | Floor | Evidence to record |
 | --- | --- |

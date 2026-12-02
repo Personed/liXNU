@@ -5,10 +5,12 @@ test-only module touches one `vmalloc()` page on each of two online vCPUs. The
 target vCPU then masks local interrupts for a bounded 100 ms window while the
 other vCPU frees that page with `vfree()`.
 
-The guest is built with `CONFIG_DEBUG_KERNEL`, `CONFIG_DEBUG_PAGEALLOC`, and
-`CONFIG_FUTEX`, and boots with `debug_pagealloc=on`. `CONFIG_FUTEX` supports
-the static userspace harness's pthread synchronization. This configuration
-matters: ordinary Linux v6.12 `vfree()` lazily queues most vmalloc unmaps. With
+The guest is built with `CONFIG_DEBUG_KERNEL`, `CONFIG_DEBUG_PAGEALLOC`,
+`CONFIG_FUTEX`, and `CONFIG_ADVISE_SYSCALLS`, and boots with
+`debug_pagealloc=on`. `CONFIG_FUTEX` supports the static userspace harness's
+pthread synchronization; `CONFIG_ADVISE_SYSCALLS` enables its
+`madvise(MADV_NOHUGEPAGE)` request. This configuration matters: ordinary Linux
+v6.12 `vfree()` lazily queues most vmalloc unmaps. With
 debug page allocation enabled, `free_unmap_vmap_area()` calls
 `flush_tlb_kernel_range()` synchronously; on x86-64 that path uses
 `on_each_cpu(..., wait=1)`. See the pinned

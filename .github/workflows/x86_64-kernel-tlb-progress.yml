@@ -36,7 +36,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/linux-6.12.tar.gz" -C "$RUNNER_TEMP"
       - name: Build disposable Linux test kernel with TLB progress markers
         env:
-          LIXNU_TEST_KERNEL_ENABLE_CONFIG: DEBUG_KERNEL DEBUG_PAGEALLOC FUTEX
+          LIXNU_TEST_KERNEL_ENABLE_CONFIG: DEBUG_KERNEL DEBUG_PAGEALLOC FUTEX ADVISE_SYSCALLS
         run: |
           bash tests/x86_64/build-boot-reserve-test-kernel.sh \
             "$RUNNER_TEMP/linux-6.12" "$RUNNER_TEMP/linux-build" \

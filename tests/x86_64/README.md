@@ -232,7 +232,7 @@ the x86_64 parser job. No Tahoe artifact has yet been confirmed against this sub
 
 ## Acceptance evidence still required
 
-- Boot Tahoe 26 to the desktop on physical Intel and AMD PCs separately. Record CPU model/features, Linux kernel,
+- Boot macOS Tahoe 26.7.3 (25G342) to the desktop on physical Intel and AMD PCs separately. Record CPU model/features, Linux kernel,
   RAM, XNU/Tahoe build, display/input/network/disk results, shutdown initiated by the hosted macOS system, and
   host-integrity checks after shutdown.
 - Re-run the documented macOS 27 ARM64 desktop smoke on supported ARM64 hardware and record the result.
@@ -250,7 +250,7 @@ established**. CI and virtual-machine results do not establish physical minimums
 | --- | --- |
 | CPU | Vendor, model, family/model/stepping, microcode, socket/core/thread counts, page size, and the complete CPU feature set. State the lowest passing feature set and the nearest tested lower set rejected by the documented fail-closed gate. |
 | RAM | Physical `MemTotal` and `MemAvailable` before artifact preparation and at boot; the FKI reservation/carve-out size and ownership; and the lowest passing and nearest failing physical-memory levels. Keep total host RAM, available RAM, and XNU-managed memory distinct. |
-| Linux kernel | Distribution, exact release, matching headers and their provenance, kernel `.config` hash, compiler/Kbuild version, page size, and relevant config symbols. State the oldest passing release and nearest tested lower release rejected by the documented gate. |
+| Linux kernel | Distribution, exact release, matching headers and their provenance, kernel `.config` hash, compiler/Kbuild version, page size, and relevant config symbols. State the oldest passing release and nearest tested lower release rejected at a documented build or runtime gate. |
 
 For each boundary run, retain the CPU and memory report, kernel/config provenance, XNU and FKI build identifiers,
 boot-stage logs, module load/unload results, the hosted macOS shutdown request, and the final Linux host state. A crash,

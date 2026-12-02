@@ -3,21 +3,34 @@ diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
 +++ b/arch/x86/kernel/Makefile
 @@ -58,0 +59,1 @@
 +obj-y			+= lixnu_tlb_map_audit.o
+diff --git a/init/main.c b/init/main.c
+--- a/init/main.c
++++ b/init/main.c
+@@ -1459,0 +1460,5 @@
++#ifdef CONFIG_X86_64
++/* Test-only hook for the disposable Linux map-audit fixture. */
++extern void lixnu_tlb_map_audit_run(void);
++#endif
++
+@@ -1479,0 +1485,3 @@
++#ifdef CONFIG_X86_64
++	lixnu_tlb_map_audit_run();
++#endif
 diff --git a/arch/x86/kernel/lixnu_tlb_map_audit.c b/arch/x86/kernel/lixnu_tlb_map_audit.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/x86/kernel/lixnu_tlb_map_audit.c
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,424 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Read-only page-table comparison fixture for the disposable Linux v6.12
-+ * bridge preflight. The synthetic root is never installed in CR3.
++ * bridge preflight. It runs after kernel text protection and never installs
++ * its synthetic root in CR3.
 + */
 +#include <linux/cc_platform.h>
 +#include <linux/cpu.h>
 +#include <linux/errno.h>
 +#include <linux/gfp.h>
-+#include <linux/init.h>
 +#include <linux/kernel.h>
 +#include <linux/highmem.h>
 +#include <linux/mm.h>
@@ -257,7 +270,7 @@ new file mode 100644
 +	return still_matches ? -EINVAL : 0;
 +}
 +
-+static int __init lixnu_tlb_map_audit_init(void)
++void lixnu_tlb_map_audit_run(void)
 +{
 +	struct lixnu_map_audit_root synthetic = {};
 +	struct lixnu_map_audit_translation text_map, data_map, guard_map;
@@ -431,6 +444,5 @@ new file mode 100644
 +		"synthetic=never_loaded levels=4 guards=1 "
 +		"linux_global_text=%d linux_global_data=%d negative_checks=7\n",
 +		 text_map.global, data_map.global);
-+	return 0;
++	return;
 +}
-+late_initcall(lixnu_tlb_map_audit_init);

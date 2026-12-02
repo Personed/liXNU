@@ -1,15 +1,17 @@
 # Linux v6.12 bridge map audit fixture
 
 This test-only probe checks the page-table comparison primitive needed by the
-proposed bridge design. A built-in initcall walks the Linux master root at
-init_mm.pgd, builds a sparse four-level synthetic root from freshly allocated
-zeroed pages, and walks that root directly in memory. It never installs the
-synthetic root in CR3 and never reads or writes CR3, CR4, GS, IDTR, sysvec
-state, or XNU.
+proposed bridge design. A test-only x86_64 hook in the disposable Linux
+v6.12 `init/main.c` runs immediately after `mark_readonly()` and walks the
+Linux master root at `init_mm.pgd`. It builds a sparse four-level synthetic
+root from freshly allocated zeroed pages and walks that root directly in
+memory. It never installs the synthetic root in CR3 and never reads or writes
+CR3, CR4, GS, IDTR, sysvec state, or XNU.
 
 The positive fixture compares one kernel text page and one ordinary direct-map
-data page by VA-to-PA and effective RW, USER, and NX permissions. It checks
-that the selected CEA NMI stack guard is absent in both roots. Global-bit
+data page by VA-to-PA and effective RW, USER, and NX permissions after Linux
+has applied its final text protections. It checks that the selected CEA NMI
+stack guard is absent in both roots. Global-bit
 policy is separate: the Linux source bit is recorded but not required to
 match; the marker records the Linux G bit for the selected text and data leaves,
 and the synthetic leaf must have G clear. Negative checks alter leaf and

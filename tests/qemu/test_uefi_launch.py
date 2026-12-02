@@ -66,9 +66,11 @@ class UefiLaunchTest(unittest.TestCase):
             data_dir = install_dir / "share" / "qemu"
             data_dir.mkdir(parents=True)
             code = data_dir / "edk2-aarch64-code.fd"
-            variables = data_dir / "edk2-arm-vars.fd"
+            variables = data_dir / "edk2-aarch64-vars.fd"
+            fallback_variables = data_dir / "edk2-arm-vars.fd"
             code.touch()
             variables.touch()
+            fallback_variables.touch()
 
             path_type = type(install_dir)
             with mock.patch.object(sys.modules[__name__], "Path", path_type):
@@ -124,8 +126,8 @@ class UefiLaunchTest(unittest.TestCase):
 
         pairs = (
             ("AAVMF_CODE.fd", "AAVMF_VARS.fd"),
-            ("edk2-aarch64-code.fd", "edk2-arm-vars.fd"),
             ("edk2-aarch64-code.fd", "edk2-aarch64-vars.fd"),
+            ("edk2-aarch64-code.fd", "edk2-arm-vars.fd"),
         )
         directories = [Path("/usr/share/AAVMF")]
         qemu = shutil.which("qemu-system-aarch64")
@@ -297,7 +299,13 @@ class UefiLaunchTest(unittest.TestCase):
             self.assertIsNotNone(qemu.returncode, output)
             if os.name != "nt":
                 self.assertEqual(qemu.returncode, 0, output)
-            self.assertIn("UEFI Interactive Shell", output)
+            self.assertIn(
+                "UEFI Interactive Shell",
+                output,
+                "QEMU serial output did not show the UEFI shell "
+                f"(code={firmware_code}, vars={firmware_vars_template}, "
+                f"exit={qemu.returncode}):\\n{output}",
+            )
             if graphical:
                 self.assertTrue(window_found, "visible QEMU top-level window did not appear in Xvfb:\n" + window_output)
 

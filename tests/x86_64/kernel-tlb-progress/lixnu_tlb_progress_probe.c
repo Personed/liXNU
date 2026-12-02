@@ -17,6 +17,9 @@
 #include <linux/string.h>
 #include <linux/timekeeping.h>
 #include <linux/vmalloc.h>
+#include <asm/apic.h>
+#include <asm/apicdef.h>
+#include <asm/irq_vectors.h>
 #include <asm/processor.h>
 
 #define TLB_IRQ_OFF_WINDOW_NS 100000000ULL
@@ -50,9 +53,23 @@ struct lixnu_tlb_progress_probe {
 	int remote_error;
 	int owner_error;
 	int workers_safe_to_unload;
+	bool call_ipi_pending;
 };
 
 static struct lixnu_tlb_progress_probe lixnu_tlb_probe;
+
+static bool lixnu_tlb_call_ipi_pending(void)
+{
+	struct apic *local_apic = READ_ONCE(apic);
+	u32 irr;
+
+	if (!local_apic || !local_apic->read)
+		return false;
+
+	irr = local_apic->read(APIC_IRR +
+			       (CALL_FUNCTION_VECTOR / 32 * 0x10));
+	return !!(irr & (1U << (CALL_FUNCTION_VECTOR % 32)));
+}
 
 static int lixnu_tlb_find_other_online_cpu(unsigned int owner_cpu)
 {
@@ -119,6 +136,22 @@ static int lixnu_tlb_remote_thread(void *opaque)
 		}
 		cpu_relax();
 	}
+
+	/* Prove the IPI reached local APIC IRR before measuring the IRQ-off window. */
+	timeout_ns = ktime_get_ns() +
+		     (u64)TLB_WORKER_TIMEOUT_MS * NSEC_PER_MSEC;
+	while (!lixnu_tlb_call_ipi_pending()) {
+		if (atomic_read(&probe->abort)) {
+			error = -ECANCELED;
+			goto restore_irqs;
+		}
+		if (ktime_get_ns() >= timeout_ns) {
+			error = -ETIMEDOUT;
+			goto restore_irqs;
+		}
+		cpu_relax();
+	}
+	probe->call_ipi_pending = true;
 
 	start_ns = ktime_get_ns();
 	do {
@@ -231,6 +264,7 @@ static int lixnu_tlb_owner_thread(void *opaque)
 	if (probe->remote_error)
 		error = probe->remote_error;
 	else if (probe->owner_cpu == probe->remote_cpu ||
+		 !probe->call_ipi_pending ||
 		 probe->irq_off_window_ns < TLB_IRQ_OFF_WINDOW_NS / 2 ||
 		 atomic_read(&probe->vfree_completed_during_irq_off) ||
 		 probe->vfree_elapsed_ns < TLB_IRQ_OFF_WINDOW_NS / 2)
@@ -310,8 +344,9 @@ static int __init lixnu_tlb_progress_init(void)
 	if (error)
 		return error;
 
-	pr_info("LIXNU_TEST_TLB_PROGRESS_PASS owner_cpu=%u remote_cpu=%u irq_off_window_ns=%llu vfree_ns=%llu completed_during=0 completed_after=1\n",
+	pr_info("LIXNU_TEST_TLB_PROGRESS_PASS owner_cpu=%u remote_cpu=%u call_ipi_pending=%d irq_off_window_ns=%llu vfree_ns=%llu completed_during=0 completed_after=1\n",
 		lixnu_tlb_probe.owner_cpu, lixnu_tlb_probe.remote_cpu,
+		lixnu_tlb_probe.call_ipi_pending,
 		(unsigned long long)lixnu_tlb_probe.irq_off_window_ns,
 		(unsigned long long)lixnu_tlb_probe.vfree_elapsed_ns);
 	return 0;

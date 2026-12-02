@@ -223,22 +223,12 @@ cleanup:
 
 int main(void)
 {
-	cpu_set_t owner_affinity;
 	long page_size;
-	int owner_cpu = -1, target_cpu = -1, fd, error;
+	int cpu0 = -1, cpu1 = -1, fd, error;
 
-	error = get_cpu_pair(&owner_cpu, &target_cpu);
+	error = get_cpu_pair(&cpu0, &cpu1);
 	if (error) {
 		fprintf(stderr, "user-mm TLB probe needs two allowed CPUs: %s\n",
-			strerror(error));
-		return 1;
-	}
-	CPU_ZERO(&owner_affinity);
-	CPU_SET(owner_cpu, &owner_affinity);
-	error = pthread_setaffinity_np(pthread_self(), sizeof(owner_affinity),
-				       &owner_affinity);
-	if (error) {
-		fprintf(stderr, "pin owner to CPU %d: %s\n", owner_cpu,
 			strerror(error));
 		return 1;
 	}
@@ -252,23 +242,31 @@ int main(void)
 		perror("open user-mm TLB probe device");
 		return 1;
 	}
-	for (int i = 0; i < 2; i++) {
-		const char *operation = i == 0 ? "mprotect" : "munmap";
+	for (int direction = 0; direction < 2; direction++) {
+		int owner_cpu = direction == 0 ? cpu0 : cpu1;
+		int target_cpu = direction == 0 ? cpu1 : cpu0;
 
-		error = run_case(fd, owner_cpu, target_cpu, (size_t)page_size,
-				 operation);
-		if (error) {
-			fprintf(stderr,
-				"user-mm TLB %s failed owner_cpu=%d target_cpu=%d: %s\n",
-				operation, owner_cpu, target_cpu, strerror(error));
-			close(fd);
-			return 1;
+		for (int i = 0; i < 2; i++) {
+			const char *operation = i == 0 ? "mprotect" : "munmap";
+
+			error = run_case(fd, owner_cpu, target_cpu,
+					(size_t)page_size, operation);
+			if (error) {
+				fprintf(stderr,
+					"user-mm TLB %s failed owner_cpu=%d target_cpu=%d: %s\n",
+					operation, owner_cpu, target_cpu,
+					strerror(error));
+				close(fd);
+				return 1;
+			}
 		}
+		printf("LIXNU_TEST_USER_MM_TLB_PROGRESS_ROLE_PASS owner_cpu=%d target_cpu=%d\n",
+		       owner_cpu, target_cpu);
 	}
 	if (close(fd)) {
 		perror("close user-mm TLB probe device");
 		return 1;
 	}
-	puts("LIXNU_TEST_USER_MM_TLB_PROGRESS_ALL_PASS");
+	puts("LIXNU_TEST_USER_MM_TLB_PROGRESS_MATRIX_PASS");
 	return 0;
 }

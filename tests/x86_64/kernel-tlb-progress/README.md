@@ -56,6 +56,11 @@ thread then runs one of two synchronous user-mm operations:
   `MADV_NOHUGEPAGE` where supported; the kernel marker must report
   `freed_tables=1`, showing the page-table-freeing path was taken.
 
+The harness runs both operations in both CPU-role directions: owner vCPU 0
+with target vCPU 1, then owner vCPU 1 with target vCPU 0. It requires four
+operation pass records, both role-specific markers, and one aggregate matrix
+marker before the guest can pass.
+
 For both operations the harness requires a call-function vector in the target
 CPU's local APIC IRR and a bounded 100 ms IRQ-off measurement. It compares the
 owner syscall's `CLOCK_MONOTONIC` return timestamp with the target's
@@ -80,8 +85,9 @@ The workflow reports the QEMU host and guest profile separately: GitHub
 Actions Ubuntu 24.04, QEMU `q35`/TCG, CPU `max,+hypervisor`, two vCPUs, and 1
 GiB guest RAM. These values describe the CI test, not native-host minimums.
 
-This is evidence for one synchronous Linux kernel-range TLB flush and two
-user-mm invalidation cases in a modified disposable Linux guest. It does not
+This is evidence for one synchronous Linux kernel-range TLB flush and four
+user-mm invalidation runs across the two CPU-role directions in a modified
+disposable Linux guest. It does not
 exercise an XNU address space or register context, a ceded CPU, production
 host recovery, physical Intel or AMD hardware, or a supported host profile.
 x86-64 remains experimental and fail-closed.

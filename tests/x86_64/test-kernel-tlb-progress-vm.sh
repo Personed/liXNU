@@ -83,7 +83,13 @@ set -e
 tr -d '\r' < "$stage/qemu.log" > "$stage/qemu.txt"
 if (( status != 0 )) || \
 	! grep -Fx 'LIXNU_TEST_TLB_PROGRESS_VM_PASS' "$stage/qemu.txt" >/dev/null || \
-	! grep -Fx 'LIXNU_TEST_USER_MM_TLB_PROGRESS_ALL_PASS' "$stage/qemu.txt" >/dev/null || \
+	! grep -F 'LIXNU_TEST_USER_MM_TLB_PROGRESS_PASS operation=mprotect owner_cpu=0 target_cpu=1 ' "$stage/qemu.txt" >/dev/null || \
+	! grep -F 'LIXNU_TEST_USER_MM_TLB_PROGRESS_PASS operation=munmap owner_cpu=0 target_cpu=1 ' "$stage/qemu.txt" >/dev/null || \
+	! grep -F 'LIXNU_TEST_USER_MM_TLB_PROGRESS_PASS operation=mprotect owner_cpu=1 target_cpu=0 ' "$stage/qemu.txt" >/dev/null || \
+	! grep -F 'LIXNU_TEST_USER_MM_TLB_PROGRESS_PASS operation=munmap owner_cpu=1 target_cpu=0 ' "$stage/qemu.txt" >/dev/null || \
+	! grep -Fx 'LIXNU_TEST_USER_MM_TLB_PROGRESS_ROLE_PASS owner_cpu=0 target_cpu=1' "$stage/qemu.txt" >/dev/null || \
+	! grep -Fx 'LIXNU_TEST_USER_MM_TLB_PROGRESS_ROLE_PASS owner_cpu=1 target_cpu=0' "$stage/qemu.txt" >/dev/null || \
+	! grep -Fx 'LIXNU_TEST_USER_MM_TLB_PROGRESS_MATRIX_PASS' "$stage/qemu.txt" >/dev/null || \
 	! grep -Fx 'LIXNU_TEST_USER_MM_TLB_PROGRESS_VM_PASS' "$stage/qemu.txt" >/dev/null || \
 	! grep -F 'reboot: Power down' "$stage/qemu.txt" >/dev/null; then
 	cat "$stage/qemu.txt" >&2

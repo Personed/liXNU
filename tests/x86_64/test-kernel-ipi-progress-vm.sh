@@ -48,6 +48,7 @@ insmod /lixnu_mediation_probe.ko
 insmod /lixnu_ipi_progress_probe.ko
 dmesg > /ipi-progress-dmesg.log
 grep -F 'LIXNU_TEST_MEDIATION_MODULE_PASS' /ipi-progress-dmesg.log
+grep -F 'LIXNU_TEST_MEDIATION_TLB_PROGRESS_PASS' /ipi-progress-dmesg.log
 grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS' /ipi-progress-dmesg.log
 rmmod lixnu_ipi_progress_probe
 rmmod lixnu_mediation_probe

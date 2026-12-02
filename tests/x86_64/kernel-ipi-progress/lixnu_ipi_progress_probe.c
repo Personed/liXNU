@@ -11,17 +11,21 @@
 #include <linux/irqflags.h>
 #include <linux/jiffies.h>
 #include <linux/kthread.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/preempt.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
 #include <linux/string.h>
 #include <linux/timekeeping.h>
+#include <linux/vmalloc.h>
 #include <asm/processor.h>
 
 #include <linux/lixnu_test_mediation.h>
 
 #define IPI_IRQ_OFF_WINDOW_NS 100000000ULL
+#define TLB_START_TIMEOUT_NS 1000000000ULL
+#define TLB_TEST_PATTERN 0x6c69784e55544c42ULL
 #define IPI_WORKER_TIMEOUT_MS 5000
 #define OWNER_WAIT_TIMEOUT_MS 20000
 
@@ -31,22 +35,33 @@ struct lixnu_ipi_progress_probe {
 	struct completion remote_start;
 	struct completion remote_done;
 	struct completion callback_done;
+	struct completion tlb_ready;
+	struct completion tlb_start;
+	struct completion tlb_done;
 	struct task_struct *owner_task;
 	struct task_struct *remote_task;
+	struct task_struct *tlb_task;
 	struct lixnu_test_mediation_owner_token owner;
 	unsigned int owner_cpu;
 	unsigned int remote_cpu;
 	u64 irq_off_window_ns;
+	u64 tlb_irq_off_window_ns;
+	void *tlb_mapping;
 	atomic_t ipi_queued;
 	atomic_t callback_seen;
 	atomic_t callback_cpu;
 	atomic_t remote_completed;
+	atomic_t tlb_flush_started;
+	atomic_t tlb_flush_completed;
 	int remote_error;
+	int tlb_error;
 	int owner_error;
 	int workers_safe_to_unload;
 	int ipi_queued_during_window;
 	int callback_during_window;
 	int remote_completed_during_window;
+	int tlb_flush_started_during_window;
+	int tlb_flush_completed_during_window;
 };
 
 static struct lixnu_ipi_progress_probe lixnu_ipi_probe;
@@ -122,6 +137,162 @@ static int lixnu_ipi_remote_thread(void *opaque)
 	complete(&probe->remote_done);
 	lixnu_ipi_wait_for_stop();
 	return probe->remote_error;
+}
+
+static int lixnu_ipi_tlb_remote_thread(void *opaque)
+{
+	struct lixnu_ipi_progress_probe *probe = opaque;
+	unsigned long start, end;
+	int error = 0;
+
+	if (!probe->tlb_mapping ||
+	    READ_ONCE(*(u64 *)probe->tlb_mapping) != TLB_TEST_PATTERN)
+		error = -EUCLEAN;
+	probe->tlb_error = error;
+	complete(&probe->tlb_ready);
+	if (error)
+		goto out;
+	if (!wait_for_completion_timeout(&probe->tlb_start,
+					 msecs_to_jiffies(IPI_WORKER_TIMEOUT_MS))) {
+		error = -ETIMEDOUT;
+		goto out;
+	}
+	if (kthread_should_stop()) {
+		error = -ECANCELED;
+		goto out;
+	}
+
+	atomic_set(&probe->tlb_flush_started, 1);
+	smp_mb__after_atomic();
+	start = (unsigned long)probe->tlb_mapping;
+	end = start + PAGE_SIZE;
+	error = lixnu_test_mediation_flush_kernel_range(&probe->owner, start, end);
+	probe->tlb_error = error;
+	if (!error) {
+		atomic_set(&probe->tlb_flush_completed, 1);
+		smp_mb__after_atomic();
+	}
+
+out:
+	probe->tlb_error = error;
+	complete(&probe->tlb_done);
+	lixnu_ipi_wait_for_stop();
+	return error;
+}
+
+static int lixnu_ipi_run_tlb_probe(struct lixnu_ipi_progress_probe *probe)
+{
+	unsigned long flags;
+	u64 start_ns;
+	int error = 0, worker_error;
+
+	atomic_set(&probe->tlb_flush_started, 0);
+	atomic_set(&probe->tlb_flush_completed, 0);
+	probe->tlb_irq_off_window_ns = 0;
+	probe->tlb_flush_started_during_window = 0;
+	probe->tlb_flush_completed_during_window = 0;
+	probe->tlb_error = 0;
+	probe->tlb_mapping = vmalloc(PAGE_SIZE);
+	if (!probe->tlb_mapping) {
+		error = -ENOMEM;
+		goto free_mapping;
+	}
+	WRITE_ONCE(*(u64 *)probe->tlb_mapping, TLB_TEST_PATTERN);
+	if (READ_ONCE(*(u64 *)probe->tlb_mapping) != TLB_TEST_PATTERN) {
+		error = -EUCLEAN;
+		goto free_mapping;
+	}
+
+	init_completion(&probe->tlb_ready);
+	init_completion(&probe->tlb_start);
+	init_completion(&probe->tlb_done);
+	probe->tlb_task = kthread_create(lixnu_ipi_tlb_remote_thread, probe,
+					 "lixnu-tlb-remote");
+	if (IS_ERR(probe->tlb_task)) {
+		error = PTR_ERR(probe->tlb_task);
+		probe->tlb_task = NULL;
+		goto free_mapping;
+	}
+	kthread_bind(probe->tlb_task, probe->remote_cpu);
+	wake_up_process(probe->tlb_task);
+	if (!wait_for_completion_timeout(&probe->tlb_ready,
+					 msecs_to_jiffies(IPI_WORKER_TIMEOUT_MS))) {
+		error = -ETIMEDOUT;
+		goto stop_tlb_worker;
+	}
+	if (probe->tlb_error) {
+		error = probe->tlb_error;
+		goto stop_tlb_worker;
+	}
+
+	preempt_disable();
+	local_irq_save(flags);
+	start_ns = ktime_get_ns();
+	complete(&probe->tlb_start);
+	while (!atomic_read(&probe->tlb_flush_started) &&
+	       ktime_get_ns() - start_ns < TLB_START_TIMEOUT_NS)
+		cpu_relax();
+	if (atomic_read(&probe->tlb_flush_started)) {
+		start_ns = ktime_get_ns();
+		while (ktime_get_ns() - start_ns < IPI_IRQ_OFF_WINDOW_NS)
+			cpu_relax();
+		probe->tlb_irq_off_window_ns = ktime_get_ns() - start_ns;
+		probe->tlb_flush_started_during_window =
+			atomic_read(&probe->tlb_flush_started);
+		probe->tlb_flush_completed_during_window =
+			atomic_read(&probe->tlb_flush_completed);
+	} else {
+		error = -ETIMEDOUT;
+	}
+	local_irq_restore(flags);
+	preempt_enable();
+
+	if (!error && (!probe->tlb_flush_started_during_window ||
+		       probe->tlb_flush_completed_during_window))
+		error = -EUCLEAN;
+	if (!wait_for_completion_timeout(&probe->tlb_done,
+					 msecs_to_jiffies(IPI_WORKER_TIMEOUT_MS))) {
+		probe->workers_safe_to_unload = 0;
+		if (!error)
+			error = -ETIMEDOUT;
+		pr_emerg("lixnu-ipi-progress: TLB worker did not finish; retaining its mapping and test module\n");
+		return error;
+	}
+	if (!error && probe->tlb_error)
+		error = probe->tlb_error;
+	if (!error && !atomic_read(&probe->tlb_flush_completed))
+		error = -EUCLEAN;
+
+	worker_error = kthread_stop(probe->tlb_task);
+	probe->tlb_task = NULL;
+	if (!error && worker_error)
+		error = worker_error;
+	goto free_mapping;
+
+stop_tlb_worker:
+	complete_all(&probe->tlb_start);
+	if (!wait_for_completion_timeout(&probe->tlb_done,
+					 msecs_to_jiffies(IPI_WORKER_TIMEOUT_MS))) {
+		probe->workers_safe_to_unload = 0;
+		return error;
+	}
+	worker_error = kthread_stop(probe->tlb_task);
+	probe->tlb_task = NULL;
+	if (!error && worker_error)
+		error = worker_error;
+
+free_mapping:
+	if (probe->tlb_mapping) {
+		vfree(probe->tlb_mapping);
+		probe->tlb_mapping = NULL;
+	}
+	if (error)
+		pr_err("lixnu-ipi-progress: TLB range probe failed error=%d started=%d completed_during=%d completed_after=%d window_ns=%llu\n",
+		       error, probe->tlb_flush_started_during_window,
+		       probe->tlb_flush_completed_during_window,
+		       atomic_read(&probe->tlb_flush_completed),
+		       (unsigned long long)probe->tlb_irq_off_window_ns);
+	return error;
 }
 
 static int lixnu_ipi_clear_owner(struct lixnu_ipi_progress_probe *probe)
@@ -228,6 +399,8 @@ static int lixnu_ipi_owner_thread(void *opaque)
 
 	kthread_stop(probe->remote_task);
 	probe->remote_task = NULL;
+	if (!error)
+		error = lixnu_ipi_run_tlb_probe(probe);
 	goto release_owner;
 
 stop_remote:
@@ -241,6 +414,21 @@ stop_remote:
 	}
 
 release_owner:
+	if (probe->tlb_task) {
+		complete_all(&probe->tlb_start);
+		if (wait_for_completion_timeout(&probe->tlb_done,
+						msecs_to_jiffies(IPI_WORKER_TIMEOUT_MS))) {
+			kthread_stop(probe->tlb_task);
+			probe->tlb_task = NULL;
+			if (probe->tlb_mapping) {
+				vfree(probe->tlb_mapping);
+				probe->tlb_mapping = NULL;
+			}
+		} else {
+			probe->workers_safe_to_unload = 0;
+			pr_emerg("lixnu-ipi-progress: TLB worker may still run during cleanup\n");
+		}
+	}
 	cleanup_error = lixnu_ipi_clear_owner(probe);
 	if (!error && cleanup_error)
 		error = cleanup_error;
@@ -309,6 +497,9 @@ static int __init lixnu_ipi_progress_init(void)
 	if (error)
 		return error;
 
+	pr_info("LIXNU_TEST_MEDIATION_TLB_PROGRESS_PASS owner_cpu=%u remote_cpu=%u window_ns=%llu flush_started=1 completed_during=0 completed_after=1\n",
+		lixnu_ipi_probe.owner_cpu, lixnu_ipi_probe.remote_cpu,
+		(unsigned long long)lixnu_ipi_probe.tlb_irq_off_window_ns);
 	pr_info("LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS owner_cpu=%u remote_cpu=%u window_ns=%llu ipi_queued=1 callback_during=0 completed_during=0 callback_after=1 completed_after=1\n",
 		lixnu_ipi_probe.owner_cpu, lixnu_ipi_probe.remote_cpu,
 		(unsigned long long)lixnu_ipi_probe.irq_off_window_ns);
@@ -322,5 +513,5 @@ static void __exit lixnu_ipi_progress_exit(void)
 
 module_init(lixnu_ipi_progress_init);
 module_exit(lixnu_ipi_progress_exit);
-MODULE_DESCRIPTION("Disposable Linux IPI progress probe; does not execute XNU");
+MODULE_DESCRIPTION("Disposable Linux IPI/TLB progress probe; does not execute XNU");
 MODULE_LICENSE("GPL");

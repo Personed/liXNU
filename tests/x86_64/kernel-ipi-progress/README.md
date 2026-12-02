@@ -14,12 +14,22 @@ both to complete on the expected CPU. Timeouts and uncertain worker cleanup
 fail the disposable guest; the test module stays pinned if a worker might still
 execute its code.
 
-This measures only the generic Linux call-function IPI path in a modified
-disposable kernel under QEMU TCG. It does not trigger a TLB shootdown, establish
-a service path while XNU owns the CPU, enter XNU, validate host recovery, or
-prove physical Intel or AMD acceptance. The harness powers off its disposable
-Linux test guest; this does not test XNU-initiated shutdown of a Tahoe guest.
-The normal x86_64 runtime remains fail-closed and experimental.
+After the call-function probe, the owner allocates a vmalloc page and both CPUs
+touch it to populate their kernel translations. The remote non-owner kthread
+then calls a test-only kernel wrapper for synchronous flush_tlb_kernel_range()
+on that one page while the owner masks local interrupts. The probe requires the
+flush to start but not complete during the 100 ms masked interval, then complete
+after Linux interrupt service resumes. The test wrapper rejects stale owner
+tokens, same-CPU callers, and ranges that are not a single aligned vmalloc
+page. The mapping is released only after the remote worker stops.
+
+This adds a generic Linux x86 TLB-range invalidation wait observation in a
+modified disposable kernel under QEMU TCG. It does not edit a page table,
+validate stale-mapping safety, establish service while XNU owns the CPU, enter
+XNU, validate host recovery, or prove physical Intel or AMD acceptance. The
+harness powers off its disposable Linux test guest; this does not test
+XNU-initiated shutdown of a Tahoe guest. The normal x86_64 runtime remains
+fail-closed and experimental.
 
 Run the end-to-end check with
 tests/x86_64/test-kernel-ipi-progress-vm.sh after building the pinned kernel

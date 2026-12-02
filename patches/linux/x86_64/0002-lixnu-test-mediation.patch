@@ -21,7 +21,7 @@ new file mode 100644
 index 0000000..1cf5331
 --- /dev/null
 +++ b/arch/x86/kernel/lixnu_test_mediation.c
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,239 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Opt-in callback slots for a disposable x86 test kernel only. */
 +#include <linux/errno.h>
@@ -36,6 +36,9 @@ index 0000000..1cf5331
 +#include <linux/slab.h>
 +#include <linux/smp.h>
 +#include <linux/spinlock.h>
++#include <linux/mm.h>
++#include <linux/vmalloc.h>
++#include <asm/tlbflush.h>
 +
 +struct lixnu_test_mediation_active_owner {
 +	struct task_struct *task;
@@ -224,6 +227,44 @@ index 0000000..1cf5331
 +	rcu_read_unlock();
 +	return handled;
 +}
++
++int lixnu_test_mediation_flush_kernel_range(
++	const struct lixnu_test_mediation_owner_token *owner,
++	unsigned long start, unsigned long end)
++{
++	struct lixnu_test_mediation_active_owner *active;
++	unsigned long flags;
++	unsigned int current_cpu;
++	int error = 0;
++
++	if (!owner || owner->version != LIXNU_TEST_MEDIATION_OWNER_VERSION ||
++	    owner->cpu == LIXNU_TEST_MEDIATION_OWNER_ANY_CPU ||
++	    !owner->generation || !PAGE_ALIGNED(start) || end <= start ||
++	    end - start != PAGE_SIZE || !is_vmalloc_addr((void *)start) ||
++	    !is_vmalloc_addr((void *)(end - 1)))
++		return -EINVAL;
++	if (in_atomic())
++		return -EWOULDBLOCK;
++
++	preempt_disable();
++	current_cpu = raw_smp_processor_id();
++	spin_lock_irqsave(&lixnu_test_mediation_owner_lock, flags);
++	active = rcu_access_pointer(lixnu_test_mediation_owner);
++	if (!active || owner->generation != active->generation ||
++	    owner->cpu != active->cpu)
++		error = -ESTALE;
++	else if (active->task == current || active->cpu == current_cpu)
++		error = -EXDEV;
++	spin_unlock_irqrestore(&lixnu_test_mediation_owner_lock, flags);
++	preempt_enable();
++	if (error)
++		return error;
++
++	/* Test-only synchronous invalidation of one vmalloc page. */
++	flush_tlb_kernel_range(start, end);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(lixnu_test_mediation_flush_kernel_range);
 diff --git a/arch/x86/kernel/traps.c b/arch/x86/kernel/traps.c
 index 2dbadf3..0722a84 100644
 --- a/arch/x86/kernel/traps.c
@@ -254,7 +295,7 @@ new file mode 100644
 index 0000000..bf80cde
 --- /dev/null
 +++ b/include/linux/lixnu_test_mediation.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,47 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _LINUX_LIXNU_TEST_MEDIATION_H
 +#define _LINUX_LIXNU_TEST_MEDIATION_H
@@ -290,6 +331,10 @@ index 0000000..bf80cde
 +	const struct lixnu_test_mediation_owner_token *owner);
 +int lixnu_test_mediation_revoke_owner(
 +	const struct lixnu_test_mediation_owner_token *owner);
++/* Test-only synchronous vmalloc TLB flush from outside the active owner CPU. */
++int lixnu_test_mediation_flush_kernel_range(
++	const struct lixnu_test_mediation_owner_token *owner,
++	unsigned long start, unsigned long end);
 +
 +bool lixnu_test_mediation_dispatch_syscall(struct pt_regs *regs);
 +bool lixnu_test_mediation_dispatch_exception(struct pt_regs *regs,

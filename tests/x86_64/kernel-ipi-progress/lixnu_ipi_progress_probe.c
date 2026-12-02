@@ -8,15 +8,20 @@
 #include <linux/cpu.h>
 #include <linux/err.h>
 #include <linux/errno.h>
+#include <linux/interrupt.h>
 #include <linux/irqflags.h>
 #include <linux/jiffies.h>
 #include <linux/kthread.h>
 #include <linux/module.h>
+#include <linux/percpu.h>
 #include <linux/preempt.h>
+#include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
 #include <linux/string.h>
 #include <linux/timekeeping.h>
+#include <linux/types.h>
+#include <asm/current.h>
 #include <asm/processor.h>
 
 #include <linux/lixnu_test_mediation.h>
@@ -24,6 +29,19 @@
 #define IPI_IRQ_OFF_WINDOW_NS 100000000ULL
 #define IPI_WORKER_TIMEOUT_MS 5000
 #define OWNER_WAIT_TIMEOUT_MS 20000
+
+struct lixnu_ipi_context_snapshot {
+	unsigned int cpu;
+	unsigned int preempt_count;
+	unsigned int softirq_pending;
+	unsigned long stack_pointer;
+	bool irqs_disabled;
+	bool in_hardirq;
+	bool in_serving_softirq;
+	bool in_task;
+	bool rcu_watching;
+	bool hardirq_stack_inuse;
+};
 
 struct lixnu_ipi_progress_probe {
 	struct completion owner_done;
@@ -47,9 +65,43 @@ struct lixnu_ipi_progress_probe {
 	int ipi_queued_during_window;
 	int callback_during_window;
 	int remote_completed_during_window;
+	bool callback_snapshots_valid;
+	struct lixnu_ipi_context_snapshot callback_entry;
+	struct lixnu_ipi_context_snapshot callback_exit;
 };
 
 static struct lixnu_ipi_progress_probe lixnu_ipi_probe;
+
+static __always_inline void
+lixnu_ipi_capture_context(struct lixnu_ipi_context_snapshot *snapshot)
+{
+	snapshot->cpu = raw_smp_processor_id();
+	snapshot->preempt_count = preempt_count();
+	snapshot->irqs_disabled = irqs_disabled();
+	snapshot->in_hardirq = !!in_hardirq();
+	snapshot->in_serving_softirq = !!in_serving_softirq();
+	snapshot->in_task = !!in_task();
+	snapshot->softirq_pending = local_softirq_pending();
+	snapshot->rcu_watching = rcu_is_watching();
+	snapshot->hardirq_stack_inuse =
+		__this_cpu_read(pcpu_hot.hardirq_stack_inuse);
+	snapshot->stack_pointer = current_stack_pointer;
+}
+
+static void
+lixnu_ipi_log_context(const char *phase,
+		      const struct lixnu_ipi_context_snapshot *snapshot)
+{
+	pr_info("LIXNU_TEST_MEDIATION_IPI_SNAPSHOT phase=%s cpu=%u preempt_count=%u irqs_disabled=%u hardirq=%u serving_softirq=%u in_task=%u softirq_pending=%#x rcu_watching=%u hardirq_stack_inuse=%u stack_pointer=%#lx\n",
+		phase, snapshot->cpu, snapshot->preempt_count,
+		(unsigned int)snapshot->irqs_disabled,
+		(unsigned int)snapshot->in_hardirq,
+		(unsigned int)snapshot->in_serving_softirq,
+		(unsigned int)snapshot->in_task, snapshot->softirq_pending,
+		(unsigned int)snapshot->rcu_watching,
+		(unsigned int)snapshot->hardirq_stack_inuse,
+		snapshot->stack_pointer);
+}
 
 static int lixnu_find_other_online_cpu(unsigned int owner_cpu)
 {
@@ -79,9 +131,13 @@ static void lixnu_ipi_progress_callback(void *opaque)
 {
 	struct lixnu_ipi_progress_probe *probe = opaque;
 
+	lixnu_ipi_capture_context(&probe->callback_entry);
 	atomic_set(&probe->callback_cpu, raw_smp_processor_id());
 	smp_wmb();
 	atomic_set(&probe->callback_seen, 1);
+	lixnu_ipi_capture_context(&probe->callback_exit);
+	WRITE_ONCE(probe->callback_snapshots_valid, true);
+	smp_wmb();
 	complete(&probe->callback_done);
 }
 
@@ -223,7 +279,8 @@ static int lixnu_ipi_owner_thread(void *opaque)
 		error = probe->remote_error;
 	if (!error && (!atomic_read(&probe->callback_seen) ||
 		       !atomic_read(&probe->remote_completed) ||
-		       atomic_read(&probe->callback_cpu) != probe->owner_cpu))
+		       atomic_read(&probe->callback_cpu) != probe->owner_cpu ||
+		       !READ_ONCE(probe->callback_snapshots_valid)))
 		error = -EUCLEAN;
 
 	kthread_stop(probe->remote_task);
@@ -306,8 +363,16 @@ static int __init lixnu_ipi_progress_init(void)
 	}
 	if (!error)
 		error = worker_error;
-	if (error)
+	if (READ_ONCE(lixnu_ipi_probe.callback_snapshots_valid)) {
+		lixnu_ipi_log_context("callback_entry",
+				      &lixnu_ipi_probe.callback_entry);
+		lixnu_ipi_log_context("callback_exit",
+				      &lixnu_ipi_probe.callback_exit);
+	}
+	if (error) {
+		pr_err("LIXNU_TEST_MEDIATION_IPI_PROGRESS_FAIL error=%d\n", error);
 		return error;
+	}
 
 	pr_info("LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS owner_cpu=%u remote_cpu=%u window_ns=%llu ipi_queued=1 callback_during=0 completed_during=0 callback_after=1 completed_after=1\n",
 		lixnu_ipi_probe.owner_cpu, lixnu_ipi_probe.remote_cpu,

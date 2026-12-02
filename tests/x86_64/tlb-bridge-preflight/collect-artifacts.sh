@@ -50,7 +50,7 @@ fi
 objdump -d --disassemble=lixnu_tlb_bridge_preflight_gates "$vmlinux" > "$artifact_dir/gates.disasm"
 objdump -D -j .altinstr_replacement "$vmlinux" > "$artifact_dir/alternatives.disasm"
 objdump -s -j .altinstructions "$vmlinux" > "$artifact_dir/alternative-sites.hex"
-nm -n "$vmlinux" > "$artifact_dir/vmlinux.symbols"
+nm -n -S --defined-only "$vmlinux" > "$artifact_dir/vmlinux.symbols"
 
 sysvec_symbols=(
 	asm_sysvec_call_function
@@ -59,15 +59,20 @@ sysvec_symbols=(
 	sysvec_call_function_single
 )
 for symbol in "${sysvec_symbols[@]}"; do
-	if ! awk -v symbol="$symbol" '$3 == symbol { found = 1 } END { exit !found }' \
+	if ! awk -v symbol="$symbol" \
+		'$4 == symbol && $3 ~ /^[Tt]$/ && $2 ~ /[1-9a-fA-F]/ { found = 1 } END { exit !found }' \
 		"$artifact_dir/vmlinux.symbols"; then
-		echo "linked Linux v6.12 sysvec symbol is missing: $symbol" >&2
+		echo "linked Linux v6.12 sysvec text function is missing or empty: $symbol" >&2
 		exit 1
 	fi
 	objdump -d --disassemble="$symbol" "$vmlinux" \
 		> "$artifact_dir/$symbol.disasm"
-	if ! grep -Fq "<$symbol>:" "$artifact_dir/$symbol.disasm"; then
-		echo "disassembly for linked sysvec symbol is missing: $symbol" >&2
+	if ! awk -v symbol="$symbol" '
+		index($0, "<" symbol ">:") { in_symbol = 1; next }
+		in_symbol && /^[[:space:]]*[[:xdigit:]]+:/ { found = 1; exit }
+		END { exit !found }
+	' "$artifact_dir/$symbol.disasm"; then
+		echo "disassembly for linked sysvec symbol has no instruction body: $symbol" >&2
 		exit 1
 	fi
 done

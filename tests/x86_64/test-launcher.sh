@@ -335,6 +335,16 @@ expect_check_failure same_install_disk_as_managed_overlay \
   "INSTALL_DISK=$INSTALL_DISK_HARDLINK_TO_OVERLAY"
 rm -f -- "$INSTALL_DISK_HARDLINK_TO_OVERLAY"
 
+expect_check_failure same_install_disk_as_vars_file \
+  'INSTALL_DISK must be separate from the UEFI variables file' \
+  "INSTALL_DISK=$VARS_FILE" INSTALL_DISK_FORMAT=raw
+INSTALL_DISK_HARDLINK_TO_VARS_FILE="$TMP_DIR/install target same UEFI vars.fd"
+ln -- "$VARS_FILE" "$INSTALL_DISK_HARDLINK_TO_VARS_FILE"
+expect_check_failure same_install_disk_as_vars_file_hardlink \
+  'INSTALL_DISK must be separate from the UEFI variables file' \
+  "INSTALL_DISK=$INSTALL_DISK_HARDLINK_TO_VARS_FILE" INSTALL_DISK_FORMAT=raw
+rm -f -- "$INSTALL_DISK_HARDLINK_TO_VARS_FILE"
+
 INSTALL_DISK_QCOW2="$TMP_DIR/install target, qcow2.raw"
 printf 'qcow2 install target fixture\n' >"$INSTALL_DISK_QCOW2"
 env "${BASE_ENV[@]}" "INSTALL_DISK=$INSTALL_DISK_QCOW2" ACCEL=tcg "$LAUNCHER" \

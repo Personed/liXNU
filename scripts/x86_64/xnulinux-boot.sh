@@ -274,6 +274,10 @@ fi
 
 QEMU_DISPLAY="${QEMU_DISPLAY:-gtk}"
 VARS_FILE="$STATE_DIR/OVMF_VARS.fd"
+if [[ -n "$INSTALL_DISK_PATH" && -e "$VARS_FILE" ]]; then
+  [[ ! "$INSTALL_DISK_PATH" -ef "$VARS_FILE" ]] \
+    || fail 'INSTALL_DISK must be separate from the UEFI variables file'
+fi
 DISK_STAT="$(stat -Lc '%d:%i:%s:%y:%z' -- "$DISK_PATH")" || fail 'could not inspect DISK metadata'
 DISK_ID="$(printf '%s\0' "$DISK_PATH" | sha256sum | awk '{print substr($1, 1, 20)}')"
 DISK_OVERLAY="$STATE_DIR/disk-$DISK_ID.qcow2"

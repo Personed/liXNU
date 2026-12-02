@@ -118,7 +118,6 @@ evidence does not show that the patches are safe or needed in hosted XNU. The
 next AMD work remains native CPUID/MSR support, CPU information behavior,
 virtual-machine coverage, and separate physical acceptance.
 
-
 ## Current native x86_64 stub gate
 
 The x86_64 module target currently links the fail-closed stub and CPU

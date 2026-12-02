@@ -40,13 +40,17 @@ def main() -> int:
         if valid_timestamp.returncode != 0:
             raise AssertionError(f"RFC 3339 timestamp should validate: {valid_timestamp.stderr}")
 
-        record_data["reported_at_utc"] = "2026-12-02T20:22:00+01:30"
+        record_data["reported_at_utc"] = "2026-12-02T20:22:00+00:00"
         record.write_text(json.dumps(record_data), encoding="utf-8")
         valid_offset = run(record)
         if valid_offset.returncode != 0:
-            raise AssertionError(f"RFC 3339 timezone offset should validate: {valid_offset.stderr}")
+            raise AssertionError(f"UTC RFC 3339 offset should validate: {valid_offset.stderr}")
 
-        for invalid_value in ("02/12/2026 20:22", "2026-12-02T20:22:00+01:60"):
+        for invalid_value in (
+            "02/12/2026 20:22",
+            "2026-12-02T20:22:00+01:30",
+            "2026-12-02T20:22:00+01:60",
+        ):
             record_data["reported_at_utc"] = invalid_value
             record.write_text(json.dumps(record_data), encoding="utf-8")
             invalid_timestamp_bytes = record.read_bytes()
@@ -62,7 +66,7 @@ def main() -> int:
         if original_bytes == invalid_timestamp_bytes:
             raise AssertionError("invalid timestamp fixture did not change the record")
 
-    print("PASS: acceptance record validates RFC 3339 offsets, rejects invalid timestamps, and remains unchanged")
+    print("PASS: acceptance record validates UTC timestamps, rejects local/non-UTC/invalid offsets, and remains unchanged")
     return 0
 
 

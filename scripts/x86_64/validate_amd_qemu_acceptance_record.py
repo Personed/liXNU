@@ -8,7 +8,7 @@ import argparse
 import json
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -35,7 +35,7 @@ def _is_rfc3339_date_time(value: object) -> bool:
         parsed = datetime.fromisoformat(normalized)
     except ValueError:
         return False
-    return parsed.tzinfo is not None
+    return parsed.tzinfo is not None and parsed.utcoffset() == timezone.utc.utcoffset(parsed)
 
 
 def _read_json(path: Path, label: str) -> object:

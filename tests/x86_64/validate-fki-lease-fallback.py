@@ -20,7 +20,7 @@ def main():
     events = []
     for index, line in enumerate(lines):
         for marker in ("LIXNU_FKI_LEASE_PROBE", "LIXNU_FKI_LEASE",
-                       "LIXNU_FKI_HANDOFF_PREFLIGHT"):
+                       "LIXNU_FKI_BOOT_METADATA_PREFLIGHT"):
             if marker in line:
                 events.append((index, line[line.index(marker):]))
     small = rounded = writeback = post = preflight = None
@@ -33,9 +33,9 @@ def main():
             rounded = index
         elif "writeback" in line:
             writeback = (index, fields(line))
-        elif "LIXNU_FKI_HANDOFF_PREFLIGHT pass" in line:
+        elif "LIXNU_FKI_BOOT_METADATA_PREFLIGHT pass" in line:
             if preflight is not None:
-                fail("duplicate handoff preflight")
+                fail("duplicate boot-metadata preflight")
             preflight = (index, fields(line))
         elif "post_release" in line:
             post = (index, fields(line))
@@ -65,12 +65,15 @@ def main():
         fail("events are not tied to the same physical extent")
     if (preflight[1].get("base") != pa or
             int(preflight[1].get("bytes", "0"), 0) != 128 * 1024 * 1024 or
-            preflight[1].get("source") != "xnu-12377.121.6" or
-            preflight[1].get("source_commit") != "ac9718fb1af618d5ce8678d0dc6e8a58f252216f" or
+            preflight[1].get("bootargs_layout_map_source") != "xnu-12377.121.6" or
+            preflight[1].get("bootargs_layout_map_commit") != "ac9718fb1af618d5ce8678d0dc6e8a58f252216f" or
             preflight[1].get("map_descriptors") != "2" or
-            preflight[1].get("bootptd_entries") != "2048" or
+            preflight[1].get("lease_ptd_fixture") != "bounded" or
+            preflight[1].get("mapped_entries") != "64" or
+            preflight[1].get("entries_checked") != "2048" or
+            preflight[1].get("actual_bootptd") != "not_validated" or
             preflight[1].get("entry") != "not_attempted"):
-        fail("handoff metadata are not bound to this lease or source-pinned preflight")
+        fail("BootArgs/layout/map source pin or bounded lease PTD fixture does not match")
     if post[1].get("generation") != "2":
         fail("post-free reacquisition did not receive the next generation")
     print(f"FKI_LEASE_FALLBACK_EVIDENCE pa={pa} generations=1,2 small_controls=2 rounded_control=1")

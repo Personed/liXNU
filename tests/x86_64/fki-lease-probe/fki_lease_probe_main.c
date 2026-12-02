@@ -8,7 +8,7 @@
 #include <linux/module.h>
 #include <linux/sizes.h>
 #include <linux/string.h>
-#include "boot_handoff_preflight.h"
+#include "boot_metadata_preflight.h"
 #include "fki.h"
 
 static bool small_control;
@@ -144,9 +144,9 @@ static int exercise_lease(void)
 		goto out;
 	}
 	err = 0;
-	err = fki_lease_boot_handoff_preflight(&region);
+	err = fki_lease_boot_metadata_preflight(&region);
 	if (err) {
-		pr_err("LIXNU_FKI_HANDOFF_PREFLIGHT failed err=%d; releasing lease\n", err);
+		pr_err("LIXNU_FKI_BOOT_METADATA_PREFLIGHT failed err=%d; releasing lease\n", err);
 		goto out;
 	}
 	data = region.va;

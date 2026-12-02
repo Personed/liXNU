@@ -275,12 +275,19 @@ static int run_cooperative_ioctl(int fd, pid_t pid, unsigned int cpu,
 int main(void)
 {
 	const pid_t pid = getpid();
-	const struct x86_boundary_continuation_request continuation = {
-		.owner_cpu = 0,
-		.responder_cpu = 1,
+	const struct x86_boundary_continuation_request continuation_matrix[] = {
+		{
+			.owner_cpu = 0,
+			.responder_cpu = 1,
+		},
+		{
+			.owner_cpu = 1,
+			.responder_cpu = 0,
+		},
 	};
 	struct xsave_config xsave;
 	long cpu_count;
+	unsigned int i;
 	int fd, cpu;
 
 	if (get_xsave_config(&xsave))
@@ -288,6 +295,10 @@ int main(void)
 	cpu_count = sysconf(_SC_NPROCESSORS_ONLN);
 	if (cpu_count < 1) {
 		fprintf(stderr, "could not determine online CPU count\n");
+		return 1;
+	}
+	if (cpu_count < 2) {
+		fprintf(stderr, "task-continuation matrix requires two online CPUs\n");
 		return 1;
 	}
 	fd = open("/dev/x86-boundary-probe", O_RDWR | O_CLOEXEC);
@@ -311,13 +322,23 @@ int main(void)
 		    run_cooperative_ioctl(fd, pid, cpu, X86_BOUNDARY_PROBE_COOP_TIMEOUT, &xsave))
 			return 1;
 	}
-	if (ioctl(fd, X86_BOUNDARY_PROBE_TASK_CONTINUATION, &continuation)) {
-		perror("x86 task-continuation probe ioctl failed");
-		return 1;
+	for (i = 0; i < sizeof(continuation_matrix) / sizeof(continuation_matrix[0]);
+	     i++) {
+		if (ioctl(fd, X86_BOUNDARY_PROBE_TASK_CONTINUATION,
+			  &continuation_matrix[i])) {
+			fprintf(stderr,
+				"x86 task-continuation probe ioctl failed: owner_cpu=%u immediate_responder_cpu=%u: %s\n",
+				continuation_matrix[i].owner_cpu,
+				continuation_matrix[i].responder_cpu, strerror(errno));
+			return 1;
+		}
+		if (check_linux_syscalls(pid))
+			return 1;
+		printf("X86_FKI_TASK_CONTINUATION_PASS owner_cpu=%u immediate_responder_cpu=%u\n",
+		       continuation_matrix[i].owner_cpu,
+		       continuation_matrix[i].responder_cpu);
 	}
-	if (check_linux_syscalls(pid))
-		return 1;
-	puts("X86_FKI_TASK_CONTINUATION_PASS");
+	puts("X86_FKI_TASK_CONTINUATION_MATRIX_PASS");
 	if (close(fd)) {
 		perror("close probe device");
 		return 1;

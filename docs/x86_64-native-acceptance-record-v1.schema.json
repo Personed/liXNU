@@ -1996,22 +1996,34 @@
                 }
               },
               "comparison": {
-                "$ref": "#/$defs/floorComparison",
-                "properties": {
-                  "pair_review": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/floorComparison"
+                  },
+                  {
+                    "required": [
+                      "resource_dimension",
+                      "upper_measurement",
+                      "lower_measurement",
+                      "pair_review"
+                    ],
                     "properties": {
-                      "status": {
-                        "const": "confirmed"
-                      },
-                      "only_declared_dimension_varied": {
-                        "const": true
-                      },
-                      "expected_gate_matches_observed": {
-                        "const": true
+                      "pair_review": {
+                        "properties": {
+                          "status": {
+                            "const": "confirmed"
+                          },
+                          "only_declared_dimension_varied": {
+                            "const": true
+                          },
+                          "expected_gate_matches_observed": {
+                            "const": true
+                          }
+                        }
                       }
                     }
                   }
-                }
+                ]
               },
               "evidence": {
                 "minItems": 1
@@ -2580,10 +2592,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "resource_dimension",
-        "upper_measurement",
-        "lower_measurement",
-        "pair_review"
+        "resource_dimension"
       ],
       "properties": {
         "resource_dimension": {
@@ -2689,6 +2698,19 @@
               }
             }
           }
+        }
+      ],
+      "description": "A pending or not_established floor may include one or both available measurements. An established floor requires both measurements and a pair review.",
+      "anyOf": [
+        {
+          "required": [
+            "upper_measurement"
+          ]
+        },
+        {
+          "required": [
+            "lower_measurement"
+          ]
         }
       ]
     },

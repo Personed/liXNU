@@ -3,23 +3,20 @@
 # Patch and build only a disposable upstream Linux 6.12 test source tree.
 set -euo pipefail
 
-if [[ $# != 2 && $# != 3 ]]; then
-  echo "usage: $0 DISPOSABLE_LINUX_6_12_SOURCE BUILD_DIRECTORY [ADDITIONAL_TEST_PATCH]" >&2
+if [[ $# -lt 2 ]]; then
+  echo "usage: $0 DISPOSABLE_LINUX_6_12_SOURCE BUILD_DIRECTORY [ADDITIONAL_TEST_PATCH ...]" >&2
   exit 2
 fi
 source_dir=$(cd "$1" && pwd)
 mkdir -p "$2"
 build_dir=$(cd "$2" && pwd)
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-additional_patch=
-if [[ $# == 3 ]]; then
-  additional_patch=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
-  test -f "$additional_patch"
-fi
 patch_files=("$repo/patches/linux/x86_64/0001-bounded-boot-reservation.patch")
-if [[ -n $additional_patch ]]; then
+for patch_arg in "${@:3}"; do
+  additional_patch=$(cd "$(dirname "$patch_arg")" && pwd)/$(basename "$patch_arg")
+  test -f "$additional_patch"
   patch_files+=("$additional_patch")
-fi
+done
 # A workflow may opt into extra Kconfig symbols without changing the default
 # disposable-kernel profile used by existing callers.
 extra_config=()

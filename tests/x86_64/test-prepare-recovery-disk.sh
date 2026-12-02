@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -Eeuo pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+PACKAGER="$ROOT_DIR/scripts/x86_64/prepare-recovery-disk.sh"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf -- "$TMP_DIR"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+for command_name in qemu-img sgdisk mformat mmd mcopy mdir od stat; do
+  command -v -- "$command_name" >/dev/null 2>&1 || fail "required test command not found: $command_name"
+done
+[[ -x "$PACKAGER" ]] || fail "recovery packager is missing or not executable: $PACKAGER"
+
+OUTPUT_DIR="$TMP_DIR/output images"
+EFI_DIR="$TMP_DIR/OpenCore fixture"
+mkdir -p -- "$OUTPUT_DIR" "$EFI_DIR/BOOT" "$EFI_DIR/OC/Drivers" "$EFI_DIR/OC/Resources/Fixture"
+printf 'synthetic EFI bootloader\n' >"$EFI_DIR/BOOT/BOOTx64.efi"
+printf 'synthetic OpenCore executable\n' >"$EFI_DIR/OC/OpenCore.efi"
+printf 'synthetic OpenCore configuration\n' >"$EFI_DIR/OC/config.plist"
+printf 'synthetic OpenRuntime driver\n' >"$EFI_DIR/OC/Drivers/OpenRuntime.efi"
+printf 'nested copied resource\n' >"$EFI_DIR/OC/Resources/Fixture/payload.bin"
+
+EFI_START_SECTOR=2048
+EFI_PARTITION_SECTORS=6291456
+GPT_SECTOR_BYTES=512
+EFI_OFFSET_BYTES=$((EFI_START_SECTOR * GPT_SECTOR_BYTES))
+
+assert_image_file() {
+  local image="$1" mtools_path="$2" expected_file="$3" label="$4"
+  local extracted="$TMP_DIR/extracted-$label"
+  rm -f -- "$extracted"
+  mcopy -i "$image@@$EFI_OFFSET_BYTES" "$mtools_path" "$extracted" >/dev/null \
+    || fail "$label is missing from the generated image"
+  cmp -s -- "$expected_file" "$extracted" || fail "$label changed while being copied"
+}
+
+assert_image_layout() {
+  local image="$1" recovery_dir="$2" recovery_stem="$3" label="$4"
+  local partition_info first_sector last_sector partition_sectors fat_sectors
+
+  [[ "$(stat -c '%s' -- "$image")" == 4294967296 ]] || fail "$label is not exactly 4 GiB"
+  sgdisk --verify "$image" >/dev/null || fail "$label GPT verification failed"
+  partition_info="$(sgdisk --info=1 "$image")" || fail "$label has no EFI partition"
+  grep -Fq 'Partition GUID code: C12A7328-F81F-11D2-BA4B-00A0C93EC93B' <<<"$partition_info" \
+    || fail "$label EFI partition has an unexpected GPT type"
+  first_sector="$(awk -F: '/^First sector:/ {print $2}' <<<"$partition_info" | awk '{print $1}')"
+  last_sector="$(awk -F: '/^Last sector:/ {print $2}' <<<"$partition_info" | awk '{print $1}')"
+  partition_sectors="$(awk -F: '/^Partition size:/ {print $2}' <<<"$partition_info" | awk '{print $1}')"
+  [[ "$first_sector" == "$EFI_START_SECTOR" ]] || fail "$label EFI partition starts at sector $first_sector"
+  [[ "$last_sector" == "$((EFI_START_SECTOR + EFI_PARTITION_SECTORS - 1))" ]] \
+    || fail "$label EFI partition ends at sector $last_sector"
+  [[ "$partition_sectors" == "$EFI_PARTITION_SECTORS" ]] \
+    || fail "$label EFI partition has $partition_sectors sectors"
+
+  fat_sectors="$(od -An -j "$((EFI_OFFSET_BYTES + 32))" -N4 -tu4 "$image" | tr -d '[:space:]')"
+  [[ "$fat_sectors" == "$partition_sectors" ]] \
+    || fail "$label FAT32 volume has $fat_sectors sectors but its GPT partition has $partition_sectors"
+
+  assert_image_file "$image" ::/EFI/BOOT/BOOTx64.efi "$EFI_DIR/BOOT/BOOTx64.efi" "$label-bootloader"
+  assert_image_file "$image" ::/EFI/OC/OpenCore.efi "$EFI_DIR/OC/OpenCore.efi" "$label-opencore"
+  assert_image_file "$image" ::/EFI/OC/config.plist "$EFI_DIR/OC/config.plist" "$label-config"
+  assert_image_file "$image" ::/EFI/OC/Drivers/OpenRuntime.efi "$EFI_DIR/OC/Drivers/OpenRuntime.efi" "$label-openruntime"
+  assert_image_file "$image" ::/EFI/OC/Resources/Fixture/payload.bin \
+    "$EFI_DIR/OC/Resources/Fixture/payload.bin" "$label-resource"
+  assert_image_file "$image" "::/com.apple.recovery.boot/$recovery_stem.dmg" \
+    "$recovery_dir/$recovery_stem.dmg" "$label-recovery-image"
+  assert_image_file "$image" "::/com.apple.recovery.boot/$recovery_stem.chunklist" \
+    "$recovery_dir/$recovery_stem.chunklist" "$label-recovery-chunklist"
+}
+
+run_recovery_case() {
+  local recovery_stem="$1" label="$2"
+  local recovery_dir="$TMP_DIR/$label recovery fixture"
+  local output="$OUTPUT_DIR/$label recovery boot.raw"
+  mkdir -p -- "$recovery_dir"
+  printf 'synthetic %s disk image\n' "$recovery_stem" >"$recovery_dir/$recovery_stem.dmg"
+  printf 'synthetic %s chunklist\n' "$recovery_stem" >"$recovery_dir/$recovery_stem.chunklist"
+
+  "$PACKAGER" "$output" "$EFI_DIR" "$recovery_dir" >"$TMP_DIR/$label-packager.out" 2>&1 || {
+    cat "$TMP_DIR/$label-packager.out" >&2
+    fail "$label recovery image could not be packaged"
+  }
+  grep -Fq "Created $output (4 GiB raw GPT/FAT32 recovery boot disk)." "$TMP_DIR/$label-packager.out" \
+    || fail "$label packager output did not report the created image"
+  assert_image_layout "$output" "$recovery_dir" "$recovery_stem" "$label"
+  [[ -z "$(find "$OUTPUT_DIR" -maxdepth 1 -name ".$(basename -- "$output").tmp.*" -print -quit)" ]] \
+    || fail "$label packager left its temporary image directory behind"
+}
+
+expect_packager_failure() {
+  local name="$1" expected="$2" output="$3" efi_dir="$4" recovery_dir="$5"
+  local log="$TMP_DIR/$name.out"
+  if "$PACKAGER" "$output" "$efi_dir" "$recovery_dir" >"$log" 2>&1; then
+    fail "$name unexpectedly succeeded"
+  fi
+  grep -Fq -- "$expected" "$log" || {
+    cat "$log" >&2
+    fail "$name did not report: $expected"
+  }
+  [[ ! -e "$output" ]] || fail "$name left an output image behind"
+}
+
+run_recovery_case BaseSystem base-system
+run_recovery_case RecoveryImage recovery-image
+
+MISMATCHED_RECOVERY="$TMP_DIR/mismatched recovery fixture"
+mkdir -p -- "$MISMATCHED_RECOVERY"
+printf 'synthetic BaseSystem image\n' >"$MISMATCHED_RECOVERY/BaseSystem.dmg"
+printf 'synthetic RecoveryImage chunklist\n' >"$MISMATCHED_RECOVERY/RecoveryImage.chunklist"
+expect_packager_failure mismatched-recovery-pair \
+  'RECOVERY_DIR must contain a matching BaseSystem or RecoveryImage .dmg/.chunklist pair' \
+  "$OUTPUT_DIR/mismatched.raw" "$EFI_DIR" "$MISMATCHED_RECOVERY"
+
+INCOMPLETE_EFI="$TMP_DIR/incomplete OpenCore fixture"
+cp -a -- "$EFI_DIR" "$INCOMPLETE_EFI"
+rm -f -- "$INCOMPLETE_EFI/OC/Drivers/OpenRuntime.efi"
+expect_packager_failure missing-opencore-file 'required OpenCore file is missing or empty:' \
+  "$OUTPUT_DIR/missing-opencore.raw" "$INCOMPLETE_EFI" "$TMP_DIR/base-system recovery fixture"
+
+EXISTING_OUTPUT="$OUTPUT_DIR/preserve existing image.raw"
+printf 'do not overwrite this file\n' >"$EXISTING_OUTPUT"
+if "$PACKAGER" "$EXISTING_OUTPUT" "$EFI_DIR" "$TMP_DIR/base-system recovery fixture" \
+  >"$TMP_DIR/existing-output.out" 2>&1; then
+  fail 'packager overwrote an existing output image'
+fi
+grep -Fq 'output already exists:' "$TMP_DIR/existing-output.out" || fail 'existing output was not rejected'
+[[ "$(<"$EXISTING_OUTPUT")" == 'do not overwrite this file' ]] || fail 'existing output contents changed'
+
+printf 'PASS: recovery packager GPT/FAT32 bounds, OpenCore and recovery file copies, and failure cases\n'

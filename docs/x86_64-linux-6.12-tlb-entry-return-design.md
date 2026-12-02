@@ -309,7 +309,7 @@ pinned configuration changes it, revise the contract before arming.
 | Linux task stack | The synthetic `pt_regs`, alignment/padding, SysV return address, and the wrapper/`irqentry_enter()` frames before the hardirq-stack switch and after return. | Record `THREAD_SIZE`, task-stack bounds, peak use, and minimum headroom. |
 | Linux per-CPU hardirq stack | The sysvec body, `irq_enter_rcu()`, handler/CSD callback, `irq_exit_rcu()`, and any additional work allowed by the selected profile. | Record `IRQ_STACK_SIZE`, hardirq-stack bounds, peak use, and minimum headroom independently of the task stack. |
 | Shared bridge stack | The assembly bridge and exit-trampoline frames used while changing roots; control-record storage is pinned data, not stack space. | Record bounds, peak use, canary/high-water result, and minimum headroom. |
-| Shim stack | The synthetic worker frames, hardware IPI frame, saved registers, and shim exit path. | Record bounds, peak use, canary/high-water result, and minimum headroom separately from the bridge stack. |
+| Shim stack | The synthetic worker's call frames, hardware IPI frame, and any shim-local exit frame before switching stacks. Saved GPR state lives in the control record and is not charged to this stack. | Record bounds, peak use, canary/high-water result, and minimum headroom separately from the bridge stack. |
 
 For the exact bridge profile, inspect the final `vmlinux` disassembly and
 compiler stack-usage artifacts, and measure canary/high-water use on each

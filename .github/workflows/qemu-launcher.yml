@@ -11,6 +11,7 @@ concurrency:
 jobs:
   launcher:
     runs-on: ${{ matrix.host }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -22,12 +23,13 @@ jobs:
           python-version: "3.12"
       - name: Test platform launch options
         run: python tests/qemu/test_launcher.py
-      - name: Test Windows cleanup and SDL window title parsing
+      - name: Test UEFI launcher helpers
         run: >-
           python tests/qemu/test_uefi_launch.py
           UefiLaunchTest.test_windows_cleanup_kills_launcher_when_taskkill_times_out
           UefiLaunchTest.test_windows_cleanup_falls_back_when_taskkill_cannot_start
           UefiLaunchTest.test_sdl_window_title_suffix_is_normalized
+          UefiLaunchTest.test_firmware_discovery_timeout_is_reported
       - name: Install QEMU on Linux
         if: runner.os == 'Linux'
         run: |

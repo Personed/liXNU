@@ -230,7 +230,7 @@ new file mode 100644
 +#include <linux/linkage.h>
 +#include <asm/alternative.h>
 +#include <asm/asm-offsets.h>
-+#include <asm/cpufeature.h>
++#include <asm/cpufeatures.h>
 +#include <asm/ibt.h>
 +#include <asm/percpu.h>
 +#include <asm/linkage.h>

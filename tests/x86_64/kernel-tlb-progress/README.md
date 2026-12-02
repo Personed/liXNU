@@ -22,11 +22,13 @@ The workflow also applies
 [`0003-lixnu-test-tlb-progress-marker.patch`](../../../patches/linux/x86_64/0003-lixnu-test-tlb-progress-marker.patch)
 to the disposable Linux source. The x86 TLB path records the expected
 `do_kernel_range_flush` callback. The generic Linux SMP path publishes the
-marker only after it has queued that matching callback and sent the IPI, before
-the synchronous completion wait ([v6.12 source](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L853-L885)).
-The remote vCPU starts its measured IRQ-off window only after observing this
-marker. A scheduling delay before IPI delivery therefore cannot satisfy the
-probe.
+marker after queuing that callback and sending an IPI, before the synchronous
+completion wait ([v6.12 source](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L853-L885)).
+If the callback queue was already non-empty and the normal send was coalesced,
+the test patch sends an additional IPI to the remote callback mask before
+publishing the marker. The remote vCPU starts its measured IRQ-off window only
+after observing this marker, so neither delayed IPI delivery nor a coalesced
+queue can create a false pass or a timeout.
 
 The workflow reports the QEMU host and guest profile separately: GitHub
 Actions Ubuntu 24.04, QEMU `q35`/TCG, CPU `max,+hypervisor`, two vCPUs, and 1

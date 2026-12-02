@@ -32,11 +32,15 @@ diff --git a/kernel/smp.c b/kernel/smp.c
 +EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_flush_entered);
 +smp_call_func_t lixnu_test_tlb_progress_target_func;
 +
-@@ -868,0 +879,7 @@
+@@ -868,0 +879,11 @@
 +
-+		/* Test-only marker after IPI send, before the synchronous wait. */
-+		if (nr_cpus > 0 && wait &&
++		/* Test-only marker after a post-queue IPI, before the sync wait. */
++		if (wait && !cpumask_empty(cfd->cpumask) &&
 +		    atomic_read_acquire(&lixnu_test_tlb_progress_armed) &&
 +		    atomic_read(&lixnu_test_tlb_progress_owner_pid) == current->pid &&
-+		    func == READ_ONCE(lixnu_test_tlb_progress_target_func))
++		    func == READ_ONCE(lixnu_test_tlb_progress_target_func)) {
++			/* A non-empty call queue can coalesce the normal IPI send. */
++			if (nr_cpus < (int)cpumask_weight(cfd->cpumask))
++				send_call_function_ipi_mask(cfd->cpumask);
 +			atomic_set_release(&lixnu_test_tlb_progress_flush_entered, 1);
++		}

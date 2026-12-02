@@ -443,7 +443,7 @@ jobs:
             "$RUNNER_TEMP/puredarwin-e2e-disk/pd.img" \
             "$RUNNER_TEMP/puredarwin-tcg-serial.log" 2>&1 |
             tee "$RUNNER_TEMP/puredarwin-tcg-output.log"
-      - name: Boot reduced-memory PureDarwin and require guest userspace plus clean halt (Windows)
+      - name: Boot 2 GiB PureDarwin and require guest userspace plus clean halt (Windows)
         if: runner.os == 'Windows'
         id: boot_windows
         shell: pwsh

@@ -99,24 +99,31 @@ if [[ -n $cpu_records ]]; then
   printf '%s\n' "$cpu_records"
 fi
 
+topology_source=unavailable_lscpu_missing
 if command -v lscpu >/dev/null 2>&1; then
-  LC_ALL=C lscpu 2>/dev/null | awk -F: '
-    /^CPU\(s\):/ { key = "logical_cpu_count" }
-    /^On-line CPU\(s\) list:/ { key = "lscpu_online_cpu_list" }
-    /^Thread\(s\) per core:/ { key = "threads_per_core" }
-    /^Core\(s\) per socket:/ { key = "cores_per_socket" }
-    /^Socket\(s\):/ { key = "sockets" }
-    /^NUMA node\(s\):/ { key = "numa_nodes" }
-    key != "" {
-      value = $2
-      sub(/^[ \t]+/, "", value)
-      sub(/[ \t]+$/, "", value)
-      print key "\t" value
-      key = ""
-    }
-  '
-else
-  emit topology_source unavailable
+  if lscpu_output=$(LC_ALL=C lscpu 2>/dev/null) && [[ -n $lscpu_output ]]; then
+    topology_source=lscpu
+    printf '%s\n' "$lscpu_output" | awk -F: '
+      /^CPU\(s\):/ { key = "logical_cpu_count" }
+      /^On-line CPU\(s\) list:/ { key = "lscpu_online_cpu_list" }
+      /^Thread\(s\) per core:/ { key = "threads_per_core" }
+      /^Core\(s\) per socket:/ { key = "cores_per_socket" }
+      /^Socket\(s\):/ { key = "sockets" }
+      /^NUMA node\(s\):/ { key = "numa_nodes" }
+      key != "" {
+        value = $2
+        sub(/^[ \t]+/, "", value)
+        sub(/[ \t]+$/, "", value)
+        print key "\t" value
+        key = ""
+      }
+    '
+  else
+    topology_source=unavailable_lscpu_failed
+  fi
+fi
+emit topology_source "$topology_source"
+if [[ $topology_source != lscpu ]]; then
   emit logical_cpu_count "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo unavailable)"
 fi
 
@@ -153,18 +160,18 @@ emit virtualization_detector "$virtualization"
 release=$(uname -r)
 config_source=unavailable
 config_path=
-if [[ -r /boot/config-$release ]]; then
-  config_source=boot_config
+if [[ -r /proc/config.gz ]] && command -v gzip >/dev/null 2>&1; then
+  config_source=proc_config_gz_running_kernel
+elif [[ -r /boot/config-$release ]]; then
+  config_source=boot_config_for_release_unverified
   config_path=/boot/config-$release
 elif [[ -r /lib/modules/$release/build/.config ]]; then
-  config_source=build_tree_config
+  config_source=build_tree_config_for_release_unverified
   config_path=/lib/modules/$release/build/.config
-elif [[ -r /proc/config.gz ]] && command -v gzip >/dev/null 2>&1; then
-  config_source=proc_config_gz
 fi
 emit kernel_config_source "$config_source"
 if command -v sha256sum >/dev/null 2>&1; then
-  if [[ $config_source == proc_config_gz ]]; then
+  if [[ $config_source == proc_config_gz_running_kernel ]]; then
     if config_hash=$(gzip -cd /proc/config.gz 2>/dev/null | sha256sum | awk '{print $1}'); then
       emit kernel_config_sha256 "$config_hash"
     else
@@ -179,8 +186,8 @@ else
   emit kernel_config_sha256 unavailable_sha256sum_missing
 fi
 
-config_pattern='^(CONFIG_(DEBUG_ENTRY|HAVE_NOINSTR_VALIDATION|MITIGATION_CALL_DEPTH_TRACKING|MITIGATION_PAGE_TABLE_ISOLATION|MITIGATION_RETHUNK|NOINSTR_VALIDATION|OBJTOOL|PREEMPTION|SMP|X86_5LEVEL|X86_FRED)=|# CONFIG_(DEBUG_ENTRY|HAVE_NOINSTR_VALIDATION|MITIGATION_CALL_DEPTH_TRACKING|MITIGATION_PAGE_TABLE_ISOLATION|MITIGATION_RETHUNK|NOINSTR_VALIDATION|OBJTOOL|PREEMPTION|SMP|X86_5LEVEL|X86_FRED) is not set$)'
-if [[ $config_source == proc_config_gz ]]; then
+config_pattern='^(CONFIG_(DEBUG_ENTRY|HAVE_NOINSTR_VALIDATION|MITIGATION_CALL_DEPTH_TRACKING|MITIGATION_PAGE_TABLE_ISOLATION|MITIGATION_RETHUNK|NOINSTR_VALIDATION|OBJTOOL|PREEMPT_COUNT|PREEMPTION|SMP|X86_5LEVEL|X86_FRED)=|# CONFIG_(DEBUG_ENTRY|HAVE_NOINSTR_VALIDATION|MITIGATION_CALL_DEPTH_TRACKING|MITIGATION_PAGE_TABLE_ISOLATION|MITIGATION_RETHUNK|NOINSTR_VALIDATION|OBJTOOL|PREEMPT_COUNT|PREEMPTION|SMP|X86_5LEVEL|X86_FRED) is not set$)'
+if [[ $config_source == proc_config_gz_running_kernel ]]; then
   config_lines=$(gzip -cd /proc/config.gz 2>/dev/null | grep -E "$config_pattern" || true)
 elif [[ -n $config_path ]]; then
   config_lines=$(grep -E "$config_pattern" "$config_path" || true)
@@ -267,8 +274,13 @@ else
     }
     END {
       emit_device()
-      print "installed_dimm_count\t" (count + 0)
-      if (unknown_capacity)
+      if (count == 0)
+        print "installed_dimm_count\tunknown_no_populated_type17_records"
+      else
+        print "installed_dimm_count\t" count
+      if (count == 0)
+        print "installed_dimm_total_bytes\tunknown_no_populated_type17_records"
+      else if (unknown_capacity)
         print "installed_dimm_total_bytes\tunknown"
       else
         printf "installed_dimm_total_bytes\t%.0f\n", total_bytes

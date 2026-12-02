@@ -47,7 +47,7 @@ The experiment must use one frozen build profile:
 | QEMU debug console | Capture debugcon I/O port `0xe9` in a separate host log for the negative-control vector-delivery marker. |
 | Boot parameters | Existing serial/initrd parameters plus `no5lvl nopcid nopti debug_pagealloc=on`. |
 | Paging | Four-level paging; runtime guard requires `CR4.PCIDE=0`. With PCID disabled, CR3 bit 63/no-flush semantics are not used. |
-| KPTI | Disabled for this bounded test; the in-kernel guard must confirm the effective v6.12 state before arming the shim. A boot argument alone is not evidence. |
+| KPTI | Record `CONFIG_MITIGATION_PAGE_TABLE_ISOLATION`; before arming, require `!boot_cpu_has(X86_FEATURE_PTI)` after early boot PTI selection. In v6.12, `nopti` forces PTI off and `pti.c` sets this feature only when PTI is enabled; a boot argument alone is not evidence. |
 | FRED | Legacy IDT entry must be active. Fail before the experiment if FRED is enabled or the bridge cannot prove the selected entry mode. |
 | IBT | Record `CONFIG_X86_KERNEL_IBT` and the exposed CPU feature. Every IDT target and indirect bridge destination must satisfy the v6.12 `ENDBR64` rules; use a direct call to the sysvec wrapper or prove its indirect target is valid. |
 | Other control state | The bounded shim intentionally changes CR3, GS/KERNEL_GS, IDTR, RSP, `RFLAGS.IF`, local APIC mask state, and `CR4.PGE`. Require CR0, EFER, non-PGE CR4 bits, segment selectors, GDTR, and TR to match their saved Linux state; reject if the design changes any additional control state. |

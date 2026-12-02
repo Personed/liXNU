@@ -25,7 +25,7 @@ jobs:
           done
           if [[ "$missing_tool" == 1 ]]; then
             scripts/ci/disable-microsoft-apt-feed.sh
-            sudo apt-get update
+            scripts/ci/apt-update-with-retries.sh
             sudo apt-get install -y --no-install-recommends qemu-utils gdisk mtools
           fi
       - name: Shell syntax

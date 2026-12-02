@@ -22,8 +22,9 @@ cp "$repo/xnu-ko/"{x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x8
 make -C "$kdir" ARCH=x86_64 M="$stage/fki-ko" clean >/dev/null
 make -C "$kdir" ARCH=x86_64 M="$stage/fki-ko" modules
 mkdir "$stage/probe"
-cp "$repo/tests/x86_64/fki-lease-probe/"{Makefile,fki_lease_probe_main.c} "$stage/probe/"
+cp "$repo/tests/x86_64/fki-lease-probe/"{Makefile,fki_lease_probe_main.c,boot_handoff_preflight.c,boot_handoff_preflight.h} "$stage/probe/"
 cp "$repo/fki-ko/fki.h" "$stage/probe/"
+cp "$repo/xnu-ko/"{x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h,x86_64_boot_memory_map.c,x86_64_boot_memory_map.h,x86_64_boot_ptd.c,x86_64_boot_ptd.h} "$stage/probe/"
 make -C "$kdir" ARCH=x86_64 M="$stage/probe" \
   KBUILD_EXTRA_SYMBOLS="$stage/fki-ko/Module.symvers" modules
 for missing in run finish; do

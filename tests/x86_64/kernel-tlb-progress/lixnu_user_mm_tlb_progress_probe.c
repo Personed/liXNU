@@ -230,7 +230,7 @@ static const struct file_operations lixnu_user_mm_tlb_fops = {
 	.owner = THIS_MODULE,
 	.unlocked_ioctl = lixnu_user_mm_tlb_ioctl,
 	.compat_ioctl = lixnu_user_mm_tlb_ioctl,
-	.llseek = no_llseek,
+	.llseek = noop_llseek,
 };
 
 static struct miscdevice lixnu_user_mm_tlb_device = {

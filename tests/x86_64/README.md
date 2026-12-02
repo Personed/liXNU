@@ -256,6 +256,25 @@ do not establish physical minimums.
 | RAM | Installed DIMM capacity from hardware/firmware when available; Linux `MemTotal` and `MemAvailable` before artifact preparation and at boot; any `mem=` limit or firmware reservation; and the FKI carve-out size/ownership plus XNU-managed memory. Report installed RAM separately from memory visible and available to Linux. |
 | Linux kernel | Distribution, exact release, source/header provenance, kernel `.config` hash, compiler/Kbuild version, page size, and relevant config symbols. Keep the build floor separate from the runtime floor: an older-version build failure establishes only a build floor; a runtime floor requires the full native route on the oldest passing release and a lower tested release rejected at the expected runtime gate. |
 
+For repeatable host inventory, collect the profile before artifact preparation and again at the native boot
+stage on each Intel or AMD PC:
+
+```sh
+sudo tests/x86_64/capture-physical-host-profile.sh before-artifact > intel-before.tsv
+sudo tests/x86_64/capture-physical-host-profile.sh at-boot > intel-at-boot.tsv
+```
+
+Use distinct filenames for each machine and phase. The TSV records Linux-reported per-CPU model/features, topology,
+visible and available memory, boot memory-limit arguments, page size, kernel release/build string, config hash and
+selected Kconfig values. The `system_compiler_context` row reports the host's default `cc` version only; record
+the exact Kbuild/compiler provenance for each artifact separately. When run as root with `dmidecode` installed, it
+also reports installed DIMM sizes and a firmware-derived total; the firmware report may be incomplete. The collector
+omits the hostname, DIMM serials, and the raw kernel command line. Its virtualization detector is advisory: no detected hypervisor does not prove the host
+is physical. Review the report before sharing it.
+
+The profile is supporting evidence only. It does not boot XNU, verify host integrity or shutdown, or establish a CPU,
+RAM, or kernel minimum. Preserve it with the full acceptance run record.
+
 For each boundary run, retain the CPU and memory report, kernel/config provenance, XNU and FKI build identifiers,
 boot-stage logs, module load/unload results, the hosted macOS shutdown request, and the final Linux host state. A crash,
 host-integrity failure, or unexplained boot failure is not a valid minimum boundary; report it as a failed acceptance

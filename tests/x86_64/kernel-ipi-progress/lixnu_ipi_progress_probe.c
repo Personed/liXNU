@@ -32,6 +32,7 @@
 
 struct lixnu_ipi_context_snapshot {
 	unsigned int cpu;
+	unsigned int task_pid;
 	unsigned int preempt_count;
 	unsigned int softirq_pending;
 	unsigned long stack_pointer;
@@ -53,6 +54,7 @@ struct lixnu_ipi_progress_probe {
 	struct task_struct *remote_task;
 	struct lixnu_test_mediation_owner_token owner;
 	unsigned int owner_cpu;
+	unsigned int owner_pid;
 	unsigned int remote_cpu;
 	u64 irq_off_window_ns;
 	atomic_t ipi_queued;
@@ -66,6 +68,10 @@ struct lixnu_ipi_progress_probe {
 	int callback_during_window;
 	int remote_completed_during_window;
 	bool callback_snapshots_valid;
+	bool owner_snapshots_valid;
+	struct lixnu_ipi_context_snapshot owner_before;
+	struct lixnu_ipi_context_snapshot owner_irq_off;
+	struct lixnu_ipi_context_snapshot owner_after;
 	struct lixnu_ipi_context_snapshot callback_entry;
 	struct lixnu_ipi_context_snapshot callback_exit;
 };
@@ -76,6 +82,7 @@ static __always_inline void
 lixnu_ipi_capture_context(struct lixnu_ipi_context_snapshot *snapshot)
 {
 	snapshot->cpu = raw_smp_processor_id();
+	snapshot->task_pid = current->pid;
 	snapshot->preempt_count = preempt_count();
 	snapshot->irqs_disabled = irqs_disabled();
 	snapshot->in_hardirq = !!in_hardirq();
@@ -88,12 +95,29 @@ lixnu_ipi_capture_context(struct lixnu_ipi_context_snapshot *snapshot)
 	snapshot->stack_pointer = current_stack_pointer;
 }
 
+/* Capture task state coherently while reporting the state before our guards. */
+static void
+lixnu_ipi_capture_task_context(struct lixnu_ipi_context_snapshot *snapshot)
+{
+	unsigned int task_preempt_count = preempt_count();
+	bool task_irqs_disabled = irqs_disabled();
+	unsigned long flags;
+
+	preempt_disable();
+	local_irq_save(flags);
+	lixnu_ipi_capture_context(snapshot);
+	snapshot->preempt_count = task_preempt_count;
+	snapshot->irqs_disabled = task_irqs_disabled;
+	local_irq_restore(flags);
+	preempt_enable();
+}
+
 static void
 lixnu_ipi_log_context(const char *phase,
 		      const struct lixnu_ipi_context_snapshot *snapshot)
 {
-	pr_info("LIXNU_TEST_MEDIATION_IPI_SNAPSHOT phase=%s cpu=%u preempt_count=%u irqs_disabled=%u hardirq=%u serving_softirq=%u in_task=%u softirq_pending=%#x rcu_watching=%u hardirq_stack_inuse=%u stack_pointer=%#lx\n",
-		phase, snapshot->cpu, snapshot->preempt_count,
+	pr_info("LIXNU_TEST_MEDIATION_IPI_SNAPSHOT phase=%s cpu=%u task_pid=%u preempt_count=%u irqs_disabled=%u hardirq=%u serving_softirq=%u in_task=%u softirq_pending=%#x rcu_watching=%u hardirq_stack_inuse=%u stack_pointer=%#lx\n",
+		phase, snapshot->cpu, snapshot->task_pid, snapshot->preempt_count,
 		(unsigned int)snapshot->irqs_disabled,
 		(unsigned int)snapshot->in_hardirq,
 		(unsigned int)snapshot->in_serving_softirq,
@@ -208,6 +232,7 @@ static int lixnu_ipi_owner_thread(void *opaque)
 	u64 start_ns;
 	int owner_cpu, remote_cpu, error, cleanup_error;
 
+	probe->owner_pid = current->pid;
 	owner_cpu = get_cpu();
 	error = lixnu_test_mediation_claim_current(&probe->owner);
 	put_cpu();
@@ -247,8 +272,10 @@ static int lixnu_ipi_owner_thread(void *opaque)
 	 * the callback cannot run until this CPU restores Linux interrupt service.
 	 * This is a negative test-only observation, not an XNU path.
 	 */
+	lixnu_ipi_capture_task_context(&probe->owner_before);
 	preempt_disable();
 	local_irq_save(flags);
+	lixnu_ipi_capture_context(&probe->owner_irq_off);
 	start_ns = ktime_get_ns();
 	complete(&probe->remote_start);
 	while (ktime_get_ns() - start_ns < IPI_IRQ_OFF_WINDOW_NS)
@@ -275,9 +302,12 @@ static int lixnu_ipi_owner_thread(void *opaque)
 			error = -ETIMEDOUT;
 		goto release_owner;
 	}
+	lixnu_ipi_capture_task_context(&probe->owner_after);
+	WRITE_ONCE(probe->owner_snapshots_valid, true);
 	if (!error && probe->remote_error)
 		error = probe->remote_error;
-	if (!error && (!atomic_read(&probe->callback_seen) ||
+	if (!error && (!READ_ONCE(probe->owner_snapshots_valid) ||
+		       !atomic_read(&probe->callback_seen) ||
 		       !atomic_read(&probe->remote_completed) ||
 		       atomic_read(&probe->callback_cpu) != probe->owner_cpu ||
 		       !READ_ONCE(probe->callback_snapshots_valid)))
@@ -363,6 +393,14 @@ static int __init lixnu_ipi_progress_init(void)
 	}
 	if (!error)
 		error = worker_error;
+	if (READ_ONCE(lixnu_ipi_probe.owner_snapshots_valid)) {
+		lixnu_ipi_log_context("owner_before",
+				      &lixnu_ipi_probe.owner_before);
+		lixnu_ipi_log_context("owner_irq_off",
+				      &lixnu_ipi_probe.owner_irq_off);
+		lixnu_ipi_log_context("owner_after",
+				      &lixnu_ipi_probe.owner_after);
+	}
 	if (READ_ONCE(lixnu_ipi_probe.callback_snapshots_valid)) {
 		lixnu_ipi_log_context("callback_entry",
 				      &lixnu_ipi_probe.callback_entry);
@@ -374,8 +412,9 @@ static int __init lixnu_ipi_progress_init(void)
 		return error;
 	}
 
-	pr_info("LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS owner_cpu=%u remote_cpu=%u window_ns=%llu ipi_queued=1 callback_during=0 completed_during=0 callback_after=1 completed_after=1\n",
-		lixnu_ipi_probe.owner_cpu, lixnu_ipi_probe.remote_cpu,
+	pr_info("LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS owner_cpu=%u owner_pid=%u remote_cpu=%u window_ns=%llu ipi_queued=1 callback_during=0 completed_during=0 callback_after=1 completed_after=1\n",
+		lixnu_ipi_probe.owner_cpu, lixnu_ipi_probe.owner_pid,
+		lixnu_ipi_probe.remote_cpu,
 		(unsigned long long)lixnu_ipi_probe.irq_off_window_ns);
 	return 0;
 }

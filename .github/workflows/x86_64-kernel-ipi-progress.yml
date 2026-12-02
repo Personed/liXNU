@@ -81,6 +81,7 @@ jobs:
           linux-6.12-bzImage|$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage
           0002-lixnu-test-mediation.patch|$GITHUB_WORKSPACE/patches/linux/x86_64/0002-lixnu-test-mediation.patch
           lixnu_ipi_progress_probe.c|$GITHUB_WORKSPACE/tests/x86_64/kernel-ipi-progress/lixnu_ipi_progress_probe.c
+          test-kernel-ipi-progress-vm.sh|$GITHUB_WORKSPACE/tests/x86_64/test-kernel-ipi-progress-vm.sh
           EOF
       - name: Upload IPI progress evidence
         if: always()

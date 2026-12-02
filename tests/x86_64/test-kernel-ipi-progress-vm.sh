@@ -147,7 +147,7 @@ else:
 	errors.append("multiple PASS markers")
 
 snapshot_fields = {
-	"cpu", "preempt_count", "irqs_disabled", "hardirq",
+	"cpu", "task_pid", "preempt_count", "irqs_disabled", "hardirq",
 	"serving_softirq", "in_task", "softirq_pending", "rcu_watching",
 	"hardirq_stack_inuse", "stack_pointer",
 }
@@ -160,7 +160,10 @@ for payload in marker_payload("LIXNU_TEST_MEDIATION_IPI_SNAPSHOT "):
 	try:
 		fields = parse_fields(payload)
 		phase = fields.pop("phase", None)
-		if phase not in {"callback_entry", "callback_exit"}:
+		if phase not in {
+			"owner_before", "owner_irq_off", "owner_after",
+			"callback_entry", "callback_exit",
+		}:
 			errors.append("unknown snapshot phase: " + str(phase))
 			continue
 		if phase in snapshots:
@@ -184,11 +187,15 @@ for payload in marker_payload("LIXNU_TEST_MEDIATION_IPI_SNAPSHOT "):
 	except (ValueError, TypeError) as error:
 		errors.append(str(error))
 
-if set(snapshots) != {"callback_entry", "callback_exit"}:
-	errors.append("required callback entry/exit snapshots are incomplete")
+required_snapshots = {
+	"owner_before", "owner_irq_off", "owner_after",
+	"callback_entry", "callback_exit",
+}
+if set(snapshots) != required_snapshots:
+	errors.append("required owner and callback snapshots are incomplete")
 
 summary_required = {
-	"owner_cpu", "remote_cpu", "window_ns", "ipi_queued",
+	"owner_cpu", "owner_pid", "remote_cpu", "window_ns", "ipi_queued",
 	"callback_during", "completed_during", "callback_after",
 	"completed_after",
 }
@@ -218,15 +225,63 @@ else:
 for phase, snapshot in snapshots.items():
 	if summary.get("owner_cpu") is not None and snapshot["cpu"] != summary["owner_cpu"]:
 		errors.append(phase + " ran on a CPU other than owner_cpu")
+	if phase.startswith("owner_") and summary.get("owner_pid") is not None and \
+			snapshot["task_pid"] != summary["owner_pid"]:
+		errors.append(phase + " ran in a task other than owner_pid")
+	if phase.startswith("owner_") and isinstance(summary.get("owner_pid"), int) and \
+			summary["owner_pid"] <= 0:
+		errors.append("owner_pid is not a valid kthread PID")
+	if phase in {"owner_before", "owner_after"}:
+		for key, expected in {
+			"irqs_disabled": False,
+			"hardirq": False,
+			"serving_softirq": False,
+			"in_task": True,
+			"rcu_watching": True,
+			"hardirq_stack_inuse": False,
+		}.items():
+			if snapshot.get(key) != expected:
+				errors.append(phase + " unexpected context value: " + key)
+	if phase == "owner_irq_off":
+		for key, expected in {
+			"irqs_disabled": True,
+			"hardirq": False,
+			"serving_softirq": False,
+			"in_task": True,
+			"rcu_watching": True,
+			"hardirq_stack_inuse": False,
+		}.items():
+			if snapshot.get(key) != expected:
+				errors.append(phase + " unexpected context value: " + key)
 	for key, expected in {
-		"irqs_disabled": True,
 		"hardirq": True,
 		"serving_softirq": False,
 		"in_task": False,
 		"rcu_watching": True,
-	}.items():
+	}.items() if phase.startswith("callback_") else ():
 		if snapshot.get(key) != expected:
 			errors.append(phase + " unexpected context value: " + key)
+	if phase.startswith("callback_") and snapshot["irqs_disabled"] is not True:
+		errors.append(phase + " did not run with local IRQs disabled")
+
+owner_before = snapshots.get("owner_before", {})
+owner_irq_off = snapshots.get("owner_irq_off", {})
+owner_after = snapshots.get("owner_after", {})
+callback_snapshots = [
+	snapshots[phase]
+	for phase in ("callback_entry", "callback_exit")
+	if phase in snapshots
+]
+if owner_before and owner_after:
+	for key in (
+		"cpu", "task_pid", "preempt_count", "irqs_disabled", "hardirq",
+		"serving_softirq", "in_task", "rcu_watching", "hardirq_stack_inuse",
+	):
+		if owner_before.get(key) != owner_after.get(key):
+			errors.append("owner context did not return to baseline: " + key)
+if owner_before and owner_irq_off and \
+		owner_irq_off.get("preempt_count") != owner_before.get("preempt_count", -2) + 1:
+	errors.append("owner IRQ-off preempt_count is not baseline plus one")
 
 powerdown = any("reboot: Power down" in line for line in lines)
 vm_pass_marker = any(
@@ -244,7 +299,7 @@ if failure_lines:
 release_path = os.path.join(kdir, "include/config/kernel.release")
 kernel_release = Path(release_path).read_text().strip() if os.path.isfile(release_path) else None
 report = {
-	"schema": "lixnu-test-ipi-progress-v1",
+	"schema": "lixnu-test-ipi-progress-v2",
 	"result": "pass" if not errors else "fail",
 	"execution": {
 		"guest": "disposable Linux x86_64 v6.12",
@@ -261,14 +316,30 @@ report = {
 		"kernel_image_sha256": sha256(kernel),
 		"mediation_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/0002-lixnu-test-mediation.patch")),
 		"probe_source_sha256": sha256(os.path.join(repo, "tests/x86_64/kernel-ipi-progress/lixnu_ipi_progress_probe.c")),
+		"test_harness_sha256": sha256(os.path.join(repo, "tests/x86_64/test-kernel-ipi-progress-vm.sh")),
 		"serial_log_sha256": sha256(log_path),
 	},
 	"checks": {
 		"disposable_vm_pass_marker": vm_pass_marker,
-		"callback_entry_and_exit_captured": set(snapshots) == {"callback_entry", "callback_exit"},
-		"callback_runs_in_hardirq_with_irqs_disabled": all(
+		"owner_and_callback_snapshots_captured": set(snapshots) == required_snapshots,
+		"owner_task_and_cpu_identity_preserved": bool(owner_before and owner_after) and all(
+			owner_before.get(key) == owner_after.get(key)
+			for key in ("cpu", "task_pid")
+		),
+		"owner_context_returned_to_baseline": bool(owner_before and owner_after) and all(
+			owner_before.get(key) == owner_after.get(key)
+			for key in (
+				"preempt_count", "irqs_disabled", "hardirq", "serving_softirq",
+				"in_task", "rcu_watching", "hardirq_stack_inuse",
+			)
+		),
+		"owner_irq_off_snapshot_valid": bool(owner_before and owner_irq_off) and (
+			owner_irq_off.get("irqs_disabled") is True and
+			owner_irq_off.get("preempt_count") == owner_before.get("preempt_count", -2) + 1
+		),
+		"callback_runs_in_hardirq_with_irqs_disabled": len(callback_snapshots) == 2 and all(
 			snapshot.get("hardirq") is True and snapshot.get("irqs_disabled") is True
-			for snapshot in snapshots.values()
+			for snapshot in callback_snapshots
 		),
 		"linux_guest_poweroff_observed": powerdown,
 	},

@@ -24,17 +24,27 @@ call-function interrupt context and emits a versioned JSON result. The
 workflow artifact also retains the raw serial log, final kernel .config,
 kernel release, QEMU version, and SHA-256 input manifest.
 
+The owner kthread also records the same context immediately before its
+IRQ-off window, during that window, and after `local_irq_restore()` and
+`preempt_enable()` have run and the remote worker has completed. The parser
+requires the owner task PID and CPU to remain the same and compares the
+before/after preempt count and task-context flags, checking that the ordinary
+Linux owner context returned to its baseline. The IRQ-off sample must show
+local IRQs disabled and exactly one additional preempt-disable nesting level.
+The report hashes the C probe and VM harness that produce and validate these
+snapshots.
+
 These are point-in-time observations. The module does not read lockdep's
 internal per-CPU flags, and the stack-pointer sample is not historical
 high-water, budget, or headroom. hardirq_stack_inuse is a Linux state flag,
 not proof that a future bridge stack is safe.
 
-This measures only the generic Linux call-function IPI path in a modified
-disposable kernel under QEMU TCG. It does not trigger a TLB shootdown, establish
-a service path while XNU owns the CPU, enter XNU, validate host recovery, or
-prove physical Intel or AMD acceptance. The harness powers off its disposable
-Linux test guest; this does not test XNU-initiated shutdown of a Tahoe guest.
-The normal x86_64 runtime remains fail-closed and experimental.
+This measures only the generic Linux call-function IPI path and owner task
+context in a modified disposable kernel under QEMU TCG. It does not validate
+the TLB bridge, an XNU ownership path, XNU entry, host recovery, or physical
+Intel or AMD acceptance. The harness powers off its disposable Linux test
+guest; this does not test XNU-initiated shutdown of a Tahoe guest. The normal
+x86_64 runtime remains fail-closed and experimental.
 
 Run the end-to-end check with
 tests/x86_64/test-kernel-ipi-progress-vm.sh after building the pinned kernel

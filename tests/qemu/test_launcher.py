@@ -164,6 +164,29 @@ class QemuLauncherTest(unittest.TestCase):
         self.assertEqual(result.exception.code, 2)
         self.assertIn("--display-backend requires --graphical", stderr.getvalue())
 
+    def test_serial_log_cannot_overwrite_vm_input(self):
+        original = b"preserve the VM disk"
+        self.disk.write_bytes(original)
+        argv = [
+            "qemu-vm.py", str(self.disk),
+            "--firmware-code", str(self.firmware_code),
+            "--firmware-vars", str(self.firmware_vars),
+            "--serial-log", str(self.disk),
+        ]
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(qemu_vm.sys, "argv", argv),
+            mock.patch.object(qemu_vm.sys, "stderr", stderr),
+            mock.patch.object(qemu_vm.platform, "system", return_value="Windows"),
+            mock.patch.object(qemu_vm.subprocess, "run") as run,
+            self.assertRaises(SystemExit) as result,
+        ):
+            qemu_vm.main()
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("--serial-log must not refer", stderr.getvalue())
+        run.assert_not_called()
+        self.assertEqual(self.disk.read_bytes(), original)
+
     def test_escapes_qemu_name_option_separators(self):
         self.args.window_title = "Linux, ARM64=Test"
         with mock.patch.object(qemu_vm.platform, "system", return_value="Linux"), \

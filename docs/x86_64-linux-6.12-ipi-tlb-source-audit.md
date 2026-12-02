@@ -46,11 +46,12 @@ PR [#401](https://github.com/Personed/liXNU/pull/401) validates synthetic
 task/CPU/generation token checks in a disposable test kernel. PR
 [#406](https://github.com/Personed/liXNU/pull/406) adds a separate Linux v6.12
 QEMU TCG probe for one synchronous kernel-range TLB flush: with
-`CONFIG_DEBUG_PAGEALLOC`, `vfree()` queues a remote callback, and the test
-holds that CPU's interrupts disabled only after the local APIC IRR reports
-either `CALL_FUNCTION_SINGLE_VECTOR` or `CALL_FUNCTION_VECTOR`. The passing
-run records that `vfree()` did not complete during the bounded IRQ-off window
-and did complete after interrupts were restored
+`CONFIG_DEBUG_PAGEALLOC` and the `debug_pagealloc=on` boot parameter,
+`vfree()` queues a remote callback. The target CPU masks interrupts before
+waiting for the local APIC IRR to report either `CALL_FUNCTION_SINGLE_VECTOR`
+or `CALL_FUNCTION_VECTOR`; only then does the probe measure its bounded 100 ms
+IRQ-off window. The passing run records that `vfree()` did not complete during
+that window and did complete after interrupts were restored
 ([workflow run](https://github.com/Personed/liXNU/actions/runs/46787117216)).
 This confirms delivery of the targeted IPI and the expected wait behavior for
 that modified disposable-kernel path. It does not test the user-mm

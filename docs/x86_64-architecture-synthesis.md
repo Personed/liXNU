@@ -31,6 +31,8 @@ This narrows the experimental question: a kernel with purpose-built dispatch hoo
 
 PR [#403](https://github.com/Personed/liXNU/pull/403) adds a read-only audit of the pinned upstream Linux 6.12 TLB, call-function queue, IPI-handler, reschedule, and CPU-hotplug paths ([audit at merge commit](https://github.com/Personed/liXNU/blob/f40245dc60d09b9ed4db6bbd2217a06a4a3b6d3e/docs/x86_64-linux-6.12-ipi-tlb-source-audit.md)). It records the online-CPU target filter, queue coalescing, polling-idle service path, and the unbounded normal CSD wait. That source analysis does not implement a Linux service path or prove safe service/quiescence while XNU owns a CPU, so the entry gate remains open.
 
+PR [#404](https://github.com/Personed/liXNU/pull/404)'s [Linux 6.12 QEMU run #46774051077](https://github.com/Personed/liXNU/actions/runs/46774051077) passed a separate generic call-function probe: an asynchronous callback queued while the target CPU masked local interrupts for about 100 ms and completed after interrupt restoration. It did not issue a TLB shootdown or run under XNU ownership, so it does not close the IPI/TLB progress gate. The detailed runner and guest profile is recorded in [`portability-validation.md`](portability-validation.md).
+
 The probe therefore does not change the decision above. The next gate is evidence for a supported kernel-cooperation interface with production ownership guarantees, or a reviewed change of architecture toward deeper XNU paravirtualization or virtualization. The test-only hooks remain test-only.
 
 ## Enabler mapping, without selecting one

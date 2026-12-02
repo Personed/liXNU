@@ -7,6 +7,7 @@ on:
       - 'tests/x86_64/kernel-tlb-progress/**'
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
       - 'tests/x86_64/test-kernel-tlb-progress-vm.sh'
+      - 'patches/linux/x86_64/0001-bounded-boot-reservation.patch'
       - 'patches/linux/x86_64/0003-lixnu-test-tlb-progress-marker.patch'
       - '.github/workflows/x86_64-kernel-tlb-progress.yml'
   pull_request:
@@ -14,6 +15,7 @@ on:
       - 'tests/x86_64/kernel-tlb-progress/**'
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
       - 'tests/x86_64/test-kernel-tlb-progress-vm.sh'
+      - 'patches/linux/x86_64/0001-bounded-boot-reservation.patch'
       - 'patches/linux/x86_64/0003-lixnu-test-tlb-progress-marker.patch'
       - '.github/workflows/x86_64-kernel-tlb-progress.yml'
 

@@ -20,11 +20,13 @@ that setting retain the prior kernel profile.
 
 The workflow also applies
 [`0003-lixnu-test-tlb-progress-marker.patch`](../../../patches/linux/x86_64/0003-lixnu-test-tlb-progress-marker.patch)
-to the disposable Linux source. The opt-in marker is armed for the owner
-kthread and set after `preempt_disable()` immediately before the synchronous
-`on_each_cpu(..., wait=1)` call. The remote vCPU starts its measured IRQ-off
-window only after observing this marker, so a scheduling delay before the
-owner enters the flush cannot satisfy the probe.
+to the disposable Linux source. The x86 TLB path records the expected
+`do_kernel_range_flush` callback. The generic Linux SMP path publishes the
+marker only after it has queued that matching callback and sent the IPI, before
+the synchronous completion wait ([v6.12 source](https://github.com/torvalds/linux/blob/v6.12/kernel/smp.c#L853-L885)).
+The remote vCPU starts its measured IRQ-off window only after observing this
+marker. A scheduling delay before IPI delivery therefore cannot satisfy the
+probe.
 
 The workflow reports the QEMU host and guest profile separately: GitHub
 Actions Ubuntu 24.04, QEMU `q35`/TCG, CPU `max,+hypervisor`, two vCPUs, and 1

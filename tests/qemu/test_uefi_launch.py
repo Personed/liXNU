@@ -60,6 +60,22 @@ class UefiLaunchTest(unittest.TestCase):
         run.assert_called_once()
         qemu.kill.assert_called_once_with()
 
+    def test_firmware_discovery_timeout_is_reported(self):
+        with mock.patch.dict(
+            os.environ,
+            {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
+        ):
+            with mock.patch("shutil.which", return_value="qemu-system-aarch64"):
+                with mock.patch(
+                    "subprocess.run",
+                    side_effect=subprocess.TimeoutExpired("qemu-system-aarch64 -L help", 15),
+                ) as run:
+                    with self.assertRaisesRegex(
+                        AssertionError, "QEMU firmware discovery did not finish"
+                    ):
+                        self.firmware_pair()
+        self.assertEqual(run.call_args.kwargs["timeout"], 15)
+
     def firmware_pair(self):
         code_override = os.environ.get("QEMU_FIRMWARE_CODE")
         vars_override = os.environ.get("QEMU_FIRMWARE_VARS")
@@ -78,14 +94,21 @@ class UefiLaunchTest(unittest.TestCase):
         directories = [Path("/usr/share/AAVMF")]
         qemu = shutil.which("qemu-system-aarch64")
         if qemu:
-            result = subprocess.run(
-                [qemu, "-L", "help"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                check=False,
-            )
+            try:
+                result = subprocess.run(
+                    [qemu, "-L", "help"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    timeout=15,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                self.fail(
+                    "QEMU firmware discovery did not finish within 15 seconds "
+                    "(qemu-system-aarch64 -L help)"
+                )
             directories.extend(Path(line.strip()) for line in (result.stdout or "").splitlines()
                                if line.strip())
         for directory in directories:
@@ -178,7 +201,7 @@ class UefiLaunchTest(unittest.TestCase):
             vm_dir = Path(directory)
             disk = vm_dir / "guest.qcow2"
             firmware_vars = vm_dir / "guest-vars.fd"
-            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(disk), "1G"], check=True)
+            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(disk), "1G"], timeout=30, check=True)
             firmware_vars.write_bytes(firmware_vars_template.read_bytes())
 
             command = [

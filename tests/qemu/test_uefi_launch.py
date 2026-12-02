@@ -303,7 +303,7 @@ class UefiLaunchTest(unittest.TestCase):
             if not timed_out:
                 self.fail(
                     f"QEMU exited before the UEFI guest could be stopped "
-                    f"({qemu.returncode}):\\n{combined_output}"
+                    f"({qemu.returncode}):\n{combined_output}"
                 )
             self.assertIsNotNone(qemu.returncode, combined_output)
             if os.name != "nt":
@@ -313,7 +313,7 @@ class UefiLaunchTest(unittest.TestCase):
                 combined_output,
                 "QEMU serial output did not show the UEFI shell "
                 f"(code={firmware_code}, vars={firmware_vars_template}, "
-                f"exit={qemu.returncode}):\\n{combined_output}",
+                f"exit={qemu.returncode}):\n{combined_output}",
             )
             if graphical:
                 self.assertTrue(window_found, "visible QEMU top-level window did not appear in Xvfb:\n" + window_output)

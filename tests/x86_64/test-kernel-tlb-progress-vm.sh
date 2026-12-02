@@ -50,9 +50,12 @@ if [ "$actual_release" != "$expected_release" ]; then
 fi
 insmod /lixnu_tlb_progress_probe.ko
 dmesg > /tlb-progress-dmesg.log
+grep -F 'LIXNU_TEST_X86_RUNTIME_PROFILE boot_bitmap_' /tlb-progress-dmesg.log
 grep -F 'LIXNU_TEST_TLB_PROGRESS_PASS' /tlb-progress-dmesg.log
 rmmod lixnu_tlb_progress_probe
 dmesg > /tlb-progress-dmesg.log
+grep -F 'LIXNU_TEST_X86_RUNTIME_PROFILE_CPU role=owner cpu=0 ' /tlb-progress-dmesg.log
+grep -F 'LIXNU_TEST_X86_RUNTIME_PROFILE_CPU role=remote cpu=1 ' /tlb-progress-dmesg.log
 grep -F 'LIXNU_TEST_TLB_PROGRESS_UNLOADED' /tlb-progress-dmesg.log
 echo LIXNU_TEST_TLB_PROGRESS_VM_PASS
 insmod /lixnu_user_mm_tlb_progress_probe.ko
@@ -82,6 +85,9 @@ status=$?
 set -e
 tr -d '\r' < "$stage/qemu.log" > "$stage/qemu.txt"
 if (( status != 0 )) || \
+	! grep -F 'LIXNU_TEST_X86_RUNTIME_PROFILE boot_bitmap_' "$stage/qemu.txt" >/dev/null || \
+	! grep -F 'LIXNU_TEST_X86_RUNTIME_PROFILE_CPU role=owner cpu=0 ' "$stage/qemu.txt" >/dev/null || \
+	! grep -F 'LIXNU_TEST_X86_RUNTIME_PROFILE_CPU role=remote cpu=1 ' "$stage/qemu.txt" >/dev/null || \
 	! grep -Fx 'LIXNU_TEST_TLB_PROGRESS_VM_PASS' "$stage/qemu.txt" >/dev/null || \
 	! grep -F 'LIXNU_TEST_USER_MM_TLB_PROGRESS_PASS operation=mprotect owner_cpu=0 target_cpu=1 ' "$stage/qemu.txt" >/dev/null || \
 	! grep -F 'LIXNU_TEST_USER_MM_TLB_PROGRESS_PASS operation=munmap owner_cpu=0 target_cpu=1 ' "$stage/qemu.txt" >/dev/null || \
@@ -96,5 +102,6 @@ if (( status != 0 )) || \
 	echo "test-only Linux TLB progress VM failed (status $status)" >&2
 	exit 1
 fi
+grep -F 'LIXNU_TEST_X86_RUNTIME_PROFILE' "$stage/qemu.txt"
 grep -F 'LIXNU_TEST_TLB_PROGRESS_' "$stage/qemu.txt"
 grep -F 'LIXNU_TEST_USER_MM_TLB_PROGRESS_' "$stage/qemu.txt"

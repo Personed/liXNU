@@ -227,6 +227,12 @@ these test-only Linux paths. It does not implement the proposed service or
 quiescence mechanism, and does not prove IPI/TLB progress while XNU owns a
 CPU. The ceded-CPU progress gate remains open.
 
+The [bounded Linux 6.12 TLB service probe contract](x86_64-linux-6.12-tlb-service-probe-contract.md)
+defines a possible next test-only step. It requires a reviewed assembly
+entry/return design and distinct synthetic CR3/PCID, GS, and stack state before
+any bridge is implemented. Passing that probe would cover one callback only;
+it would not close the broader service/quiescence gate or authorize XNU entry.
+
 ## Decision requested by this proposal
 
 Review whether a version-pinned Linux cooperation layer with single-CPU

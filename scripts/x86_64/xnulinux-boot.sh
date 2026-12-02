@@ -20,6 +20,8 @@ Required environment:
 
 Common overrides:
   DISK_FORMAT=qcow2    Disk source format (raw or qcow2)
+  INSTALL_DISK         Optional writable install-target disk
+  INSTALL_DISK_FORMAT=qcow2  Install-target format (raw or qcow2)
   OVMF_CODE            OVMF code firmware path (auto-detected when possible)
   OVMF_VARS_TEMPLATE   OVMF variables template path (auto-detected when possible)
   OVMF_DIR             Extra firmware directory searched before system paths
@@ -29,7 +31,7 @@ Common overrides:
   QEMU_DISPLAY=gtk
 
 --check validates dependencies and host capabilities without creating VM state.
-Guest disk changes and OVMF variables are persisted separately from source files.
+The boot source uses a managed overlay; QEMU writes directly to INSTALL_DISK when set.
 USAGE
 }
 
@@ -67,6 +69,20 @@ case "$DISK_FORMAT" in
   *) fail 'DISK_FORMAT must be raw or qcow2' ;;
 esac
 DISK_PATH="$(realpath -e -- "$DISK")" || fail 'could not resolve DISK path'
+
+INSTALL_DISK="${INSTALL_DISK:-}"
+INSTALL_DISK_FORMAT="${INSTALL_DISK_FORMAT:-qcow2}"
+INSTALL_DISK_PATH=''
+if [[ -n "$INSTALL_DISK" ]]; then
+  [[ -f "$INSTALL_DISK" && -r "$INSTALL_DISK" && -w "$INSTALL_DISK" ]] \
+    || fail 'INSTALL_DISK is not a readable and writable file'
+  case "$INSTALL_DISK_FORMAT" in
+    raw|qcow2) ;;
+    *) fail 'INSTALL_DISK_FORMAT must be raw or qcow2' ;;
+  esac
+  INSTALL_DISK_PATH="$(realpath -e -- "$INSTALL_DISK")" || fail 'could not resolve INSTALL_DISK path'
+  [[ ! "$INSTALL_DISK_PATH" -ef "$DISK_PATH" ]] || fail 'INSTALL_DISK must be a separate file from DISK'
+fi
 
 OVMF_PAIR_SPECS=(
   'OVMF_CODE_4M.fd|OVMF_VARS_4M.fd'
@@ -187,6 +203,10 @@ QEMU_IMG_PATH="$(command -v -- "$QEMU_IMG" 2>/dev/null || true)"
 if ! QEMU_IMG_INFO="$("$QEMU_IMG_PATH" info -f "$DISK_FORMAT" "$DISK_PATH" 2>&1)"; then
   fail "qemu-img could not read DISK as $DISK_FORMAT"
 fi
+if [[ -n "$INSTALL_DISK_PATH" ]] \
+    && ! "$QEMU_IMG_PATH" info -f "$INSTALL_DISK_FORMAT" "$INSTALL_DISK_PATH" >/dev/null 2>&1; then
+  fail "qemu-img could not read INSTALL_DISK as $INSTALL_DISK_FORMAT"
+fi
 FLOCK="${FLOCK:-flock}"
 FLOCK_PATH="$(command -v -- "$FLOCK" 2>/dev/null || true)"
 [[ -n "$FLOCK_PATH" && -x "$FLOCK_PATH" ]] || fail "flock executable not found: $FLOCK (install util-linux)"
@@ -258,8 +278,23 @@ DISK_STAT="$(stat -Lc '%d:%i:%s:%y:%z' -- "$DISK_PATH")" || fail 'could not insp
 DISK_ID="$(printf '%s\0' "$DISK_PATH" | sha256sum | awk '{print substr($1, 1, 20)}')"
 DISK_OVERLAY="$STATE_DIR/disk-$DISK_ID.qcow2"
 DISK_BASE_META="$STATE_DIR/disk-$DISK_ID.base"
+if [[ -n "$INSTALL_DISK_PATH" ]]; then
+  [[ "$INSTALL_DISK_PATH" != "$DISK_OVERLAY" ]] || fail 'INSTALL_DISK collides with the managed boot-disk overlay'
+  if [[ -e "$DISK_OVERLAY" && "$INSTALL_DISK_PATH" -ef "$DISK_OVERLAY" ]]; then
+    fail 'INSTALL_DISK must be separate from the managed boot-disk overlay'
+  fi
+  INSTALL_DISK_NAME="${INSTALL_DISK_PATH##*/}"
+  if [[ "$INSTALL_DISK_NAME" =~ ^disk-[a-f0-9]{20}\.qcow2$ ]] \
+      && [[ -f "${INSTALL_DISK_PATH%.qcow2}.base" && ! -L "${INSTALL_DISK_PATH%.qcow2}.base" ]] \
+      && grep -Eq '^backing file:[[:space:]]+' < <("$QEMU_IMG_PATH" info -f "$INSTALL_DISK_FORMAT" "$INSTALL_DISK_PATH" 2>/dev/null); then
+    fail 'INSTALL_DISK points to an xnulinux-managed boot-disk overlay'
+  fi
+fi
 
 printf 'xnulinux x86_64: Preflight OK (QEMU %s, accel=%s, cpu=%s).\n' "$QEMU_VERSION" "$ACCEL" "$CPU_MODEL"
+if [[ -n "$INSTALL_DISK_PATH" ]]; then
+  printf 'xnulinux x86_64: writable install target is configured: %s (%s).\n' "$INSTALL_DISK_PATH" "$INSTALL_DISK_FORMAT"
+fi
 if [[ "$ACCEL" == tcg ]]; then
   printf 'xnulinux x86_64: TCG is for development smoke tests; it is not a KVM support or performance result.\n'
 fi
@@ -429,6 +464,14 @@ QEMU_ARGS=(
   -device ich9-ahci,id=sata
   -drive "file=${DISK_OVERLAY//,/,,},format=qcow2,if=none,id=disk0"
   -device ide-hd,drive=disk0,bus=sata.2
+)
+if [[ -n "$INSTALL_DISK_PATH" ]]; then
+  QEMU_ARGS+=(
+    -drive "file=${INSTALL_DISK_PATH//,/,,},format=${INSTALL_DISK_FORMAT},if=none,id=disk1"
+    -device ide-hd,drive=disk1,bus=sata.3
+  )
+fi
+QEMU_ARGS+=(
   -netdev user,id=net0
   -device e1000-82545em,netdev=net0
   -device qemu-xhci,id=xhci

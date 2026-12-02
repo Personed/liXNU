@@ -227,10 +227,15 @@ Tahoe 26 x86_64 disk with EFI/OpenCore (including AMD kernel patches on AMD); an
 OSK in `APPLE_SMC_OSK`. The launcher auto-detects common Debian/Ubuntu, Fedora/RHEL, Arch, and openSUSE OVMF layouts;
 override `OVMF_CODE` and `OVMF_VARS_TEMPLATE`, or add a custom directory with `OVMF_DIR`, when needed. The default
 guest allocation is 8 GiB and can be changed with `RAM_MB`; allow additional memory for Linux/QEMU.
+The Linux Recovery-image preparation procedure additionally needs `gdisk` and `mtools`; see the
+[AMD first-boot guide](docs/x86_64-amd-qemu-kvm-first-boot.md).
 
-The launcher requires a bootable image prepared separately by the user. QEMU writes macOS changes to a persistent qcow2
-overlay under `$XDG_STATE_HOME/xnulinux/x86_64` when `XDG_STATE_HOME` is set, or `~/.local/state/xnulinux/x86_64`
-otherwise; OVMF variable state is stored there too. Only one QEMU process can use a state directory at a time; use a
+The launcher accepts a bootable image prepared separately by the user. QEMU writes changes to the boot source through a
+persistent qcow2 overlay under `$XDG_STATE_HOME/xnulinux/x86_64` when `XDG_STATE_HOME` is set, or
+`~/.local/state/xnulinux/x86_64` otherwise; OVMF variable state is stored there too. An optional `INSTALL_DISK` can be
+attached as a separate macOS install target; QEMU writes directly to that file, so use a new disposable disk image.
+The [first-boot guide](docs/x86_64-amd-qemu-kvm-first-boot.md) shows how to build an Apple Recovery/OpenCore boot disk
+on Linux and install Tahoe into a separate target. Only one QEMU process can use a state directory at a time; use a
 readable, writable, and searchable `STATE_DIR` for each VM. The source image and firmware templates stay untouched. The overlay grows as the
 guest writes data. Overlay identity is tied to the canonical source path, format, and a SHA-256 sidecar. If the source
 file metadata changes, the launcher hashes it: identical restored bytes keep the existing overlay, while changed bytes
@@ -265,7 +270,8 @@ scripts/x86_64/xnulinux-boot.sh
 
 KVM and QEMU's `host` CPU model are the defaults. `CPU_MODEL`, `CPUS`, `RAM_MB`, `STATE_DIR`, and `QEMU_DISPLAY` can be
 overridden. `ACCEL=tcg` is only for development and Linux smoke tests; it is not a performance or hardware-support
-result. For AMD, OpenCore must already contain AMD kernel patches. The current x86_64 path is separate from the ARM64
+result. For AMD, OpenCore must already contain AMD kernel patches. `INSTALL_DISK` is written directly during a
+Recovery-based install and is not covered by the boot-source overlay. The current x86_64 path is separate from the ARM64
 `fki.ko`/`xnu.ko` runtime.
 
 ### Testing the Linux host layer in QEMU

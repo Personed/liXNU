@@ -31,7 +31,8 @@ neither is marked supported until tested on physical hardware.
   (`/usr/share/edk2/x64`), and openSUSE (`/usr/share/qemu`) layouts. `OVMF_DIR` adds a custom directory; explicit
   `OVMF_CODE` and `OVMF_VARS_TEMPLATE` remain supported.
 - A bootable Tahoe 26 x86_64 raw or qcow2 disk with EFI/OpenCore already configured. AMD guests need matching OpenCore
-  AMD kernel patches.
+  AMD kernel patches. For a first install, the Linux recovery-image packer and a separate writable target disk are
+  documented in [`docs/x86_64-amd-qemu-kvm-first-boot.md`](../../docs/x86_64-amd-qemu-kvm-first-boot.md).
 - A locally supplied 64-byte Apple SMC OSK value in `APPLE_SMC_OSK`. Keep it out of the repository and logs. The launcher writes it to a mode-0600 temporary QEMU config, never puts it in QEMU's argv or environment, and removes the config when QEMU exits.
 
 The launcher defaults to `CPU_MODEL=host` in KVM mode so the guest receives the actual host CPU model/features. TCG
@@ -49,8 +50,10 @@ scripts/x86_64/xnulinux-boot.sh --check
 scripts/x86_64/xnulinux-boot.sh
 ```
 
-For a raw image, set `DISK_FORMAT=raw`. Override `OVMF_DIR`, `OVMF_CODE`, `OVMF_VARS_TEMPLATE`, `STATE_DIR`,
-`QEMU_DISPLAY`, `CPU_MODEL`, `CPUS`, or `RAM_MB` when the host needs different paths or resources. The default state directory is
+For a raw image, set `DISK_FORMAT=raw`. Set `INSTALL_DISK` and `INSTALL_DISK_FORMAT` to attach a separate writable disk
+for an installer target. The launcher writes to this file directly; make a fresh image and do not select a disk with
+data you need. Override `OVMF_DIR`, `OVMF_CODE`, `OVMF_VARS_TEMPLATE`, `STATE_DIR`, `QEMU_DISPLAY`, `CPU_MODEL`, `CPUS`,
+or `RAM_MB` when the host needs different paths or resources. The default state directory is
 `$XDG_STATE_HOME/xnulinux/x86_64` when `XDG_STATE_HOME` is set, or `~/.local/state/xnulinux/x86_64` otherwise. It
 stores writable OVMF variables and a persistent qcow2 overlay backed by the source disk. Only one QEMU process may use a
 state directory at a time; use one readable, writable, and searchable `STATE_DIR` per VM. Guest writes do not change the source image. Keep the source

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -Eeuo pipefail
+
+fail() {
+  printf 'xnulinux recovery disk: %s\n' "$*" >&2
+  exit 2
+}
+
+usage() {
+  cat <<'USAGE'
+Usage: prepare-recovery-disk.sh OUTPUT.raw EFI_DIR RECOVERY_DIR
+
+Create a sparse 4 GiB GPT/FAT32 UEFI disk containing OpenCore EFI files and an
+Apple recovery image. EFI_DIR must contain BOOT/BOOTx64.efi and OC/; RECOVERY_DIR
+must contain the paired BaseSystem.dmg/.chunklist or RecoveryImage.dmg/.chunklist.
+The output is a boot source; create a separate writable INSTALL_DISK for macOS.
+USAGE
+}
+
+[[ "$#" == 3 ]] || { usage >&2; exit 2; }
+
+OUTPUT_ARG="$1"
+EFI_DIR_ARG="$2"
+RECOVERY_DIR_ARG="$3"
+[[ -d "$EFI_DIR_ARG" ]] || fail "EFI_DIR is not a directory: $EFI_DIR_ARG"
+[[ -d "$RECOVERY_DIR_ARG" ]] || fail "RECOVERY_DIR is not a directory: $RECOVERY_DIR_ARG"
+EFI_DIR="$(realpath -e -- "$EFI_DIR_ARG")" || fail 'could not resolve EFI_DIR'
+RECOVERY_DIR="$(realpath -e -- "$RECOVERY_DIR_ARG")" || fail 'could not resolve RECOVERY_DIR'
+
+for path in "$EFI_DIR/BOOT/BOOTx64.efi" "$EFI_DIR/OC/OpenCore.efi" \
+  "$EFI_DIR/OC/config.plist" "$EFI_DIR/OC/Drivers/OpenRuntime.efi"; do
+  [[ -s "$path" ]] || fail "required OpenCore file is missing or empty: $path"
+done
+
+RECOVERY_FILES=()
+if [[ -s "$RECOVERY_DIR/BaseSystem.dmg" && -s "$RECOVERY_DIR/BaseSystem.chunklist" ]]; then
+  RECOVERY_FILES=("$RECOVERY_DIR/BaseSystem.dmg" "$RECOVERY_DIR/BaseSystem.chunklist")
+elif [[ -s "$RECOVERY_DIR/RecoveryImage.dmg" && -s "$RECOVERY_DIR/RecoveryImage.chunklist" ]]; then
+  RECOVERY_FILES=("$RECOVERY_DIR/RecoveryImage.dmg" "$RECOVERY_DIR/RecoveryImage.chunklist")
+else
+  fail 'RECOVERY_DIR must contain a matching BaseSystem or RecoveryImage .dmg/.chunklist pair'
+fi
+
+OUTPUT_PARENT_ARG="$(dirname -- "$OUTPUT_ARG")"
+OUTPUT_NAME="$(basename -- "$OUTPUT_ARG")"
+[[ "$OUTPUT_NAME" != . && "$OUTPUT_NAME" != / ]] || fail 'OUTPUT.raw must name a file'
+[[ -d "$OUTPUT_PARENT_ARG" ]] || fail "output directory does not exist: $OUTPUT_PARENT_ARG"
+OUTPUT_PARENT="$(realpath -e -- "$OUTPUT_PARENT_ARG")" || fail 'could not resolve output directory'
+OUTPUT="$OUTPUT_PARENT/$OUTPUT_NAME"
+[[ ! -e "$OUTPUT" && ! -L "$OUTPUT" ]] || fail "output already exists: $OUTPUT"
+[[ -w "$OUTPUT_PARENT" && -x "$OUTPUT_PARENT" ]] || fail "output directory is not writable: $OUTPUT_PARENT"
+
+for command_name in qemu-img sgdisk mformat mmd mcopy mdir mktemp realpath; do
+  command -v -- "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
+done
+
+TMP_DIR="$(mktemp -d --tmpdir="$OUTPUT_PARENT" ".${OUTPUT_NAME}.tmp.XXXXXX")" \
+  || fail 'could not create a temporary output directory'
+cleanup() {
+  rm -rf -- "$TMP_DIR"
+}
+trap cleanup EXIT
+TEMP_IMAGE="$TMP_DIR/recovery.raw"
+
+qemu-img create -q -f raw "$TEMP_IMAGE" 4G || fail 'could not create the raw image'
+sgdisk --zap-all --new=1:2048:+3G --typecode=1:ef00 --change-name=1:TAHOE-RECOVERY \
+  "$TEMP_IMAGE" >/dev/null || fail 'could not create the GPT EFI System Partition'
+sgdisk --verify "$TEMP_IMAGE" >/dev/null || fail 'the generated GPT did not validate'
+
+MTOOLS_DRIVE="$TEMP_IMAGE@@1048576"
+mformat -i "$MTOOLS_DRIVE" -F -v TAHOEREC :: || fail 'could not format the EFI System Partition as FAT32'
+mmd -i "$MTOOLS_DRIVE" ::/EFI || fail 'could not create the EFI directory'
+mcopy -s -i "$MTOOLS_DRIVE" "$EFI_DIR/BOOT" "$EFI_DIR/OC" ::/EFI/ \
+  || fail 'could not copy the OpenCore EFI tree'
+mmd -i "$MTOOLS_DRIVE" ::/com.apple.recovery.boot \
+  || fail 'could not create the Apple recovery directory'
+mcopy -i "$MTOOLS_DRIVE" "${RECOVERY_FILES[@]}" ::/com.apple.recovery.boot/ \
+  || fail 'could not copy the Apple recovery image and chunklist'
+
+mdir -i "$MTOOLS_DRIVE" ::/EFI/BOOT/BOOTx64.efi >/dev/null \
+  || fail 'BOOTx64.efi is missing from the generated image'
+mdir -i "$MTOOLS_DRIVE" ::/EFI/OC/OpenCore.efi >/dev/null \
+  || fail 'OpenCore.efi is missing from the generated image'
+mdir -i "$MTOOLS_DRIVE" "::/com.apple.recovery.boot/${RECOVERY_FILES[0]##*/}" >/dev/null \
+  || fail 'the recovery image is missing from the generated image'
+
+mv -n -- "$TEMP_IMAGE" "$OUTPUT" || fail "could not install the output image: $OUTPUT"
+[[ ! -e "$TEMP_IMAGE" ]] || fail "output appeared while the image was being prepared: $OUTPUT"
+printf 'Created %s (4 GiB raw GPT/FAT32 recovery boot disk).\n' "$OUTPUT"
+printf 'Use it as DISK with DISK_FORMAT=raw and attach a separate writable INSTALL_DISK.\n'

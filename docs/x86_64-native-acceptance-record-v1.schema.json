@@ -371,7 +371,9 @@
               "if": {
                 "properties": {
                   "status": {
-                    "const": "verified"
+                    "not": {
+                      "const": "pending"
+                    }
                   }
                 },
                 "required": [
@@ -386,14 +388,30 @@
                   "independent_of_executor": {
                     "const": true
                   },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "verified"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
                   "selected_ids_match_profile": {
                     "const": true
                   },
                   "worker_affinities_match_selected": {
                     "const": true
-                  },
-                  "evidence": {
-                    "minItems": 1
                   }
                 }
               }
@@ -430,13 +448,6 @@
               },
               "evidence": {
                 "minItems": 1
-              },
-              "independent_affinity_review": {
-                "properties": {
-                  "status": {
-                    "const": "verified"
-                  }
-                }
               }
             }
           }
@@ -1931,9 +1942,13 @@
           "$ref": "#/$defs/recordReference"
         },
         "comparison": {
-          "type": [
-            "object",
-            "null"
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/floorComparison"
+            }
           ]
         },
         "evidence": {
@@ -2514,7 +2529,9 @@
           "if": {
             "properties": {
               "status": {
-                "const": "confirmed"
+                "not": {
+                  "const": "pending"
+                }
               }
             },
             "required": [
@@ -2529,14 +2546,30 @@
               "independent_of_executor": {
                 "const": true
               },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "confirmed"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
               "only_declared_dimension_varied": {
                 "const": true
               },
               "expected_gate_matches_observed": {
                 "const": true
-              },
-              "evidence": {
-                "minItems": 1
               }
             }
           }

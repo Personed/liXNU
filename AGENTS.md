@@ -9,6 +9,33 @@ Port the hosted-XNU runtime to native x86_64 Linux PCs while preserving the work
 - **Complementary tools:** retain QEMU/KVM guest launching and QEMU TCG/ARM64 workflows as optional experiments and test harnesses. They do not replace or redefine the native x86_64 port.
 - Track host OS and CPU profiles separately. Virtualized CI proves only the tested runner profile; it does not establish physical-PC or universal compatibility. Do not claim a physical profile without a full native-route test on that hardware.
 
+## Active milestone: first Tahoe guest on physical AMD
+
+Prepare and document a repeatable first macOS Tahoe 26.7.3 x86_64 guest test
+under QEMU/KVM on a physical AMD Linux PC, while preserving the existing ARM64
+runtime and CI. This guest test is a complementary milestone: it does not test
+`fki.ko`/`xnu.ko`, prove native x86_64 hosted-XNU support, or replace the native
+port above.
+
+- Keep the host-independent preparation path in
+  [`docs/x86_64-amd-qemu-kvm-first-boot.md`](docs/x86_64-amd-qemu-kvm-first-boot.md)
+  and its disk helper reproducible. Pin OpenCore and AMD patch inputs; keep
+  Apple images, the Apple SMC OSK, and generated SMBIOS serial values out of Git
+  and logs.
+- Require a physical AMD x86_64 Linux host with AMD-V, usable `/dev/kvm`, QEMU
+  10 or newer, and the launcher CPU feature floor. Check the CPU family against
+  the pinned AMD patch source; CI, TCG, nested KVM, and module-build/refusal
+  tests do not count as this acceptance.
+- Record the host CPU vendor/family/model, bare-metal status, kernel, QEMU and
+  OpenCore versions, AMD patch revision, recovery image digest, and guest
+  profile. Record each boot stage, installed macOS version/build, display/input/
+  network/storage results, clean guest shutdown and QEMU exit, and Linux host
+  integrity. Count Tahoe target acceptance only when the installed guest
+  reports `26.7.3` / `25G342`.
+- If physical AMD hardware is unavailable, complete all independent code,
+  runbook, and automated validation work, then leave only the physical boot and
+  its evidence explicitly pending. Do not infer a pass from virtualized CI.
+
 ## Native x86_64 hosted-XNU port
 
 - Build FKI, XNU, the machine layer, kexts, and kernel collections as architecture-specific x86_64 outputs while retaining ARM64 outputs and behavior.

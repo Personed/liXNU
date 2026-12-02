@@ -20,7 +20,7 @@ diff --git a/arch/x86/kernel/lixnu_tlb_map_audit.c b/arch/x86/kernel/lixnu_tlb_m
 new file mode 100644
 --- /dev/null
 +++ b/arch/x86/kernel/lixnu_tlb_map_audit.c
-@@ -0,0 +1,424 @@
+@@ -0,0 +1,425 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Read-only page-table comparison fixture for the disposable Linux v6.12

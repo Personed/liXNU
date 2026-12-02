@@ -31,7 +31,16 @@ that target.
 - A locally supplied 64-character Apple SMC OSK value. Do not put it in the
   repository, the shell history, a log, or a PR comment.
 
-On Debian or Ubuntu, the package names are typically:
+For the package example below, use Debian 13 (Trixie) or Ubuntu 26.04
+(Resolute): their official `qemu-system-x86` packages provide QEMU 10.0.13 and
+10.2.1, respectively. Ubuntu 24.04 (Noble) currently provides QEMU 8.2.2,
+below the launcher's minimum, so its `apt` package will be rejected by
+preflight. Check your distribution's installed version before preparing the
+images; use QEMU 10 or newer. See the official [Debian 13](https://packages.debian.org/trixie/qemu-system-x86),
+[Ubuntu 26.04](https://packages.ubuntu.com/resolute/qemu-system-x86), and
+[Ubuntu 24.04](https://packages.ubuntu.com/noble/qemu-system-x86) package listings.
+
+On Debian 13 or Ubuntu 26.04, install:
 
 ```sh
 sudo apt-get install qemu-system-x86 qemu-system-gui qemu-utils ovmf util-linux gdisk mtools curl unzip python3

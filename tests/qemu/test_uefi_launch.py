@@ -90,21 +90,22 @@ class UefiLaunchTest(unittest.TestCase):
             run.assert_not_called()
 
     def test_firmware_discovery_timeout_is_reported(self):
-        with mock.patch.dict(
-            os.environ,
-            {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
-        ):
-            with mock.patch("shutil.which", return_value="qemu-system-aarch64"):
-                with mock.patch(
-                    "subprocess.run",
-                    side_effect=subprocess.TimeoutExpired(
-                        "qemu-system-aarch64 -L help", 15
-                    ),
-                ) as run:
-                    with self.assertRaisesRegex(
-                        AssertionError, "QEMU firmware discovery did not finish"
-                    ):
-                        self.firmware_pair()
+        with mock.patch("os.name", "posix"):
+            with mock.patch.dict(
+                os.environ,
+                {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
+            ):
+                with mock.patch("shutil.which", return_value="qemu-system-aarch64"):
+                    with mock.patch(
+                        "subprocess.run",
+                        side_effect=subprocess.TimeoutExpired(
+                            "qemu-system-aarch64 -L help", 15
+                        ),
+                    ) as run:
+                        with self.assertRaisesRegex(
+                            AssertionError, "QEMU firmware discovery did not finish"
+                        ):
+                            self.firmware_pair()
         self.assertEqual(run.call_args.kwargs["timeout"], 15)
 
     def firmware_pair(self):

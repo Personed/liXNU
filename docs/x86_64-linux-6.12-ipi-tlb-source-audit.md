@@ -56,8 +56,24 @@ that window and did complete after interrupts were restored
 This confirms delivery of the targeted IPI and the expected wait behavior for
 that modified disposable-kernel path. It does not test the user-mm
 `native_flush_tlb_multi()` path, service Linux callbacks while XNU is active,
-change CPU-hotplug state, or exercise XNU entry. Neither test closes the
-progress gate.
+change CPU-hotplug state, or exercise XNU entry. PR #410 adds a separate
+user-mm probe but does not change those limits on XNU service.
+
+PR [#410](https://github.com/Personed/liXNU/pull/410) adds a Linux 6.12/QEMU
+TCG probe for the user-mm `native_flush_tlb_multi()` path and passed
+[run #16](https://github.com/Personed/liXNU/actions/runs/46797366597) at head
+`911d32b` (merged as `de49421`). With the target thread pinned to vCPU 1 and
+holding the same `mm` with local interrupts masked, vCPU 0 ran both
+`mprotect(PROT_NONE)` and a touched 4 MiB `munmap()`. The run observed
+`CALL_FUNCTION_SINGLE_VECTOR` (`0xfb`); `freed_tables` was `0` for `mprotect`
+and `1` for `munmap`, and each owner operation returned only after the target
+restored interrupts and serviced the callback. The kernel-range case and
+module cleanup passed in the same disposable guest.
+
+Together, #406 and #410 exercise selected test-only Linux v6.12 TLB paths in
+QEMU. They do not establish a production callback route while a CPU executes
+XNU, host-state preservation or recovery during XNU, CPU-hotplug handling, or
+physical Intel/AMD behavior. The ceded-CPU progress gate remains open.
 
 ## Evidence required before XNU entry
 

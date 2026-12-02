@@ -128,7 +128,7 @@ static int xnu_cpu_preflight(char *missing, size_t missing_size)
 	}
 	if (result == XNU_X86_CPU_UNSUPPORTED_VENDOR)
 		pr_err("xnu: pinned XNU source requires GenuineIntel; observed CPU vendor %.*s is unsupported\n",
-		       (int)sizeof(profile.vendor), profile.vendor);
+		       (int)sizeof(profile.vendor), (char *)profile.vendor);
 	else if (result == XNU_X86_CPU_UNSUPPORTED_FAMILY_MODEL)
 		pr_err("xnu: pinned XNU source does not recognize Intel family %u model 0x%x\n",
 		       profile.family, profile.model);

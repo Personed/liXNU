@@ -118,7 +118,7 @@ static int run_case(int fd, int owner_cpu, int target_cpu, size_t page_size,
 	struct target_args args = { 0 };
 	pthread_t target;
 	cpu_set_t owner_affinity;
-	uint64_t start_ns = 0, elapsed_ns = 0;
+	uint64_t start_ns = 0, operation_end_ns = 0, elapsed_ns = 0;
 	size_t length = !strcmp(operation, "munmap") ?
 		USER_MM_UNMAP_LENGTH : page_size;
 	bool unmapped = false;
@@ -176,14 +176,16 @@ static int run_case(int fd, int owner_cpu, int target_cpu, size_t page_size,
 			error = errno;
 			goto join_target;
 		}
+		operation_end_ns = monotonic_ns();
 	} else {
 		if (munmap(mapping, length)) {
 			error = errno;
 			goto join_target;
 		}
+		operation_end_ns = monotonic_ns();
 		unmapped = true;
 	}
-	elapsed_ns = monotonic_ns() - start_ns;
+	elapsed_ns = operation_end_ns - start_ns;
 	error = 0;
 
 join_target:
@@ -201,13 +203,16 @@ join_target:
 		       status.freed_tables !=
 			   (!strcmp(operation, "munmap") ? 1 : 0) ||
 		       status.irq_off_window_ns < USER_MM_MIN_BLOCK_NS ||
-		       elapsed_ns < USER_MM_MIN_BLOCK_NS))
+		       elapsed_ns < USER_MM_MIN_BLOCK_NS ||
+		       !status.irq_off_window_end_monotonic_ns ||
+		       operation_end_ns < status.irq_off_window_end_monotonic_ns))
 		error = EPROTO;
 	if (!error)
-		printf("LIXNU_TEST_USER_MM_TLB_PROGRESS_PASS operation=%s owner_cpu=%d target_cpu=%d call_ipi_vector=%#x freed_tables=%d irq_off_window_ns=%llu operation_ns=%llu completed_after=1\n",
+		printf("LIXNU_TEST_USER_MM_TLB_PROGRESS_PASS operation=%s owner_cpu=%d target_cpu=%d call_ipi_vector=%#x freed_tables=%d irq_off_window_ns=%llu irq_off_window_end_monotonic_ns=%llu operation_ns=%llu completed_after_irq_restore=1\n",
 		       operation, owner_cpu, target_cpu, status.call_ipi_vector,
 		       status.freed_tables,
 		       (unsigned long long)status.irq_off_window_ns,
+		       (unsigned long long)status.irq_off_window_end_monotonic_ns,
 		       (unsigned long long)elapsed_ns);
 
 cleanup:

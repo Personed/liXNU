@@ -28,6 +28,7 @@ extern atomic_t lixnu_test_tlb_progress_armed;
 extern atomic_t lixnu_test_tlb_progress_owner_pid;
 extern atomic_t lixnu_test_tlb_progress_flush_entered;
 extern atomic_t lixnu_test_tlb_progress_freed_tables;
+extern atomic_t lixnu_test_tlb_progress_observed_freed_tables;
 
 struct lixnu_user_mm_tlb_runtime {
 	atomic_t active;
@@ -40,6 +41,7 @@ struct lixnu_user_mm_tlb_runtime {
 	atomic_t owner_cpu;
 	atomic_t target_cpu;
 	u64 irq_off_window_ns;
+	u64 irq_off_window_end_monotonic_ns;
 };
 
 static struct lixnu_user_mm_tlb_runtime lixnu_user_mm_tlb_state;
@@ -70,6 +72,7 @@ static void lixnu_user_mm_tlb_reset(void)
 	atomic_set_release(&lixnu_test_tlb_progress_owner_pid, -1);
 	atomic_set(&lixnu_test_tlb_progress_flush_entered, 0);
 	atomic_set_release(&lixnu_test_tlb_progress_freed_tables, -1);
+	atomic_set_release(&lixnu_test_tlb_progress_observed_freed_tables, -1);
 	atomic_set(&lixnu_user_mm_tlb_state.target_ready, 0);
 	atomic_set(&lixnu_user_mm_tlb_state.irq_off, 0);
 	atomic_set(&lixnu_user_mm_tlb_state.owner_started, 0);
@@ -79,6 +82,7 @@ static void lixnu_user_mm_tlb_reset(void)
 	atomic_set(&lixnu_user_mm_tlb_state.owner_cpu, -1);
 	atomic_set(&lixnu_user_mm_tlb_state.target_cpu, -1);
 	WRITE_ONCE(lixnu_user_mm_tlb_state.irq_off_window_ns, 0);
+	WRITE_ONCE(lixnu_user_mm_tlb_state.irq_off_window_end_monotonic_ns, 0);
 }
 
 static long lixnu_user_mm_tlb_target(void __user *argument)
@@ -111,6 +115,7 @@ static long lixnu_user_mm_tlb_target(void __user *argument)
 		goto out;
 	}
 	atomic_set(&lixnu_test_tlb_progress_flush_entered, 0);
+	atomic_set_release(&lixnu_test_tlb_progress_observed_freed_tables, -1);
 	atomic_set_release(&lixnu_test_tlb_progress_owner_pid,
 			   request.owner_pid);
 	atomic_set_release(&lixnu_test_tlb_progress_armed, 1);
@@ -149,8 +154,14 @@ static long lixnu_user_mm_tlb_target(void __user *argument)
 	start_ns = ktime_get_ns();
 	while (ktime_get_ns() - start_ns < USER_MM_IRQ_OFF_WINDOW_NS)
 		cpu_relax();
-	WRITE_ONCE(lixnu_user_mm_tlb_state.irq_off_window_ns,
-		   ktime_get_ns() - start_ns);
+	{
+		u64 end_ns = ktime_get_ns();
+
+		WRITE_ONCE(lixnu_user_mm_tlb_state.irq_off_window_ns,
+			   end_ns - start_ns);
+		WRITE_ONCE(lixnu_user_mm_tlb_state.irq_off_window_end_monotonic_ns,
+			   end_ns);
+	}
 
 out:
 	if (irqs_saved)
@@ -200,8 +211,10 @@ static long lixnu_user_mm_tlb_ioctl(struct file *file, unsigned int command,
 		status.owner_cpu = atomic_read(&lixnu_user_mm_tlb_state.owner_cpu);
 		status.target_cpu = atomic_read(&lixnu_user_mm_tlb_state.target_cpu);
 		status.freed_tables =
-			atomic_read(&lixnu_test_tlb_progress_freed_tables);
+			atomic_read_acquire(&lixnu_test_tlb_progress_observed_freed_tables);
 		status.irq_off_window_ns = READ_ONCE(lixnu_user_mm_tlb_state.irq_off_window_ns);
+		status.irq_off_window_end_monotonic_ns =
+			READ_ONCE(lixnu_user_mm_tlb_state.irq_off_window_end_monotonic_ns);
 		if (copy_to_user((void __user *)argument, &status, sizeof(status)))
 			return -EFAULT;
 		return 0;

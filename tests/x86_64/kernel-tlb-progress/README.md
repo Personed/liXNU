@@ -53,11 +53,15 @@ thread then runs one of two synchronous user-mm operations:
   `freed_tables=1`, showing the page-table-freeing path was taken.
 
 For both operations the harness requires a call-function vector in the target
-CPU's local APIC IRR, a bounded 100 ms IRQ-off measurement, and an operation
-duration of at least half that window. The owner syscall can return only after
-the target restores interrupts and Linux services the queued callback. These
-checks exercise the pinned `native_flush_tlb_multi()` path with and without
-page-table freeing; they do not test a CPU executing XNU.
+CPU's local APIC IRR and a bounded 100 ms IRQ-off measurement. It compares the
+owner syscall's `CLOCK_MONOTONIC` return timestamp with the target's
+`ktime_get_ns()` timestamp captured immediately before IRQ restoration; the
+syscall must complete after that window. The Linux SMP marker snapshots the
+`freed_tables` bit for the first matching queued flush before publishing the
+trigger flag, so later invalidations inside `munmap()` cannot overwrite the
+classification. These checks exercise the pinned `native_flush_tlb_multi()`
+path with and without page-table freeing; they do not test a CPU executing
+XNU.
 
 After the IRQ-off window, the remote thread waits up to 30 seconds for `vfree()`
 completion. After `vfree()` returns, the owner separately waits up to 30 seconds

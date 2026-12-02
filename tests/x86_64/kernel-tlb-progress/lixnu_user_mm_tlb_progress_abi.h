@@ -27,6 +27,7 @@ struct lixnu_user_mm_tlb_status {
 	__s32 freed_tables;
 	__u32 reserved;
 	__u64 irq_off_window_ns;
+	__u64 irq_off_window_end_monotonic_ns;
 };
 
 #define LIXNU_USER_MM_TLB_RESET \

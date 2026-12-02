@@ -30,7 +30,7 @@ diff --git a/kernel/smp.c b/kernel/smp.c
 +++ b/kernel/smp.c
 @@ -10,0 +11 @@
 +#include <linux/atomic.h>
-@@ -51,0 +53,11 @@
+@@ -51,0 +53,13 @@
 +/* Test-only handshake for the disposable Linux TLB progress probe. */
 +atomic_t lixnu_test_tlb_progress_armed = ATOMIC_INIT(0);
 +EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_armed);
@@ -40,9 +40,11 @@ diff --git a/kernel/smp.c b/kernel/smp.c
 +EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_flush_entered);
 +atomic_t lixnu_test_tlb_progress_freed_tables = ATOMIC_INIT(-1);
 +EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_freed_tables);
++atomic_t lixnu_test_tlb_progress_observed_freed_tables = ATOMIC_INIT(-1);
++EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_observed_freed_tables);
 +smp_call_func_t lixnu_test_tlb_progress_target_func;
 +
-@@ -868,0 +881,11 @@
+@@ -868,0 +883,16 @@
 +
 +		/* Test-only marker after a post-queue IPI, before the sync wait. */
 +		if (wait && !cpumask_empty(cfd->cpumask) &&
@@ -52,5 +54,10 @@ diff --git a/kernel/smp.c b/kernel/smp.c
 +			/* A non-empty call queue can coalesce the normal IPI send. */
 +			if (nr_cpus < (int)cpumask_weight(cfd->cpumask))
 +				send_call_function_ipi_mask(cfd->cpumask);
++			/* Freeze the first matching flush's freed_tables bit. */
++			atomic_cmpxchg(
++				&lixnu_test_tlb_progress_observed_freed_tables, -1,
++				atomic_read_acquire(
++					&lixnu_test_tlb_progress_freed_tables));
 +			atomic_set_release(&lixnu_test_tlb_progress_flush_entered, 1);
 +		}

@@ -286,21 +286,28 @@ For the direct call, the bridge invokes the selected wrapper as
 `void wrapper(struct pt_regs *regs)`: set live `%rdi = regs_base`, where
 `regs_base` points to the 168-byte synthetic frame. The saved Linux worker
 `di` value remains in `regs->di`; it is not the live `%rdi` call argument.
-Place `regs_base) below the saved worker task RSP, reserve the complete
-wrapper stack budget below `regs_base), and assert both regions stay within
-the task-stack bounds before arming. The current design has not yet derived
-a numeric maximum wrapper/callback stack budget.
+Let `saved_task_rsp` be the captured Linux worker RSP. Choose
+`regs_base = ALIGN_DOWN(saved_task_rsp - sizeof(struct pt_regs), 16)` so
+the frame ends no higher than `saved_task_rsp`; reserve the complete
+wrapper stack budget below `regs_base`. Before arming, assert both regions
+stay inside the task-stack bounds. The current design has not derived a
+numeric maximum wrapper/callback stack budget.
 
-With the frame at `[regs_base, regs_base + 168)), use
-`%rsp = regs_base) at the call site: `%rsp % 16 == 0` before `call`,
+With the frame at `[regs_base, regs_base + 168)`, use
+`%rsp = regs_base` at the call site: `%rsp % 16 == 0` before `call`,
 and the wrapper enters with `%rsp % 16 == 8` after the return address is
-pushed. Set `regs->ip) to the mapped bridge continuation label and
-`regs->sp) to the saved Linux worker continuation RSP, not to
-`regs_base) or the temporary call stack. The wrapper returns `void) to
-that assembly label. The control record, not caller-clobbered live
-registers, owns the shim frame and saved Linux GPRs; after the wrapper,
-reload every value needed for shim restoration from that record.
+pushed. Set `regs->ip` to the mapped bridge continuation label and
+`regs->sp` to the saved Linux worker continuation RSP, not to
+`regs_base` or the temporary call stack. The wrapper returns `void` to
+that assembly label. Its live `%rax`, `%rcx`, `%rdx`, `%rsi`, `%rdi`,
+`%r8`-`%r11` values are caller-clobbered; the bridge must restore every
+value needed for shim restoration from the control record, not from live
+registers after the call.
 
+This specifies the data and SysV call contract, not the assembly
+implementation. The bridge still needs an independently reviewed
+instruction-level prologue/epilogue, stack budget, return-thunk/call-depth
+behavior, and fail-stop path.
 This specifies the data and SysV call contract, not the assembly
 implementation. The bridge still needs an independently reviewed
 instruction-level prologue/epilogue, stack budget, return-thunk/call-depth

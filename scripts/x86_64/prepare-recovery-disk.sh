@@ -62,14 +62,21 @@ cleanup() {
 }
 trap cleanup EXIT
 TEMP_IMAGE="$TMP_DIR/recovery.raw"
+GPT_SECTOR_SIZE=512
+EFI_START_SECTOR=2048
+EFI_PARTITION_BYTES=$((3 * 1024 * 1024 * 1024))
+EFI_PARTITION_SECTORS=$((EFI_PARTITION_BYTES / GPT_SECTOR_SIZE))
+EFI_END_SECTOR=$((EFI_START_SECTOR + EFI_PARTITION_SECTORS - 1))
+EFI_OFFSET_BYTES=$((EFI_START_SECTOR * GPT_SECTOR_SIZE))
 
 qemu-img create -q -f raw "$TEMP_IMAGE" 4G || fail 'could not create the raw image'
-sgdisk --zap-all --new=1:2048:+3G --typecode=1:ef00 --change-name=1:TAHOE-RECOVERY \
+sgdisk --zap-all --new=1:"$EFI_START_SECTOR":"$EFI_END_SECTOR" --typecode=1:ef00 --change-name=1:TAHOE-RECOVERY \
   "$TEMP_IMAGE" >/dev/null || fail 'could not create the GPT EFI System Partition'
 sgdisk --verify "$TEMP_IMAGE" >/dev/null || fail 'the generated GPT did not validate'
 
-MTOOLS_DRIVE="$TEMP_IMAGE@@1048576"
-mformat -i "$MTOOLS_DRIVE" -F -v TAHOEREC :: || fail 'could not format the EFI System Partition as FAT32'
+MTOOLS_DRIVE="$TEMP_IMAGE@@$EFI_OFFSET_BYTES"
+mformat -i "$MTOOLS_DRIVE" -T "$EFI_PARTITION_SECTORS" -F -v TAHOEREC :: \
+  || fail 'could not format the EFI System Partition as FAT32'
 mmd -i "$MTOOLS_DRIVE" ::/EFI || fail 'could not create the EFI directory'
 mcopy -s -i "$MTOOLS_DRIVE" "$EFI_DIR/BOOT" "$EFI_DIR/OC" ::/EFI/ \
   || fail 'could not copy the OpenCore EFI tree'

@@ -5,7 +5,21 @@ This record captures one **physical Linux x86_64 machine** and one acceptance ru
 - Schema: [x86_64-native-acceptance-record-v1.schema.json](x86_64-native-acceptance-record-v1.schema.json)
 - Copy this template once per machine: [x86_64-native-acceptance-record-v1.template.json](x86_64-native-acceptance-record-v1.template.json) (schema version 1.1).
 
-Use a JSON Schema validator with date-time format assertion enabled. In the 2020-12 dialect, `format` may be annotation-only; the schema also requires UTC timestamps ending in `Z`.
+Validate a record with the repository command below. It uses Draft 2020-12
+with JSON Schema format checking enabled, including `date-time` assertions.
+The validator is read-only and checks structure and declared formats only; it
+does not verify that evidence exists, that a machine is physical, or that an
+event occurred.
+
+On Debian or Ubuntu, install `python3-jsonschema`, then run:
+
+```sh
+python3 scripts/x86_64/validate_native_acceptance_record.py \
+  /path/to/private-evidence-bundle/native-acceptance-record.json
+```
+
+The schema also requires UTC timestamps ending in `Z`. Keep the record and
+evidence bundle outside the repository.
 
 ## Evidence handling
 

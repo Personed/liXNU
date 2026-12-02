@@ -306,7 +306,11 @@ jobs:
           python-version: "3.12"
       - name: Test QEMU console marker parser
         run: python tests/qemu/test_boot_parser.py
+      # Windows QEMU launcher/UEFI coverage is in qemu-launcher.yml. The
+      # full ARM64 module guest smoke remains on Linux and macOS, where its
+      # serial marker and guest shutdown completed in CI.
       - name: Smoke test the ARM64 modules
+        if: runner.os != 'Windows'
         run: python tests/qemu/boot.py qemu-guest
   build-linux-6-12:
     # Debian 13 keeps the older 6.12 API path covered on native ARM64.

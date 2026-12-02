@@ -20,6 +20,7 @@ on:
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
       - 'tests/x86_64/test-kernel-ipi-progress-vm.sh'
       - '.github/workflows/x86_64-kernel-ipi-progress.yml'
+  workflow_dispatch:
 
 jobs:
   linux-612-ipi-progress-vm:

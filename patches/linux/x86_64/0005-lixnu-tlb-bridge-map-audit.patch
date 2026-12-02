@@ -1,0 +1,431 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -56,3 +56,4 @@
+ obj-y			+= lixnu_tlb_bridge_preflight_layout.o
+ obj-y			+= lixnu_tlb_bridge_preflight_asm.o
+ CFLAGS_lixnu_tlb_bridge_preflight_layout.o += -fstack-usage
++obj-y			+= lixnu_tlb_map_audit.o
+diff --git a/arch/x86/kernel/lixnu_tlb_map_audit.c b/arch/x86/kernel/lixnu_tlb_map_audit.c
+new file mode 100644
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_tlb_map_audit.c
+@@ -0,0 +1,418 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Read-only page-table comparison fixture for the disposable Linux v6.12
++ * bridge preflight. The synthetic root is never installed in CR3.
++ */
++#include <linux/cc_platform.h>
++#include <linux/cpu.h>
++#include <linux/errno.h>
++#include <linux/gfp.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/highmem.h>
++#include <linux/mm.h>
++#include <linux/printk.h>
++#include <linux/string.h>
++#include <linux/types.h>
++#include <asm/cpu_entry_area.h>
++#include <asm/cpufeature.h>
++#include <asm/page.h>
++#include <asm/pgtable.h>
++#include <asm/pgtable_64_types.h>
++
++#define LIXNU_MAP_AUDIT_LEVELS	4
++#define LIXNU_MAP_AUDIT_MAX_PAGES	32
++
++struct lixnu_map_audit_translation {
++	phys_addr_t pa;
++	unsigned long leaf_size;
++	bool rw;
++	bool user;
++	bool exec;
++	bool global;
++	unsigned long *path[LIXNU_MAP_AUDIT_LEVELS];
++};
++
++struct lixnu_map_audit_root {
++	pgd_t *pgd;
++	struct page *pages[LIXNU_MAP_AUDIT_MAX_PAGES];
++	unsigned int nr_pages;
++};
++
++static noinline __used void lixnu_tlb_map_audit_anchor(void)
++{
++	barrier();
++}
++
++/*
++ * Walk the software page-table memory. Index 3 is the PGD (shift 39), index 0
++ * is the PTE. RW and USER are accumulated through ancestors; NX is restrictive
++ * when set at any level. G is recorded only from the leaf.
++ */
++static int lixnu_map_audit_walk(pgd_t *pgd, unsigned long address,
++				struct lixnu_map_audit_translation *out)
++{
++	unsigned long *table = (unsigned long *)pgd;
++	bool rw = true, user = true, nx = false;
++	int level;
++
++	if (!pgd || !out)
++		return -EINVAL;
++	memset(out, 0, sizeof(*out));
++
++	for (level = LIXNU_MAP_AUDIT_LEVELS - 1; level >= 0; level--) {
++		unsigned long shift = PAGE_SHIFT + 9 * level;
++		unsigned long index = (address >> shift) & 0x1ff;
++		unsigned long entry = READ_ONCE(table[index]);
++		bool leaf;
++
++		out->path[level] = &table[index];
++		if (!(entry & _PAGE_PRESENT))
++			return -ENOENT;
++		rw &= !!(entry & _PAGE_RW);
++		user &= !!(entry & _PAGE_USER);
++		nx |= !!(entry & _PAGE_NX);
++
++		if (level == LIXNU_MAP_AUDIT_LEVELS - 1 &&
++		    (entry & _PAGE_PSE))
++			return -EINVAL;
++		leaf = level == 0 ||
++		       ((level == 1 || level == 2) && (entry & _PAGE_PSE));
++		if (leaf) {
++			unsigned long size = 1UL << shift;
++			phys_addr_t base = entry & PTE_PFN_MASK;
++
++			base &= ~((phys_addr_t)size - 1);
++			out->pa = base | (address & (size - 1));
++			out->leaf_size = size;
++			out->rw = rw;
++			out->user = user;
++			out->exec = !nx;
++			out->global = !!(entry & _PAGE_GLOBAL);
++			return 0;
++		}
++
++		table = (unsigned long *)__va(entry & PTE_PFN_MASK);
++		if (!table)
++			return -EFAULT;
++	}
++
++	return -EINVAL;
++}
++
++static bool lixnu_map_audit_pair_matches(pgd_t *linux_pgd, pgd_t *synthetic_pgd,
++					 unsigned long address, bool expected_rw,
++					 bool expected_exec)
++{
++	struct lixnu_map_audit_translation linux_map, synthetic_map;
++
++	if (lixnu_map_audit_walk(linux_pgd, address, &linux_map) ||
++	    lixnu_map_audit_walk(synthetic_pgd, address, &synthetic_map))
++		return false;
++
++	return linux_map.pa == synthetic_map.pa &&
++	       linux_map.rw == expected_rw &&
++	       synthetic_map.rw == expected_rw &&
++	       !linux_map.user && !synthetic_map.user &&
++	       linux_map.exec == expected_exec &&
++	       synthetic_map.exec == expected_exec &&
++	       !synthetic_map.global;
++}
++
++static bool lixnu_map_audit_unmapped(pgd_t *pgd, unsigned long address)
++{
++	struct lixnu_map_audit_translation map;
++
++	return lixnu_map_audit_walk(pgd, address, &map) == -ENOENT;
++}
++
++static bool lixnu_map_audit_guard_policy_matches(pgd_t *linux_pgd,
++						 pgd_t *synthetic_pgd,
++						 unsigned long address)
++{
++	return lixnu_map_audit_unmapped(linux_pgd, address) &&
++	       lixnu_map_audit_unmapped(synthetic_pgd, address);
++}
++
++static int lixnu_map_audit_alloc_table(struct lixnu_map_audit_root *root,
++				       unsigned long **table)
++{
++	struct page *page;
++
++	if (root->nr_pages >= ARRAY_SIZE(root->pages))
++		return -ENOSPC;
++	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
++	if (!page)
++		return -ENOMEM;
++	*table = page_address(page);
++	if (!*table) {
++		__free_page(page);
++		return -EFAULT;
++	}
++	root->pages[root->nr_pages++] = page;
++	return 0;
++}
++
++static int lixnu_map_audit_map_page(struct lixnu_map_audit_root *root,
++				    unsigned long address, phys_addr_t pa,
++				    bool rw, bool user, bool exec)
++{
++	unsigned long *table = (unsigned long *)root->pgd;
++	int level;
++
++	if (!root->pgd || !PAGE_ALIGNED(address) || !PAGE_ALIGNED(pa) || user)
++		return -EINVAL;
++	if (pa & ~((phys_addr_t)PTE_PFN_MASK))
++		return -ERANGE;
++
++	for (level = LIXNU_MAP_AUDIT_LEVELS - 1; level > 0; level--) {
++		unsigned long shift = PAGE_SHIFT + 9 * level;
++		unsigned long index = (address >> shift) & 0x1ff;
++		unsigned long entry = READ_ONCE(table[index]);
++
++		if (entry & _PAGE_PRESENT) {
++			unsigned long *next;
++
++			if (entry & _PAGE_PSE)
++				return -EEXIST;
++			next = (unsigned long *)__va(entry & PTE_PFN_MASK);
++			if (!next)
++				return -EFAULT;
++			table = next;
++		} else {
++			struct page *page;
++			unsigned long *child;
++			phys_addr_t table_pa;
++			int error;
++
++			error = lixnu_map_audit_alloc_table(root, &child);
++			if (error)
++				return error;
++			page = root->pages[root->nr_pages - 1];
++			table_pa = page_to_phys(page);
++			if (table_pa & ~((phys_addr_t)PTE_PFN_MASK))
++				return -ERANGE;
++			entry = (table_pa & PTE_PFN_MASK) |
++				_PAGE_PRESENT | _PAGE_RW | _PAGE_ACCESSED;
++			WRITE_ONCE(table[index], entry);
++			table = child;
++		}
++	}
++
++	{
++		unsigned long index = (address >> PAGE_SHIFT) & 0x1ff;
++		unsigned long entry = (pa & PTE_PFN_MASK) |
++			_PAGE_PRESENT | _PAGE_ACCESSED;
++
++		if (READ_ONCE(table[index]) & _PAGE_PRESENT)
++			return -EEXIST;
++		if (rw)
++			entry |= _PAGE_RW;
++		if (!exec)
++			entry |= _PAGE_NX;
++		WRITE_ONCE(table[index], entry);
++	}
++
++	return 0;
++}
++
++static void lixnu_map_audit_free_root(struct lixnu_map_audit_root *root)
++{
++	while (root->nr_pages)
++		__free_page(root->pages[--root->nr_pages]);
++	root->pgd = NULL;
++}
++
++static int lixnu_map_audit_expect_rejected(struct lixnu_map_audit_root *root,
++					   unsigned long address, int level,
++					   unsigned long flag, bool set,
++					   bool expected_rw, bool expected_exec)
++{
++	struct lixnu_map_audit_translation map;
++	unsigned long old, replacement;
++	bool still_matches;
++
++	if (level < 0 || level >= LIXNU_MAP_AUDIT_LEVELS ||
++	    lixnu_map_audit_walk(root->pgd, address, &map) || !map.path[level])
++		return -EINVAL;
++	old = READ_ONCE(*map.path[level]);
++	replacement = set ? old | flag : old & ~flag;
++	if (replacement == old)
++		return -EINVAL;
++	WRITE_ONCE(*map.path[level], replacement);
++	still_matches = lixnu_map_audit_pair_matches(init_mm.pgd, root->pgd,
++						     address, expected_rw,
++						     expected_exec);
++	WRITE_ONCE(*map.path[level], old);
++	return still_matches ? -EINVAL : 0;
++}
++
++static int __init lixnu_tlb_map_audit_init(void)
++{
++	struct lixnu_map_audit_root synthetic = {};
++	struct lixnu_map_audit_translation text_map, data_map, guard_map;
++	struct cpu_entry_area *cea;
++	struct page *data_page = NULL;
++	unsigned long *synthetic_root = NULL;
++	unsigned long text_va, data_va, guard_va;
++	bool cpus_locked = false;
++	const char *failure = "profile";
++	int error = -EOPNOTSUPP;
++
++	if (pgtable_l5_enabled())
++		goto out;
++	if (!boot_cpu_has(X86_FEATURE_NX) || cc_platform_has(CC_ATTR_MEM_ENCRYPT))
++		goto out;
++
++	cpus_read_lock();
++	cpus_locked = true;
++	cea = get_cpu_entry_area(0);
++	if (!cea) {
++		failure = "cea_missing";
++		error = -EFAULT;
++		goto out;
++	}
++	guard_va = (unsigned long)&cea->estacks.NMI_stack_guard[0];
++	if (!PAGE_ALIGNED(guard_va)) {
++		failure = "cea_guard_alignment";
++		error = -EINVAL;
++		goto out;
++	}
++	if (!lixnu_map_audit_unmapped(init_mm.pgd, guard_va)) {
++		failure = "linux_cea_guard_mapped";
++		error = -EINVAL;
++		goto out;
++	}
++
++	data_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
++	if (!data_page) {
++		failure = "data_page_alloc";
++		error = -ENOMEM;
++		goto out;
++	}
++	text_va = (unsigned long)lixnu_tlb_map_audit_anchor & PAGE_MASK;
++	data_va = (unsigned long)page_address(data_page);
++	if (!data_va || !PAGE_ALIGNED(data_va)) {
++		failure = "data_page_alignment";
++		error = -EINVAL;
++		goto out;
++	}
++
++	error = lixnu_map_audit_walk(init_mm.pgd, text_va, &text_map);
++	if (error || text_map.rw || text_map.user || !text_map.exec) {
++		failure = "linux_text_profile";
++		error = error ?: -EINVAL;
++		goto out;
++	}
++	error = lixnu_map_audit_walk(init_mm.pgd, data_va, &data_map);
++	if (error || !data_map.rw || data_map.user || data_map.exec) {
++		failure = "linux_data_profile";
++		error = error ?: -EINVAL;
++		goto out;
++	}
++	if ((data_map.pa & PAGE_MASK) != page_to_phys(data_page)) {
++		failure = "linux_data_backing";
++		error = -EINVAL;
++		goto out;
++	}
++
++	error = lixnu_map_audit_alloc_table(&synthetic, &synthetic_root);
++	if (error) {
++		failure = "synthetic_root_alloc";
++		goto out;
++	}
++	synthetic.pgd = (pgd_t *)synthetic_root;
++	error = lixnu_map_audit_map_page(&synthetic, text_va,
++					 text_map.pa & PAGE_MASK,
++					 text_map.rw, text_map.user,
++					 text_map.exec);
++	if (error) {
++		failure = "synthetic_text_map";
++		goto out;
++	}
++	error = lixnu_map_audit_map_page(&synthetic, data_va,
++					 data_map.pa & PAGE_MASK,
++					 data_map.rw, data_map.user,
++					 data_map.exec);
++	if (error) {
++		failure = "synthetic_data_map";
++		goto out;
++	}
++	if (!lixnu_map_audit_pair_matches(init_mm.pgd, synthetic.pgd,
++					  text_va, false, true) ||
++	    !lixnu_map_audit_pair_matches(init_mm.pgd, synthetic.pgd,
++					  data_va, true, false)) {
++		failure = "positive_mapping_pair";
++		error = -EINVAL;
++		goto out;
++	}
++	if (!lixnu_map_audit_guard_policy_matches(init_mm.pgd, synthetic.pgd,
++						 guard_va)) {
++		failure = "positive_guard_absent";
++		error = -EINVAL;
++		goto out;
++	}
++
++	error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 0,
++						_PAGE_RW, false, true, false);
++	if (!error)
++		error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 0,
++							_PAGE_NX, false, true, false);
++	if (!error)
++		error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 0,
++							_PAGE_GLOBAL, true, true, false);
++	if (!error)
++		error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 1,
++							_PAGE_RW, false, true, false);
++	if (!error)
++		error = lixnu_map_audit_expect_rejected(&synthetic, text_va, 2,
++							_PAGE_NX, true, false, true);
++	if (!error)
++		error = lixnu_map_audit_expect_rejected(&synthetic, text_va, 2,
++							_PAGE_USER, true, false, true);
++	if (error) {
++		failure = "negative_permission_fixtures";
++		goto out;
++	}
++
++	error = lixnu_map_audit_map_page(&synthetic, guard_va,
++					 data_map.pa & PAGE_MASK,
++					 true, false, false);
++	if (error) {
++		failure = "negative_guard_fixture_map";
++		goto out;
++	}
++	if (lixnu_map_audit_guard_policy_matches(init_mm.pgd, synthetic.pgd,
++						 guard_va) ||
++	    lixnu_map_audit_walk(synthetic.pgd, guard_va, &guard_map)) {
++		failure = "negative_guard_fixture_not_detected";
++		error = -EINVAL;
++		goto out;
++	}
++	WRITE_ONCE(*guard_map.path[0], 0);
++	if (!lixnu_map_audit_unmapped(synthetic.pgd, guard_va)) {
++		failure = "guard_fixture_cleanup";
++		error = -EINVAL;
++		goto out;
++	}
++
++	error = 0;
++	failure = NULL;
++out:
++	if (cpus_locked)
++		cpus_read_unlock();
++	if (data_page)
++		__free_page(data_page);
++	lixnu_map_audit_free_root(&synthetic);
++	if (error) {
++		pr_emerg("LIXNU_TLB_MAP_AUDIT_FAIL stage=%s error=%d\n",
++			 failure ?: "unknown", error);
++		panic("liXNU TLB map audit fixture failed");
++	}
++	pr_info("LIXNU_TLB_MAP_AUDIT_PASS source=init_mm.pgd "
++		"synthetic=never_loaded levels=4 guards=1 "
++		"linux_global_text=%d linux_global_data=%d negative_checks=7\n",
++		 text_map.global, data_map.global);
++	return 0;
++}
++late_initcall(lixnu_tlb_map_audit_init);

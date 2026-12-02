@@ -38,7 +38,7 @@ Mark these stages separately, with timestamped evidence for each:
 4. `module_unload`: XNU unloaded before FKI, with both outcomes recorded.
 5. `post_run_linux_host_integrity`: Linux remained usable after shutdown; compare pre/post kernel identity and host-state checks, record unexpected kernel messages or failures, and retain the evidence.
 
-Do not mark the overall record `pass` unless all five stages pass, a separate reviewer verifies the evidence, and external physical confirmation is attached. A failed, blocked, or missing stage is not an acceptance pass.
+Do not mark the overall record `pass` unless all five stages pass, a separate reviewer verifies the evidence, and external physical confirmation is attached. A failed, blocked, or missing stage is not an acceptance pass. GitHub Actions, QEMU TCG, QEMU/KVM, and other virtualized or emulated runs may validate build/tooling paths, but they cannot satisfy physical acceptance stages, independent physical confirmation, or CPU/RAM/Linux-kernel floor comparisons.
 
 ## Establish a resource floor
 

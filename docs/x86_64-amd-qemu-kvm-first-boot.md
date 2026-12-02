@@ -282,34 +282,19 @@ through QEMU's E1000 device.
 
 ## Boot sequence and run record
 
-Start from the versioned [record template](x86_64-amd-qemu-kvm-first-boot-record-v1.template.json)
-and check it against the [record schema](x86_64-amd-qemu-kvm-first-boot-record-v1.schema.json):
+Start from the versioned [record template](x86_64-amd-qemu-kvm-first-boot-record-v1.template.json).
+The guarded copy below preserves an existing record and gives a newly created
+record mode `0600`:
 
 ```sh
-cp "$REPO_DIR/docs/x86_64-amd-qemu-kvm-first-boot-record-v1.template.json" \
-  "$VM_DIR/amd-tahoe-first-boot.json"
-python3 - "$REPO_DIR/docs/x86_64-amd-qemu-kvm-first-boot-record-v1.schema.json" \
-  "$VM_DIR/amd-tahoe-first-boot.json" <<'PY'
-import json
-import sys
-from jsonschema import Draft202012Validator
-
-with open(sys.argv[1], encoding="utf-8") as source:
-    schema = json.load(source)
-with open(sys.argv[2], encoding="utf-8") as source:
-    record = json.load(source)
-Draft202012Validator.check_schema(schema)
-errors = sorted(
-    Draft202012Validator(schema).iter_errors(record),
-    key=lambda error: tuple(str(part) for part in error.path),
-)
-if errors:
-    for error in errors:
-        path = ".".join(str(part) for part in error.path) or "record"
-        print(f"{path}: {error.message}", file=sys.stderr)
-    sys.exit(1)
-print("First-boot record matches the schema.")
-PY
+RECORD_FILE="$VM_DIR/amd-tahoe-first-boot.json"
+if [[ -e "$RECORD_FILE" || -L "$RECORD_FILE" ]]; then
+  printf 'Keeping existing first-boot record: %s\n' "$RECORD_FILE"
+else
+  (umask 077; cp --no-clobber \
+    "$REPO_DIR/docs/x86_64-amd-qemu-kvm-first-boot-record-v1.template.json" \
+    "$RECORD_FILE")
+fi
 ```
 
 Fill every host, guest, artifact, and stage field as the run proceeds. Keep
@@ -321,6 +306,15 @@ accepted record for TCG, a virtualized host, another CPU vendor, a different
 guest build, or an incomplete boot/shutdown sequence. Schema validation checks
 record consistency; it does not independently prove that the hardware or
 evidence is genuine.
+
+After filling or updating the JSON, validate that file directly. The validator
+is read-only and enables the schema's `date-time` format checker, so a local
+date such as `02/12/2026 20:22` is rejected:
+
+```sh
+python3 "$REPO_DIR/scripts/x86_64/validate_amd_qemu_acceptance_record.py" \
+  "$VM_DIR/amd-tahoe-first-boot.json"
+```
 
 Record each stage independently:
 

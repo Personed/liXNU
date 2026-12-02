@@ -119,6 +119,16 @@ def choose_display_backend(qemu, host, requested=None):
 
 def build_command(args):
     network = "user,id=net0"
+    serial_log = getattr(args, "serial_log", None)
+    if serial_log:
+        serial_options = [
+            "-chardev",
+            f"file,id=serial0,path={str(serial_log).replace(',', ',,')}",
+            "-serial",
+            "chardev:serial0",
+        ]
+    else:
+        serial_options = ["-serial", "mon:stdio"]
     if args.ssh_port:
         network += f",hostfwd=tcp:127.0.0.1:{args.ssh_port}-:22"
     command = [
@@ -129,7 +139,7 @@ def build_command(args):
         "-smp", str(args.cpus),
         "-m", str(args.memory),
         "-nodefaults",
-        "-serial", "mon:stdio",
+        *serial_options,
         "-drive", drive(args.firmware_code, "if=pflash,format=raw,readonly=on"),
         "-drive", drive(args.firmware_vars, "if=pflash,format=raw"),
         "-drive", drive(args.disk, f"if=none,id=linux,format={args.disk_format}"),
@@ -180,6 +190,7 @@ def main():
         help="force a graphical backend instead of selecting the host default",
     )
     parser.add_argument("--window-title", help="set the QEMU window title (requires --graphical)")
+    parser.add_argument("--serial-log", help="write guest UART output to a file instead of multiplexed stdio")
     parser.add_argument("--qemu", default="qemu-system-aarch64", help="path to the QEMU executable")
     args = parser.parse_args()
     if args.window_title and not args.graphical:

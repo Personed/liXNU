@@ -16,8 +16,14 @@ if [[ $# == 3 ]]; then
   additional_patch=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
   test -f "$additional_patch"
 fi
+patch_files=("$repo/patches/linux/x86_64/0001-bounded-boot-reservation.patch")
+if [[ -n $additional_patch ]]; then
+  patch_files+=("$additional_patch")
+fi
 # A workflow may opt into extra Kconfig symbols without changing the default
 # disposable-kernel profile used by existing callers.
+extra_config=()
+required_config_symbols=(64BIT SMP)
 config_enable_args=(
   -e 64BIT -e BLK_DEV_INITRD -e RD_GZIP -e BINFMT_ELF -e BINFMT_SCRIPT
   -e MODULES -e MODULE_UNLOAD -e TTY -e SERIAL_8250 -e SERIAL_8250_CONSOLE
@@ -34,7 +40,14 @@ if [[ -n ${LIXNU_TEST_KERNEL_ENABLE_CONFIG:-} ]]; then
     fi
     config_enable_args+=(-e "$symbol")
   done
+  required_config_symbols+=("${extra_config[@]}")
 fi
+
+for patch_path in "${patch_files[@]}"; do
+  patch_sha256=$(sha256sum "$patch_path" | awk '{print $1}')
+  printf 'LIXNU_TEST_KERNEL_PATCH name=%s sha256=%s\n' \
+    "$(basename "$patch_path")" "$patch_sha256"
+done
 
 # These files pin the early-boot call order and memblock API used by the patch.
 # CI additionally verifies the complete upstream source archive digest.
@@ -46,24 +59,32 @@ ed25903a28fea110d582028b83f405376c0441058d2616253142bb977a37230c  mm/memblock.c
 dfa6cecef3ee0c4ef3e9768d161f7739d9fbfa5c0a821c11ee53afde8dca3ec6  init/main.c
 9c760581331ec7fc5f3539a6d67bb9f7b1d0b62f6903f7bef7d1e16e2c594457  arch/x86/kernel/Makefile
 SUMS
-  patch -p1 --forward --batch < "$repo/patches/linux/x86_64/0001-bounded-boot-reservation.patch"
-  if [[ -n $additional_patch ]]; then
-    patch -p1 --forward --batch < "$additional_patch"
-  fi
+  for patch_path in "${patch_files[@]}"; do
+    patch -p1 --forward --batch < "$patch_path"
+  done
 )
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig
 "$source_dir/scripts/config" --file "$build_dir/.config" \
   "${config_enable_args[@]}" \
   --set-str LOCALVERSION -lixnutest -d LOCALVERSION_AUTO
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 olddefconfig
-if [[ -n ${LIXNU_TEST_KERNEL_ENABLE_CONFIG:-} ]]; then
-  for symbol in "${extra_config[@]}"; do
-    if ! grep -Fxq "CONFIG_${symbol}=y" "$build_dir/.config"; then
-      echo "requested Kconfig symbol was not enabled: CONFIG_${symbol}" >&2
-      exit 1
-    fi
-  done
-fi
+for symbol in "${required_config_symbols[@]}"; do
+  if ! grep -Fxq "CONFIG_${symbol}=y" "$build_dir/.config"; then
+    echo "required Kconfig symbol was not enabled: CONFIG_${symbol}" >&2
+    exit 1
+  fi
+done
+
+printf 'LIXNU_TEST_KERNEL_CONFIG_SHA256=%s\n' \
+  "$(sha256sum "$build_dir/.config" | awk '{print $1}')"
+for symbol in \
+  64BIT SMP DEBUG_KERNEL DEBUG_PAGEALLOC DEBUG_ENTRY PREEMPT PREEMPTION \
+  PREEMPT_COUNT PREEMPT_DYNAMIC PROVE_LOCKING LOCKDEP DEBUG_LOCKDEP \
+  TRACE_IRQFLAGS TREE_RCU TINY_RCU PREEMPT_RCU PROVE_RCU RCU_TRACE \
+  RCU_EQS_DEBUG PAGE_TABLE_ISOLATION X86_KERNEL_IBT X86_FRED X86_5LEVEL; do
+  state=$("$source_dir/scripts/config" --file "$build_dir/.config" --state "$symbol")
+  printf 'LIXNU_TEST_KERNEL_CONFIG_%s=%s\n' "$symbol" "$state"
+done
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
 if (( jobs > 8 )); then jobs=8; fi
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 -j"$jobs" bzImage modules

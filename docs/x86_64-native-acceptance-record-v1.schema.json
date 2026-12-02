@@ -2038,6 +2038,43 @@
                   "upper_passing_record",
                   "lower_rejected_record",
                   "comparison"
+                ],
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "comparison": {
+                          "properties": {
+                            "resource_dimension": {
+                              "const": "cpu"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "comparison": {
+                          "properties": {
+                            "upper_measurement": {
+                              "properties": {
+                                "vendor": {
+                                  "const": "intel"
+                                }
+                              }
+                            },
+                            "lower_measurement": {
+                              "properties": {
+                                "vendor": {
+                                  "const": "intel"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 ]
               },
               {
@@ -2072,6 +2109,43 @@
                   "upper_passing_record",
                   "lower_rejected_record",
                   "comparison"
+                ],
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "comparison": {
+                          "properties": {
+                            "resource_dimension": {
+                              "const": "cpu"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "comparison": {
+                          "properties": {
+                            "upper_measurement": {
+                              "properties": {
+                                "vendor": {
+                                  "const": "amd"
+                                }
+                              }
+                            },
+                            "lower_measurement": {
+                              "properties": {
+                                "vendor": {
+                                  "const": "amd"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                 ]
               }
             ]

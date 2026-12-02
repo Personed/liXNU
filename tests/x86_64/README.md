@@ -252,11 +252,32 @@ do not establish physical minimums.
 
 | Floor | Evidence to record |
 | --- | --- |
-| CPU | Vendor, model, family/model/stepping, microcode, socket/core/thread counts, page size, and the complete CPU feature set. Establish a CPU floor only from a full physical native hosted-XNU pass and a lower physical CPU profile rejected at XNU's compatibility gate; the fail-closed stub's refusal never establishes an accepted floor. |
+| CPU | Vendor, model, family/model/stepping, microcode, socket/core/thread counts, page size, and the complete per-CPU feature set; identify the logical CPU(s) selected for XNU and record each worker's effective CPU affinity. Establish a CPU floor only from a full physical native hosted-XNU pass and a lower physical CPU profile rejected at XNU's compatibility gate; the fail-closed stub's refusal never establishes an accepted floor. |
 | RAM | Installed DIMM capacity from hardware/firmware when available; Linux `MemTotal` and `MemAvailable` before artifact preparation and at boot; any `mem=` limit or firmware reservation; and the FKI carve-out size/ownership plus XNU-managed memory. Report installed RAM separately from memory visible and available to Linux. |
 | Linux kernel | Distribution, exact release, source/header provenance, kernel `.config` hash, compiler/Kbuild version, page size, and relevant config symbols. Keep the build floor separate from the runtime floor: an older-version build failure establishes only a build floor; a runtime floor requires the full native route on the oldest passing release and a lower tested release rejected at the expected runtime gate. |
 
-For each boundary run, retain the CPU and memory report, kernel/config provenance, XNU and FKI build identifiers,
-boot-stage logs, module load/unload results, the hosted macOS shutdown request, and the final Linux host state. A crash,
+For repeatable host inventory, collect the profile before artifact preparation and again at the native boot
+stage on each Intel or AMD PC:
+
+```sh
+sudo tests/x86_64/capture-physical-host-profile.sh before-artifact > intel-before.tsv
+sudo tests/x86_64/capture-physical-host-profile.sh at-boot > intel-at-boot.tsv
+```
+
+Use distinct filenames for each machine and phase. The TSV records Linux-reported per-CPU model/features, topology,
+visible and available memory, boot memory-limit arguments, page size, kernel release/build string, config hash and
+selected Kconfig values. The profile lists Linux-reported features per online CPU but does not identify which CPU(s) XNU uses or their runtime affinity; record the selected logical CPU(s) and each worker's effective CPU affinity with every physical run. It prefers `/proc/config.gz` for the running kernel; fallback `/boot/config-<release>` and
+module build-tree configs are labeled as release-associated but unverified. The `system_compiler_context` row reports
+the host's default `cc` version only; record exact Kbuild/compiler provenance for each artifact separately. Topology
+comes from `lscpu`; if that command is missing or fails, the profile labels the source and records only the logical
+CPU count. When run as root with `dmidecode` installed, it reports populated type-17 DIMM entries and a
+firmware-derived total; if firmware reports no populated entries or usable capacities, the count or total is marked
+unknown rather than zero. The firmware report may be incomplete. The collector omits the hostname, DIMM serials, and
+the raw kernel command line. Its virtualization detector is advisory: no detected hypervisor does not prove the host
+is physical. Review the report before sharing it.
+
+The profile is supporting evidence only. It does not identify the CPU(s) selected for XNU, verify host integrity or shutdown, or establish a CPU, RAM, or kernel minimum. Preserve it with the full acceptance run record.
+
+For each boundary run, retain the CPU and memory report, selected XNU CPU(s) and worker affinity, kernel/config provenance, XNU and FKI build identifiers, boot-stage logs, module load/unload results, the hosted macOS shutdown request, and the final Linux host state. A crash,
 host-integrity failure, or unexplained boot failure is not a valid minimum boundary; report it as a failed acceptance
 run.

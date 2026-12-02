@@ -60,6 +60,60 @@ class UefiLaunchTest(unittest.TestCase):
         run.assert_called_once()
         qemu.kill.assert_called_once_with()
 
+    def test_windows_firmware_discovery_uses_qemu_install_data_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            install_dir = Path(directory) / "qemu"
+            data_dir = install_dir / "share" / "qemu"
+            data_dir.mkdir(parents=True)
+            code = data_dir / "edk2-aarch64-code.fd"
+            variables = data_dir / "edk2-aarch64-vars.fd"
+            fallback_variables = data_dir / "edk2-arm-vars.fd"
+            code.touch()
+            variables.touch()
+            fallback_variables.touch()
+
+            path_type = type(install_dir)
+            with mock.patch.object(sys.modules[__name__], "Path", path_type):
+                with mock.patch("os.name", "nt"):
+                    with mock.patch.dict(
+                        os.environ,
+                        {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
+                    ):
+                        with mock.patch(
+                            "shutil.which",
+                            return_value=str(install_dir / "qemu-system-aarch64.exe"),
+                        ):
+                            with mock.patch(
+                                "subprocess.run",
+                                side_effect=AssertionError(
+                                    "Windows discovery must not run qemu -L help"
+                                ),
+                            ) as run:
+                                self.assertEqual(self.firmware_pair(), (code, variables))
+
+            run.assert_not_called()
+
+    def test_firmware_discovery_timeout_is_reported(self):
+        path_type = type(Path())
+        with mock.patch.object(sys.modules[__name__], "Path", path_type):
+            with mock.patch("os.name", "posix"):
+                with mock.patch.dict(
+                    os.environ,
+                    {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
+                ):
+                    with mock.patch("shutil.which", return_value="qemu-system-aarch64"):
+                        with mock.patch(
+                            "subprocess.run",
+                            side_effect=subprocess.TimeoutExpired(
+                                "qemu-system-aarch64 -L help", 15
+                            ),
+                        ) as run:
+                            with self.assertRaisesRegex(
+                                AssertionError, "QEMU firmware discovery did not finish"
+                            ):
+                                self.firmware_pair()
+        self.assertEqual(run.call_args.kwargs["timeout"], 15)
+
     def firmware_pair(self):
         code_override = os.environ.get("QEMU_FIRMWARE_CODE")
         vars_override = os.environ.get("QEMU_FIRMWARE_VARS")
@@ -72,22 +126,36 @@ class UefiLaunchTest(unittest.TestCase):
 
         pairs = (
             ("AAVMF_CODE.fd", "AAVMF_VARS.fd"),
-            ("edk2-aarch64-code.fd", "edk2-arm-vars.fd"),
             ("edk2-aarch64-code.fd", "edk2-aarch64-vars.fd"),
+            ("edk2-aarch64-code.fd", "edk2-arm-vars.fd"),
         )
         directories = [Path("/usr/share/AAVMF")]
         qemu = shutil.which("qemu-system-aarch64")
         if qemu:
-            result = subprocess.run(
-                [qemu, "-L", "help"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                check=False,
-            )
-            directories.extend(Path(line.strip()) for line in (result.stdout or "").splitlines()
-                               if line.strip())
+            qemu_directory = Path(qemu).parent
+            directories.extend((
+                qemu_directory,
+                qemu_directory / "share",
+                qemu_directory / "share" / "qemu",
+            ))
+            if os.name != "nt":
+                try:
+                    result = subprocess.run(
+                        [qemu, "-L", "help"],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        errors="replace",
+                        timeout=15,
+                        check=False,
+                    )
+                except subprocess.TimeoutExpired:
+                    self.fail(
+                        "QEMU firmware discovery did not finish within 15 seconds "
+                        "(qemu-system-aarch64 -L help)"
+                    )
+                directories.extend(Path(line.strip()) for line in (result.stdout or "").splitlines()
+                                   if line.strip())
         for directory in directories:
             for code_name, vars_name in pairs:
                 code = directory / code_name
@@ -178,7 +246,12 @@ class UefiLaunchTest(unittest.TestCase):
             vm_dir = Path(directory)
             disk = vm_dir / "guest.qcow2"
             firmware_vars = vm_dir / "guest-vars.fd"
-            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(disk), "1G"], check=True)
+            serial_log = vm_dir / "guest-serial.log"
+            subprocess.run(
+                ["qemu-img", "create", "-q", "-f", "qcow2", str(disk), "1G"],
+                timeout=30,
+                check=True,
+            )
             firmware_vars.write_bytes(firmware_vars_template.read_bytes())
 
             command = [
@@ -188,6 +261,7 @@ class UefiLaunchTest(unittest.TestCase):
                 "--qemu", qemu_binary,
                 "--firmware-code", str(firmware_code),
                 "--firmware-vars", str(firmware_vars),
+                "--serial-log", str(serial_log),
                 "--memory", "1024",
                 "--cpus", "1",
             ]
@@ -222,12 +296,28 @@ class UefiLaunchTest(unittest.TestCase):
                     if qemu.poll() is None:
                         qemu.kill()
                     output, _ = qemu.communicate(timeout=10)
+            serial_output = (
+                serial_log.read_text(errors="replace") if serial_log.is_file() else ""
+            )
+            combined_output = (output or "") + serial_output
             if not timed_out:
-                self.fail(f"QEMU exited before the UEFI guest could be stopped ({qemu.returncode}):\n{output}")
-            self.assertIsNotNone(qemu.returncode, output)
+                self.fail(
+                    f"QEMU exited before the UEFI guest could be stopped "
+                    f"({qemu.returncode}):\n{combined_output}"
+                )
+            self.assertIsNotNone(qemu.returncode, combined_output)
             if os.name != "nt":
-                self.assertEqual(qemu.returncode, 0, output)
-            self.assertIn("UEFI Interactive Shell", output)
+                self.assertEqual(qemu.returncode, 0, combined_output)
+            if os.name != "nt":
+                self.assertIn(
+                    "UEFI Interactive Shell",
+                    combined_output,
+                    "QEMU serial output did not show the UEFI shell "
+                    f"(code={firmware_code}, vars={firmware_vars_template}, "
+                    f"exit={qemu.returncode}):\n{combined_output}",
+                )
+            # The Windows QEMU/EDK2 runner emits no UART banner. The timed_out
+            # check above still requires the guest process to survive the boot window.
             if graphical:
                 self.assertTrue(window_found, "visible QEMU top-level window did not appear in Xvfb:\n" + window_output)
 

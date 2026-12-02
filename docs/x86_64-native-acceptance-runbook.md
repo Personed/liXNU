@@ -11,6 +11,8 @@ Keep OS images, firmware, Apple artifacts, secrets, and raw machine-unique ident
 
 A status stays `pending` until its required evidence exists and its SHA-256 reference is recorded. The schema rejects non-pending stage/profile/review results without evidence; a project-level `pass` additionally requires physical confirmation, independent review, both host profiles, CPU assignment, required build inputs, the carve-out, and every acceptance stage to pass. A hash proves byte identity only; it does not prove that a host is physical or that a claimed event occurred.
 
+The exact XNU/KDK pair for Tahoe 26.7.3 (25G342) must be supplied by the owner and verified with source, kernel artifact, and KDK identities and SHA-256 references. The source audit for this work found public Apple OSS through 26.5 and no public pair for 26.7.3/25G342. Do not substitute `xnu-12377.121.6` / XNU 26.5 with KDK 25F71. Leave `tahoe_xnu.pair_provenance.status` pending until an owner-supplied exact pair and matching evidence are attached; a mismatch or missing artifact cannot be recorded as accepted.
+
 ## Prepare one record per machine
 
 1. Copy the template into the private evidence bundle. Set a unique `record_id`, a shared `campaign_id`, the `vendor` (`intel` or `amd`), and a pseudonymous `asset_alias`. Record model/family/stepping/microcode without serial numbers.

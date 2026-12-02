@@ -36,18 +36,18 @@ has SHA-256
 The disposable kernel applies the repository's bounded boot-reservation and
 TLB-marker patches plus a separately reviewed test-bridge patch. Record the
 hash of every patch and the final `.config` hash in the runner output; the
-current kernel builder does not yet publish a final config hash.
+the open companion PR #422 adds this logging; bridge review still requires its updated head to pass and emit the final values.
 
 The experiment must use one frozen build profile:
 
 | Setting | Required value or assertion |
 | --- | --- |
-| Kernel config | Existing `tinyconfig`-based disposable profile, with `CONFIG_SMP=y`, `CONFIG_DEBUG_KERNEL=y`, `CONFIG_DEBUG_PAGEALLOC=y`, `CONFIG_PROVE_LOCKING=y`, and `CONFIG_TRACE_IRQFLAGS=y`; record the final `.config` digest and effective values. `PROVE_LOCKING` must enable lockdep/IRQ-flags tracing in the built kernel. |
+| Kernel config | `tinyconfig`-based bridge profile with `CONFIG_SMP=y`, `CONFIG_CPU_MITIGATIONS=y`, `CONFIG_MITIGATION_PAGE_TABLE_ISOLATION=y`, `CONFIG_DEBUG_KERNEL=y`, `CONFIG_DEBUG_PAGEALLOC=y`, `CONFIG_PROVE_LOCKING=y`, and `CONFIG_TRACE_IRQFLAGS=y`. Require `CONFIG_KVM_INTEL` off. Record the final `.config` hash and every effective `MITIGATION_*` state. `PROVE_LOCKING` must enable lockdep/IRQ-flags tracing. |
 | QEMU | `q35`, TCG, `-cpu max,+hypervisor`, two vCPUs, 1024 MiB RAM. No KVM acceleration. |
 | QEMU debug console | Capture debugcon I/O port `0xe9` in a separate host log for the negative-control vector-delivery marker. |
 | Boot parameters | Existing serial/initrd parameters plus `no5lvl nopcid nopti debug_pagealloc=on`. |
 | Paging | Four-level paging; runtime guard requires `CR4.PCIDE=0`. With PCID disabled, CR3 bit 63/no-flush semantics are not used. |
-| KPTI | Record `CONFIG_MITIGATION_PAGE_TABLE_ISOLATION`; before arming, require `!boot_cpu_has(X86_FEATURE_PTI)` after early boot PTI selection. In v6.12, `nopti` forces PTI off and `pti.c` sets this feature only when PTI is enabled; a boot argument alone is not evidence. |
+| KPTI | Compile PTI with `CONFIG_MITIGATION_PAGE_TABLE_ISOLATION=y` and boot the profile with `nopti`; before arming, require `!boot_cpu_has(X86_FEATURE_PTI)` after early boot selection. In v6.12, `nopti` forces PTI off and `pti.c` sets this feature only when PTI is enabled. Confirm the runtime feature bit; do not infer it from the boot argument alone. |
 | KVM L1TF entry hook | Require `!IS_ENABLED(CONFIG_KVM_INTEL)` in this TCG profile. With KVM Intel built, `kvm_set_cpu_l1tf_flush_l1d()` sets a per-CPU IRQ flag before the sysvec body; the test must otherwise measure and restore it. |
 | FRED | Legacy IDT entry must be active. Fail before the experiment if FRED is enabled or the bridge cannot prove the selected entry mode. |
 | IBT | Record `CONFIG_X86_KERNEL_IBT` and the exposed CPU feature. Every IDT target and indirect bridge destination must satisfy the v6.12 `ENDBR64` rules; use a direct call to the sysvec wrapper or prove its indirect target is valid. |
@@ -55,7 +55,7 @@ The experiment must use one frozen build profile:
 | Global translations | Save the original `CR4.PGE` and keep PGE clear whenever the synthetic CR3 is active. Before entering Linux C, load the Linux CR3 with PGE clear, then restore the saved PGE value. After the sysvec wrapper returns, clear PGE again before switching back to the synthetic CR3, because Linux C may have refilled global TLB entries. The final shim-to-Linux return loads Linux CR3 with PGE clear, then restores the saved value. |
 
 The bridge must reject startup if any assertion fails. The point of this
-profile is to make one test path reviewable; it does not cover PCID, KPTI,
+profile is to make one test path reviewable; it does not cover PCID-enabled operation, PTI enabled at runtime,
 five-level paging, FRED, or production host-kernel configurations.
 
 ## Address-space and event layout

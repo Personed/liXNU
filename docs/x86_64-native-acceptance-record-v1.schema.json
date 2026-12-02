@@ -410,7 +410,8 @@
         "kernel_artifact_name",
         "kernel_artifact_uri",
         "kernel_artifact_sha256",
-        "artifact_evidence"
+        "artifact_evidence",
+        "pair_provenance"
       ],
       "properties": {
         "macos_version": {
@@ -468,6 +469,172 @@
           "items": {
             "$ref": "#/$defs/evidenceRef"
           }
+        },
+        "pair_provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "owner_supplied",
+            "supplier_role",
+            "source_version",
+            "source_build",
+            "kernel_artifact_version",
+            "kernel_artifact_build",
+            "kdk_version",
+            "kdk_build",
+            "kdk_uri",
+            "kdk_sha256",
+            "evidence"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "verified",
+                "mismatch"
+              ]
+            },
+            "owner_supplied": {
+              "type": "boolean",
+              "description": "Must be true for an acceptance pass; exact public 26.7.3/25G342 source/KDK provenance was not available in the source audit."
+            },
+            "supplier_role": {
+              "type": "string",
+              "description": "Role of the owner who supplied the exact pair; avoid personal identifiers."
+            },
+            "source_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source_build": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kernel_artifact_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kernel_artifact_build": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kdk_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kdk_build": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kdk_uri": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "kdk_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-fA-F0-9]{64}$"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/evidenceRef"
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "const": "pending"
+                    }
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "verified"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "owner_supplied": {
+                    "const": true
+                  },
+                  "supplier_role": {
+                    "minLength": 1
+                  },
+                  "source_version": {
+                    "const": "26.7.3"
+                  },
+                  "source_build": {
+                    "const": "25G342"
+                  },
+                  "kernel_artifact_version": {
+                    "const": "26.7.3"
+                  },
+                  "kernel_artifact_build": {
+                    "const": "25G342"
+                  },
+                  "kdk_version": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kdk_build": {
+                    "const": "25G342"
+                  },
+                  "kdk_uri": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kdk_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          ]
         }
       }
     },
@@ -795,6 +962,16 @@
               "kernel_artifact_sha256": {
                 "type": "string",
                 "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "pair_provenance": {
+                "properties": {
+                  "status": {
+                    "const": "verified"
+                  },
+                  "owner_supplied": {
+                    "const": true
+                  }
+                }
               }
             }
           },
@@ -852,6 +1029,67 @@
         "required": [
           "overall_evidence"
         ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "tahoe_xnu": {
+            "properties": {
+              "pair_provenance": {
+                "properties": {
+                  "status": {
+                    "const": "verified"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              }
+            }
+          }
+        },
+        "required": [
+          "tahoe_xnu"
+        ]
+      },
+      "then": {
+        "properties": {
+          "tahoe_xnu": {
+            "properties": {
+              "source_revision": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_uri": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_tree_sha256": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "source_evidence": {
+                "minItems": 1
+              },
+              "kernel_artifact_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kernel_artifact_uri": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kernel_artifact_sha256": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "artifact_evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
       }
     }
   ],

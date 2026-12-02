@@ -308,10 +308,6 @@ This specifies the data and SysV call contract, not the assembly
 implementation. The bridge still needs an independently reviewed
 instruction-level prologue/epilogue, stack budget, return-thunk/call-depth
 behavior, and fail-stop path.
-This specifies the data and SysV call contract, not the assembly
-implementation. The bridge still needs an independently reviewed
-instruction-level prologue/epilogue, stack budget, return-thunk/call-depth
-behavior, and fail-stop path.
 
 ## Return from the test shim to the Linux worker
 

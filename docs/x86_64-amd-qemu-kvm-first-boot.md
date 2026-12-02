@@ -113,49 +113,73 @@ Git.
 
 ## Prepare the AMD OpenCore configuration
 
-The release archive contains the x86_64 EFI binaries and `Docs/Sample.plist`.
-Use the sample as a schema, then create a configured EFI tree with the official
-[OpenCore configuration reference](https://github.com/acidanthera/OpenCorePkg/blob/1.0.8/Docs/Configuration.pdf)
-and the [Dortania macOS 26 notes](https://dortania.github.io/OpenCore-Install-Guide/extras/tahoe.html).
-The sample plist is not a boot-ready configuration.
+The release archive contains x86_64 EFI binaries and `Docs/Sample.plist`. That
+sample is a schema, not a boot-ready configuration: it has example SMBIOS
+values, `ProvideCurrentCpuInfo` disabled, and points to `HfsPlus.efi`, while the
+pinned release provides `OpenHfsPlus.efi`. The project generator applies the
+pinned AMD patch set, creates the QEMU profile, and fixes the HFS+ driver path.
+It verifies both source-file hashes before writing a config.
 
-For the AMD guest, pin the AMD kernel patch source at commit
-[`eaf52ef292abf4ebec899df6d48626569ba50cc6`](https://github.com/AMD-OSX/AMD_Vanilla/commit/eaf52ef292abf4ebec899df6d48626569ba50cc6): use its
-[README](https://github.com/AMD-OSX/AMD_Vanilla/blob/eaf52ef292abf4ebec899df6d48626569ba50cc6/README.md)
-and [`patches.plist`](https://github.com/AMD-OSX/AMD_Vanilla/blob/eaf52ef292abf4ebec899df6d48626569ba50cc6/patches.plist).
-The README lists Tahoe 26 and states that `ProvideCurrentCpuInfo` is required.
-Apply the AMD patch entries that cover Darwin kernel version 25 and set
-`Kernel -> Quirks -> ProvideCurrentCpuInfo` to `true`. The default launcher
-profile exposes four guest cores (`CPUS=4`); set the Darwin 25 core-count
-replacement to `BA 04 00 00 00`. If you change the vCPU topology, use the guest's
-physical core count, not the host's SMT thread count. Keep the other patch
-fields and version limits from the pinned source; do not enable Intel-only
-patches. Follow that pinned README for AMD generation-specific requirements,
-including its Zen 4 IOPCIFamily note.
+Use AMD_Vanilla commit
+[`eaf52ef292abf4ebec899df6d48626569ba50cc6`](https://github.com/AMD-OSX/AMD_Vanilla/commit/eaf52ef292abf4ebec899df6d48626569ba50cc6):
 
-For this AMD desktop guest, use `MacPro7,1` in `PlatformInfo -> Generic ->
-SystemProductName` and generate unique SMBIOS values for this VM. The board ID
-passed to `macrecovery.py` selects Apple's recovery download; it does not have
-to match the guest's SMBIOS model. The [Dortania AMD guide](https://dortania.github.io/OpenCore-Install-Guide/AMD/zen.html)
+```sh
+curl -fL -o "$VM_DIR/AMD_Vanilla-patches.plist" \
+  https://raw.githubusercontent.com/AMD-OSX/AMD_Vanilla/eaf52ef292abf4ebec899df6d48626569ba50cc6/patches.plist
+```
+
+Create a private SMBIOS input file for this VM. The template contains no real
+machine identity; replace all four values with locally generated unique values
+before running the generator. Use the [Dortania SMBIOS guidance](https://dortania.github.io/OpenCore-Install-Guide/extras/smbios-support.html)
+for a MacPro7,1 identity. The generator requires a 12-character uppercase
+alphanumeric SystemSerialNumber, a 17-character uppercase alphanumeric MLB, a
+non-zero UUID, and a six-byte `ROM` encoded as 12 hexadecimal characters
+without separators. Do not copy another machine's serial values.
+
+```sh
+cp docs/x86_64-amd-qemu-kvm-smbios.template.json "$VM_DIR/smbios.json"
+chmod 600 "$VM_DIR/smbios.json"
+${EDITOR:-vi} "$VM_DIR/smbios.json"
+```
+
+For this AMD desktop guest, the generated config uses `MacPro7,1` in
+`PlatformInfo -> Generic -> SystemProductName`. The board ID passed to
+`macrecovery.py` selects Apple's recovery download; it does not have to match
+the guest's SMBIOS model. The [Dortania AMD guide](https://dortania.github.io/OpenCore-Install-Guide/AMD/zen.html)
 uses `MacPro7,1` for its AMD desktop example; its [SMBIOS guidance](https://dortania.github.io/OpenCore-Install-Guide/extras/smbios-support.html)
 cautions AMD/iGPU-less systems against iMac models that expect an iGPU. The
 [Tahoe notes](https://dortania.github.io/OpenCore-Install-Guide/extras/tahoe.html)
 list the 2019 Mac Pro as supported. This virtual VGA profile still does not
-test GPU acceleration. Do not copy another machine's serial values. Keep the
-QEMU-provided Apple SMC device and do not add an SMC key to `config.plist`.
-Create the EFI folder from the release files and install the configured plist:
+test GPU acceleration. Keep the QEMU-provided Apple SMC device and do not add
+an SMC key to `config.plist`.
+
+Create the EFI folder from the release files and generate the configured
+plist:
 
 ```sh
 EFI_DIR="$VM_DIR/EFI"
 mkdir -p "$EFI_DIR"
 cp -a "$VM_DIR/OpenCore-1.0.8/X64/EFI/BOOT" "$EFI_DIR/"
 cp -a "$VM_DIR/OpenCore-1.0.8/X64/EFI/OC" "$EFI_DIR/"
-cp "$VM_DIR/OpenCore-1.0.8/Docs/Sample.plist" "$EFI_DIR/OC/config.plist"
+python3 scripts/x86_64/configure_opencore_amd.py \
+  --sample "$VM_DIR/OpenCore-1.0.8/Docs/Sample.plist" \
+  --amd-patches "$VM_DIR/AMD_Vanilla-patches.plist" \
+  --smbios-json "$VM_DIR/smbios.json" \
+  --output "$EFI_DIR/OC/config.plist" \
+  --vcpus 4
 ```
 
-Edit `$EFI_DIR/OC/config.plist` before continuing. The commands above only
-stage the release files and sample schema; they do not configure OpenCore for
-the AMD virtual machine.
+For a Zen 4/Ryzen 7000 host, add `--enable-zen4-iopci` as directed by the pinned
+AMD_Vanilla README. The generator selects enabled Darwin 25.6.0 patches, sets
+`ProvideCurrentCpuInfo`, updates the core-count replacement for `--vcpus`,
+uses `MacPro7,1`, enables the picker, allows volume scanning, and sets Vault to
+`Optional`. It writes SMBIOS values into the local EFI config but never prints
+them. Do not add the local SMBIOS file or generated config to Git or to the run
+record. The local input and generated config are mode `0600` on Linux, and the
+generator rejects an SMBIOS input that is group/world-readable. The generated
+core-count replacement must match launcher `CPUS`; if
+you change vCPU topology from four cores, rerun the generator with the same
+count as `--vcpus` and `CPUS` (use guest cores, not host SMT threads).
 
 Validate the configured file with the Linux validator included in the same
 OpenCore 1.0.8 release:
@@ -167,7 +191,9 @@ OpenCore 1.0.8 release:
 
 The release-matched validator accepts the config path as its argument. A valid
 result checks the OpenCore configuration structure; it does not prove that the
-AMD patches are correct or that the VM will boot.
+AMD patches are correct or that the VM will boot. The recovery-disk packager
+also fails before image creation when neither `OpenHfsPlus.efi` nor
+`HfsPlus.efi` is present.
 
 ## Assemble the two virtual disks
 
@@ -190,6 +216,20 @@ target. The launcher creates a persistent overlay for the boot source, but
 writes directly to `INSTALL_DISK`; always point it at a new, disposable qcow2
 file. The install target's contents persist across VM runs. To start over,
 create a new target image rather than reusing a disk with data you need.
+
+Record the downloaded image hashes and both disks' virtual sizes (not the
+sparse files' allocated sizes) for the run record:
+
+```sh
+find "$RECOVERY_DIR" -maxdepth 1 -type f \
+  \( -name '*.dmg' -o -name '*.chunklist' \) -print0 | sort -z | xargs -0 -r sha256sum
+sha256sum "$VM_DIR/tahoe-recovery.raw"
+for image in "$VM_DIR/tahoe-recovery.raw" "$VM_DIR/tahoe-install.qcow2"; do
+  printf '%s: ' "$image"
+  qemu-img info --output=json "$image" | python3 -c \
+    'import json,sys; size=json.load(sys.stdin)["virtual-size"]; print(f"{size} bytes ({size // 1073741824} GiB)")'
+done
+```
 
 ## Preflight and launch
 

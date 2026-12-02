@@ -12,8 +12,9 @@ usage() {
 Usage: prepare-recovery-disk.sh OUTPUT.raw EFI_DIR RECOVERY_DIR
 
 Create a sparse 4 GiB GPT/FAT32 UEFI disk containing OpenCore EFI files and an
-Apple recovery image. EFI_DIR must contain BOOT/BOOTx64.efi and OC/; RECOVERY_DIR
-must contain the paired BaseSystem.dmg/.chunklist or RecoveryImage.dmg/.chunklist.
+Apple recovery image. EFI_DIR must contain BOOT/BOOTx64.efi, OC/OpenCore.efi,
+config.plist, OpenRuntime.efi, and an HFS+ driver; RECOVERY_DIR must contain
+the paired BaseSystem.dmg/.chunklist or RecoveryImage.dmg/.chunklist.
 The output is a boot source; create a separate writable INSTALL_DISK for macOS.
 USAGE
 }
@@ -32,6 +33,9 @@ for path in "$EFI_DIR/BOOT/BOOTx64.efi" "$EFI_DIR/OC/OpenCore.efi" \
   "$EFI_DIR/OC/config.plist" "$EFI_DIR/OC/Drivers/OpenRuntime.efi"; do
   [[ -s "$path" ]] || fail "required OpenCore file is missing or empty: $path"
 done
+if [[ ! -s "$EFI_DIR/OC/Drivers/OpenHfsPlus.efi" && ! -s "$EFI_DIR/OC/Drivers/HfsPlus.efi" ]]; then
+  fail 'required OpenCore HFS+ driver is missing (expected OpenHfsPlus.efi or HfsPlus.efi)'
+fi
 
 RECOVERY_FILES=()
 if [[ -s "$RECOVERY_DIR/BaseSystem.dmg" && -s "$RECOVERY_DIR/BaseSystem.chunklist" ]]; then

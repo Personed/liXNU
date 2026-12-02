@@ -24,6 +24,7 @@ printf 'synthetic EFI bootloader\n' >"$EFI_DIR/BOOT/BOOTx64.efi"
 printf 'synthetic OpenCore executable\n' >"$EFI_DIR/OC/OpenCore.efi"
 printf 'synthetic OpenCore configuration\n' >"$EFI_DIR/OC/config.plist"
 printf 'synthetic OpenRuntime driver\n' >"$EFI_DIR/OC/Drivers/OpenRuntime.efi"
+printf 'synthetic OpenHfsPlus driver\n' >"$EFI_DIR/OC/Drivers/OpenHfsPlus.efi"
 printf 'nested copied resource\n' >"$EFI_DIR/OC/Resources/Fixture/payload.bin"
 
 EFI_START_SECTOR=2048
@@ -66,6 +67,7 @@ assert_image_layout() {
   assert_image_file "$image" ::/EFI/OC/OpenCore.efi "$EFI_DIR/OC/OpenCore.efi" "$label-opencore"
   assert_image_file "$image" ::/EFI/OC/config.plist "$EFI_DIR/OC/config.plist" "$label-config"
   assert_image_file "$image" ::/EFI/OC/Drivers/OpenRuntime.efi "$EFI_DIR/OC/Drivers/OpenRuntime.efi" "$label-openruntime"
+  assert_image_file "$image" ::/EFI/OC/Drivers/OpenHfsPlus.efi "$EFI_DIR/OC/Drivers/OpenHfsPlus.efi" "$label-openhfsplus"
   assert_image_file "$image" ::/EFI/OC/Resources/Fixture/payload.bin \
     "$EFI_DIR/OC/Resources/Fixture/payload.bin" "$label-resource"
   assert_image_file "$image" "::/com.apple.recovery.boot/$recovery_stem.dmg" \
@@ -122,6 +124,12 @@ cp -a -- "$EFI_DIR" "$INCOMPLETE_EFI"
 rm -f -- "$INCOMPLETE_EFI/OC/Drivers/OpenRuntime.efi"
 expect_packager_failure missing-opencore-file 'required OpenCore file is missing or empty:' \
   "$OUTPUT_DIR/missing-opencore.raw" "$INCOMPLETE_EFI" "$TMP_DIR/base-system recovery fixture"
+
+MISSING_HFS_EFI="$TMP_DIR/missing OpenHfsPlus fixture"
+cp -a -- "$EFI_DIR" "$MISSING_HFS_EFI"
+rm -f -- "$MISSING_HFS_EFI/OC/Drivers/OpenHfsPlus.efi"
+expect_packager_failure missing-openhfsplus 'required OpenCore HFS+ driver is missing' \
+  "$OUTPUT_DIR/missing-openhfsplus.raw" "$MISSING_HFS_EFI" "$TMP_DIR/base-system recovery fixture"
 
 EXISTING_OUTPUT="$OUTPUT_DIR/preserve existing image.raw"
 printf 'do not overwrite this file\n' >"$EXISTING_OUTPUT"

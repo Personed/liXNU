@@ -30,11 +30,17 @@ jobs:
           fi
       - name: Shell syntax
         run: |
-          for script in scripts/x86_64/xnulinux-boot.sh scripts/x86_64/prepare-recovery-disk.sh tests/x86_64/test-launcher.sh tests/x86_64/test-prepare-recovery-disk.sh tests/x86_64/test-qemu-overlay-symlink.sh tests/x86_64/tcg-smoke.sh tests/x86_64/test-tcg-smoke.sh; do
+          for script in scripts/x86_64/xnulinux-boot.sh scripts/x86_64/prepare-recovery-disk.sh tests/x86_64/test-launcher.sh tests/x86_64/test-prepare-recovery-disk.sh tests/x86_64/test-opencore-hfs-driver-preflight.sh tests/x86_64/test-configure-opencore-amd-integration.sh tests/x86_64/test-qemu-overlay-symlink.sh tests/x86_64/tcg-smoke.sh tests/x86_64/test-tcg-smoke.sh; do
             bash -n "$script"
           done
       - name: Launcher contract tests
         run: bash tests/x86_64/test-launcher.sh
+      - name: OpenCore AMD config tests
+        run: python3 tests/x86_64/test-configure-opencore-amd.py
+      - name: Pinned OpenCore AMD config integration
+        run: bash tests/x86_64/test-configure-opencore-amd-integration.sh
+      - name: OpenCore HFS+ driver preflight
+        run: bash tests/x86_64/test-opencore-hfs-driver-preflight.sh
       - name: Recovery disk packager integration
         run: bash tests/x86_64/test-prepare-recovery-disk.sh
       - name: QEMU overlay symlink integration

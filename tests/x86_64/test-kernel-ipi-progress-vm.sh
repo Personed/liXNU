@@ -3,16 +3,33 @@
 # Load the IPI progress probe only in a disposable QEMU guest.
 set -euo pipefail
 
-if [[ $# != 3 ]]; then
-	echo "usage: $0 PATCHED_KDIR KERNEL_IMAGE STATIC_BUSYBOX" >&2
+if [[ $# != 3 && $# != 4 ]]; then
+	echo "usage: $0 PATCHED_KDIR KERNEL_IMAGE STATIC_BUSYBOX [EVIDENCE_DIR]" >&2
 	exit 2
 fi
 kdir=$(cd "$1" && pwd)
 kernel=$(realpath "$2")
 busybox=$(realpath "$3")
+evidence_dir=${4:-}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 stage=$(mktemp -d)
-trap 'rm -rf -- "$stage"' EXIT
+cleanup()
+{
+	local status=$?
+
+	trap - EXIT
+	if [[ -n "$evidence_dir" ]]; then
+		mkdir -p "$evidence_dir" 2>/dev/null || true
+		for file in qemu.log qemu.txt ipi-progress-evidence.json; do
+			if [[ -f "$stage/$file" ]]; then
+				cp -f "$stage/$file" "$evidence_dir/$file" 2>/dev/null || true
+			fi
+		done
+	fi
+	rm -rf -- "$stage"
+	exit "$status"
+}
+trap cleanup EXIT
 test -s "$kernel" && test -x "$busybox"
 
 mkdir -p "$stage/mediation" "$stage/ipi" "$stage/rootfs"/{bin,dev,proc,sys}
@@ -47,13 +64,13 @@ fi
 insmod /lixnu_mediation_probe.ko
 insmod /lixnu_ipi_progress_probe.ko
 dmesg > /ipi-progress-dmesg.log
-grep -F 'LIXNU_TEST_MEDIATION_MODULE_PASS' /ipi-progress-dmesg.log
-grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS' /ipi-progress-dmesg.log
+grep -F 'LIXNU_TEST_MEDIATION_MODULE_PASS' /ipi-progress-dmesg.log >/dev/null
+grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS' /ipi-progress-dmesg.log >/dev/null
 rmmod lixnu_ipi_progress_probe
 rmmod lixnu_mediation_probe
 dmesg > /ipi-progress-dmesg.log
-grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_UNLOADED' /ipi-progress-dmesg.log
-grep -F 'LIXNU_TEST_MEDIATION_MODULE_UNLOADED' /ipi-progress-dmesg.log
+grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_UNLOADED' /ipi-progress-dmesg.log >/dev/null
+grep -F 'LIXNU_TEST_MEDIATION_MODULE_UNLOADED' /ipi-progress-dmesg.log >/dev/null
 echo LIXNU_TEST_MEDIATION_IPI_PROGRESS_VM_PASS
 sync
 poweroff -f
@@ -74,11 +91,204 @@ timeout --kill-after=20 180 qemu-system-x86_64 -machine q35 -accel tcg \
 status=$?
 set -e
 tr -d '\r' < "$stage/qemu.log" > "$stage/qemu.txt"
+python3 - "$stage/qemu.txt" "$stage/ipi-progress-evidence.json" \
+	"$status" "$kdir" "$kernel" "$repo" \
+	"${LIXNU_TEST_SOURCE_ARCHIVE:-}" <<'PY'
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+log_path, report_path, exit_status, kdir, kernel, repo, source_archive = sys.argv[1:]
+text = Path(log_path).read_text(errors="replace")
+lines = text.splitlines()
+
+def marker_payload(marker):
+	result = []
+	for line in lines:
+		position = line.find(marker)
+		if position >= 0:
+			result.append(line[position + len(marker):].strip())
+	return result
+
+def parse_fields(payload):
+	fields = {}
+	for item in payload.split():
+		if "=" not in item:
+			continue
+		key, value = item.split("=", 1)
+		if key in fields:
+			raise ValueError("duplicate field: " + key)
+		fields[key] = value
+	return fields
+
+def sha256(path):
+	if not path or not os.path.isfile(path):
+		return None
+	digest = hashlib.sha256()
+	with open(path, "rb") as source:
+		for chunk in iter(lambda: source.read(1024 * 1024), b""):
+			digest.update(chunk)
+	return digest.hexdigest()
+
+errors = []
+summary_lines = marker_payload("LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS ")
+failure_lines = marker_payload("LIXNU_TEST_MEDIATION_IPI_PROGRESS_FAIL ")
+summary = {}
+if len(summary_lines) == 1:
+	try:
+		summary = parse_fields(summary_lines[0])
+	except ValueError as error:
+		errors.append(str(error))
+elif len(summary_lines) == 0:
+	errors.append("missing PASS marker")
+else:
+	errors.append("multiple PASS markers")
+
+snapshot_fields = {
+	"cpu", "preempt_count", "irqs_disabled", "hardirq",
+	"serving_softirq", "in_task", "softirq_pending", "rcu_watching",
+	"hardirq_stack_inuse", "stack_pointer",
+}
+boolean_fields = {
+	"irqs_disabled", "hardirq", "serving_softirq", "in_task",
+	"rcu_watching", "hardirq_stack_inuse",
+}
+snapshots = {}
+for payload in marker_payload("LIXNU_TEST_MEDIATION_IPI_SNAPSHOT "):
+	try:
+		fields = parse_fields(payload)
+		phase = fields.pop("phase", None)
+		if phase not in {"callback_entry", "callback_exit"}:
+			errors.append("unknown snapshot phase: " + str(phase))
+			continue
+		if phase in snapshots:
+			errors.append("duplicate snapshot phase: " + phase)
+			continue
+		missing = snapshot_fields - set(fields)
+		if missing:
+			errors.append(phase + " missing fields: " + ",".join(sorted(missing)))
+			continue
+		converted = {}
+		for key, value in fields.items():
+			if key in boolean_fields:
+				if value not in {"0", "1"}:
+					raise ValueError(phase + " invalid boolean " + key)
+				converted[key] = value == "1"
+			elif key in {"softirq_pending", "stack_pointer"}:
+				converted[key] = int(value, 0)
+			else:
+				converted[key] = int(value, 10)
+		snapshots[phase] = converted
+	except (ValueError, TypeError) as error:
+		errors.append(str(error))
+
+if set(snapshots) != {"callback_entry", "callback_exit"}:
+	errors.append("required callback entry/exit snapshots are incomplete")
+
+summary_required = {
+	"owner_cpu", "remote_cpu", "window_ns", "ipi_queued",
+	"callback_during", "completed_during", "callback_after",
+	"completed_after",
+}
+if summary_required - set(summary):
+	errors.append("PASS marker is missing summary fields")
+else:
+	for key in summary_required:
+		try:
+			summary[key] = int(summary[key], 10)
+		except ValueError:
+			errors.append("invalid summary integer: " + key)
+	if all(isinstance(summary.get(key), int) for key in summary_required):
+		if summary["owner_cpu"] == summary["remote_cpu"]:
+			errors.append("owner and remote CPUs are not distinct")
+		if summary["window_ns"] < 100000000:
+			errors.append("IRQ-off window is shorter than 100 ms")
+		for key, expected in {
+			"ipi_queued": 1,
+			"callback_during": 0,
+			"completed_during": 0,
+			"callback_after": 1,
+			"completed_after": 1,
+		}.items():
+			if summary[key] != expected:
+				errors.append("unexpected summary value: " + key)
+
+for phase, snapshot in snapshots.items():
+	if summary.get("owner_cpu") is not None and snapshot["cpu"] != summary["owner_cpu"]:
+		errors.append(phase + " ran on a CPU other than owner_cpu")
+	for key, expected in {
+		"irqs_disabled": True,
+		"hardirq": True,
+		"serving_softirq": False,
+		"in_task": False,
+		"rcu_watching": True,
+	}.items():
+		if snapshot.get(key) != expected:
+			errors.append(phase + " unexpected context value: " + key)
+
+powerdown = any("reboot: Power down" in line for line in lines)
+vm_pass_marker = any(
+	"LIXNU_TEST_MEDIATION_IPI_PROGRESS_VM_PASS" in line for line in lines
+)
+if not powerdown:
+	errors.append("missing Linux guest poweroff marker")
+if not vm_pass_marker:
+	errors.append("missing disposable VM pass marker")
+if int(exit_status) != 0:
+	errors.append("QEMU exit status was not zero")
+if failure_lines:
+	errors.append("kernel emitted an IPI progress FAIL marker")
+
+release_path = os.path.join(kdir, "include/config/kernel.release")
+kernel_release = Path(release_path).read_text().strip() if os.path.isfile(release_path) else None
+report = {
+	"schema": "lixnu-test-ipi-progress-v1",
+	"result": "pass" if not errors else "fail",
+	"execution": {
+		"guest": "disposable Linux x86_64 v6.12",
+		"accelerator": "QEMU TCG",
+		"qemu_exit_status": int(exit_status),
+		"linux_guest_poweroff": powerdown,
+		"kernel_release": kernel_release,
+	},
+	"summary": summary,
+	"snapshots": snapshots,
+	"inputs": {
+		"linux_source_archive_sha256": sha256(source_archive),
+		"kernel_config_sha256": sha256(os.path.join(kdir, ".config")),
+		"kernel_image_sha256": sha256(kernel),
+		"mediation_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/0002-lixnu-test-mediation.patch")),
+		"probe_source_sha256": sha256(os.path.join(repo, "tests/x86_64/kernel-ipi-progress/lixnu_ipi_progress_probe.c")),
+		"serial_log_sha256": sha256(log_path),
+	},
+	"checks": {
+		"disposable_vm_pass_marker": vm_pass_marker,
+		"callback_entry_and_exit_captured": set(snapshots) == {"callback_entry", "callback_exit"},
+		"callback_runs_in_hardirq_with_irqs_disabled": all(
+			snapshot.get("hardirq") is True and snapshot.get("irqs_disabled") is True
+			for snapshot in snapshots.values()
+		),
+		"linux_guest_poweroff_observed": powerdown,
+	},
+	"errors": errors,
+	"limitations": [
+		"Snapshots describe the normal Linux call-function IPI callback in a disposable QEMU TCG guest.",
+		"This does not exercise the TLB bridge, enter XNU, or establish host recovery or physical Intel/AMD support.",
+		"The stack pointer is a point sample, not a historical stack high-water, budget, or headroom measurement.",
+		"hardirq_stack_inuse is an observed Linux state flag, not proof of bridge-stack safety.",
+		"The shutdown marker is Linux guest poweroff, not XNU-initiated macOS shutdown.",
+	],
+}
+Path(report_path).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+PY
 if (( status != 0 )) || \
 	! grep -Fx 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_VM_PASS' "$stage/qemu.txt" >/dev/null || \
-	! grep -F 'reboot: Power down' "$stage/qemu.txt" >/dev/null; then
+	! grep -F 'reboot: Power down' "$stage/qemu.txt" >/dev/null || \
+	! python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))["result"] == "pass" else 1)' "$stage/ipi-progress-evidence.json"; then
 	cat "$stage/qemu.txt" >&2
 	echo "test-only Linux IPI progress VM failed (status $status)" >&2
 	exit 1
 fi
-grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_' "$stage/qemu.txt"
+grep -F 'LIXNU_TEST_MEDIATION_IPI_' "$stage/qemu.txt"

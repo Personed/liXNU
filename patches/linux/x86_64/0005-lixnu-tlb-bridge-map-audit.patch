@@ -20,7 +20,7 @@ diff --git a/arch/x86/kernel/lixnu_tlb_map_audit.c b/arch/x86/kernel/lixnu_tlb_m
 new file mode 100644
 --- /dev/null
 +++ b/arch/x86/kernel/lixnu_tlb_map_audit.c
-@@ -0,0 +1,425 @@
+@@ -0,0 +1,469 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Read-only page-table comparison fixture for the disposable Linux v6.12
@@ -270,6 +270,35 @@ new file mode 100644
 +	return still_matches ? -EINVAL : 0;
 +}
 +
++static int lixnu_map_audit_expect_user_rejected(
++		struct lixnu_map_audit_root *root, unsigned long address,
++		bool expected_rw, bool expected_exec)
++{
++	struct lixnu_map_audit_translation map;
++	unsigned long old[LIXNU_MAP_AUDIT_LEVELS];
++	bool still_matches;
++	int level;
++
++	if (lixnu_map_audit_walk(root->pgd, address, &map))
++		return -EINVAL;
++	for (level = 0; level < LIXNU_MAP_AUDIT_LEVELS; level++) {
++		if (!map.path[level])
++			return -EINVAL;
++	}
++	for (level = 0; level < LIXNU_MAP_AUDIT_LEVELS; level++) {
++		old[level] = READ_ONCE(*map.path[level]);
++		WRITE_ONCE(*map.path[level], old[level] | _PAGE_USER);
++	}
++	still_matches = lixnu_map_audit_pair_matches(init_mm.pgd, root->pgd,
++						     address, expected_rw,
++						     expected_exec);
++	for (level = 0; level < LIXNU_MAP_AUDIT_LEVELS; level++)
++		WRITE_ONCE(*map.path[level], old[level]);
++	return still_matches ? -EINVAL : 0;
++}
++
++void lixnu_tlb_map_audit_run(void);
++
 +void lixnu_tlb_map_audit_run(void)
 +{
 +	struct lixnu_map_audit_root synthetic = {};
@@ -386,23 +415,38 @@ new file mode 100644
 +
 +	error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 0,
 +						_PAGE_RW, false, true, false);
-+	if (!error)
-+		error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 0,
-+							_PAGE_NX, false, true, false);
-+	if (!error)
-+		error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 0,
-+							_PAGE_GLOBAL, true, true, false);
-+	if (!error)
-+		error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 1,
-+							_PAGE_RW, false, true, false);
-+	if (!error)
-+		error = lixnu_map_audit_expect_rejected(&synthetic, text_va, 2,
-+							_PAGE_NX, true, false, true);
-+	if (!error)
-+		error = lixnu_map_audit_expect_rejected(&synthetic, text_va, 2,
-+							_PAGE_USER, true, false, true);
 +	if (error) {
-+		failure = "negative_permission_fixtures";
++		failure = "negative_data_rw";
++		goto out;
++	}
++	error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 0,
++						_PAGE_NX, false, true, false);
++	if (error) {
++		failure = "negative_data_nx";
++		goto out;
++	}
++	error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 0,
++						_PAGE_GLOBAL, true, true, false);
++	if (error) {
++		failure = "negative_data_global";
++		goto out;
++	}
++	error = lixnu_map_audit_expect_rejected(&synthetic, data_va, 1,
++						_PAGE_RW, false, true, false);
++	if (error) {
++		failure = "negative_data_parent_rw";
++		goto out;
++	}
++	error = lixnu_map_audit_expect_rejected(&synthetic, text_va, 2,
++						_PAGE_NX, true, false, true);
++	if (error) {
++		failure = "negative_text_parent_nx";
++		goto out;
++	}
++	error = lixnu_map_audit_expect_user_rejected(&synthetic, text_va,
++						    false, true);
++	if (error) {
++		failure = "negative_text_user";
 +		goto out;
 +	}
 +

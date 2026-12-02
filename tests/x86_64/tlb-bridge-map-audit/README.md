@@ -15,9 +15,10 @@ stack guard is absent in both roots. Global-bit
 policy is separate: the Linux source bit is recorded but not required to
 match; the marker records the Linux G bit for the selected text and data leaves,
 and the synthetic leaf must have G clear. Negative checks alter leaf and
-ancestor RW, USER, and NX bits, set the synthetic leaf G bit, and map the guard
-page. Six permission mutations must fail the mapping comparator; a separate
-guard policy must reject the mapped guard before the synthetic tree is freed.
+ancestor RW/NX bits, enable effective USER access across the synthetic path,
+set the synthetic leaf G bit, and map the guard page. Six permission mutations
+must fail the mapping comparator; a separate guard policy must reject the
+mapped guard before the synthetic tree is freed.
 
 The test is limited to four-level paging with NX and without active memory
 encryption. Other profiles fail closed. Its init_mm reads cover only the

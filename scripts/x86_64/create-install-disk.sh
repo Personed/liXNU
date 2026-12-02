@@ -56,7 +56,7 @@ trap cleanup EXIT
 temporary_image="$temporary_dir/$output_name"
 qemu-img create -q -f qcow2 "$temporary_image" "${size_gib}G"
 chmod 600 -- "$temporary_image"
-if ! ln -- "$temporary_image" "$output_path"; then
+if ! ln -T -- "$temporary_image" "$output_path"; then
   printf 'ERROR: could not publish install disk without replacing a destination: %s\n' "$output_path" >&2
   exit 1
 fi

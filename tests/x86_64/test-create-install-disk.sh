@@ -16,7 +16,11 @@ set -Eeuo pipefail
 printf '%s %s\n' "$5" "$6" >>"$FAKE_QEMU_IMG_LOG"
 printf 'fake qcow2 %s\n' "$6" >"$5"
 if [[ -n "${FAKE_RACE_TARGET:-}" ]]; then
-  printf 'concurrent writer data\n' >"$FAKE_RACE_TARGET"
+  if [[ -n "${FAKE_RACE_SYMLINK_TARGET:-}" ]]; then
+    ln -s -- "$FAKE_RACE_SYMLINK_TARGET" "$FAKE_RACE_TARGET"
+  else
+    printf 'concurrent writer data\n' >"$FAKE_RACE_TARGET"
+  fi
 fi
 FAKE_QEMU_IMG
 chmod +x "$FAKE_BIN/qemu-img"
@@ -68,11 +72,27 @@ fi
 [[ "$(wc -l <"$FAKE_QEMU_IMG_LOG")" == 2 ]] \
   || { printf 'FAIL: race test did not reach atomic no-clobber publication\n' >&2; exit 1; }
 
+symlink_race_target="$TMP_DIR/vm/concurrent-symlink.qcow2"
+symlink_race_directory="$TMP_DIR/vm/concurrent-symlink-target"
+mkdir "$symlink_race_directory"
+if FAKE_RACE_TARGET="$symlink_race_target" \
+  FAKE_RACE_SYMLINK_TARGET="$symlink_race_directory" \
+  "$CREATE_DISK" "$symlink_race_target" 100 >"$TMP_DIR/symlink-race.log" 2>&1; then
+  printf 'FAIL: helper treated a concurrent symlink-to-directory as its destination\n' >&2
+  exit 1
+fi
+[[ -L "$symlink_race_target" && "$(readlink -- "$symlink_race_target")" == "$symlink_race_directory" ]] \
+  || { printf 'FAIL: concurrent symlink destination changed\n' >&2; exit 1; }
+[[ -z "$(find "$symlink_race_directory" -mindepth 1 -print -quit)" ]] \
+  || { printf 'FAIL: helper published the install disk inside a concurrent symlink target\n' >&2; exit 1; }
+[[ "$(wc -l <"$FAKE_QEMU_IMG_LOG")" == 3 ]] \
+  || { printf 'FAIL: symlink race test did not reach atomic no-clobber publication\n' >&2; exit 1; }
+
 if "$CREATE_DISK" "$TMP_DIR/vm/invalid.qcow2" 0 >"$TMP_DIR/invalid.log" 2>&1; then
   printf 'FAIL: helper accepted a zero-sized install disk\n' >&2
   exit 1
 fi
-[[ "$(wc -l <"$FAKE_QEMU_IMG_LOG")" == 2 ]] \
+[[ "$(wc -l <"$FAKE_QEMU_IMG_LOG")" == 3 ]] \
   || { printf 'FAIL: qemu-img ran for an invalid size\n' >&2; exit 1; }
 
-printf 'PASS: install disk creation is private and does not overwrite files, symlinks, or concurrent destinations\n'
+printf 'PASS: private install disk creation rejects existing and concurrent file or symlink destinations\n'

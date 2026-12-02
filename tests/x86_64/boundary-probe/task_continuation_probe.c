@@ -1267,6 +1267,7 @@ int bp_task_continuation_probe_run(unsigned int owner_cpu,
 	mutex_unlock(&bp_continuation_run_lock);
 	cpus_read_unlock();
 	if (!ret)
-		pr_info("x86-boundary-probe: task-stack continuation immediate/delayed/timeout/cancel passed; same-CPU contention rejected; reply generation and request IDs checked\n");
+		pr_info("x86-boundary-probe: task-stack continuation matrix passed owner_cpu=%u immediate_responder_cpu=%u; immediate/delayed/timeout/cancel passed; same-CPU contention rejected; reply generation and request IDs checked\n",
+			owner_cpu, immediate_responder_cpu);
 	return ret;
 }

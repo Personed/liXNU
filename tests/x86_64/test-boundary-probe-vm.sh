@@ -222,8 +222,16 @@ run_probe_vm() {
     echo "disposable VM did not report the boundary-probe success marker ($accel)" >&2
     exit 1
   }
-  grep -Fq 'X86_FKI_TASK_CONTINUATION_PASS' "$log" || {
-    echo "disposable VM did not report the task-continuation success marker ($accel)" >&2
+  grep -Fq 'X86_FKI_TASK_CONTINUATION_PASS owner_cpu=0 immediate_responder_cpu=1' "$log" || {
+    echo "disposable VM did not report the owner-vCPU-0 continuation matrix pass ($accel)" >&2
+    exit 1
+  }
+  grep -Fq 'X86_FKI_TASK_CONTINUATION_PASS owner_cpu=1 immediate_responder_cpu=0' "$log" || {
+    echo "disposable VM did not report the owner-vCPU-1 continuation matrix pass ($accel)" >&2
+    exit 1
+  }
+  grep -Fq 'X86_FKI_TASK_CONTINUATION_MATRIX_PASS' "$log" || {
+    echo "disposable VM did not report the complete task-continuation matrix ($accel)" >&2
     exit 1
   }
   for vcpu in 0 1; do

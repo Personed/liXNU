@@ -1772,7 +1772,9 @@
         "uri",
         "sha256",
         "expected_gate",
-        "observed_gate"
+        "observed_gate",
+        "result_evidence",
+        "runtime_gate_evidence"
       ],
       "properties": {
         "record_id": {
@@ -1825,6 +1827,18 @@
         },
         "observed_gate": {
           "type": "string"
+        },
+        "result_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "runtime_gate_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
         }
       },
       "allOf": [
@@ -1859,6 +1873,32 @@
               },
               "observed_gate": {
                 "minLength": 1
+              },
+              "result_evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "runtime_gate_rejected"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "runtime_gate_evidence": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/runtimeGateEvidence"
+                }
               }
             }
           }
@@ -1948,12 +1988,6 @@
                       "status": {
                         "const": "confirmed"
                       },
-                      "same_vendor_confirmed": {
-                        "const": true
-                      },
-                      "both_physical_confirmed": {
-                        "const": true
-                      },
                       "only_declared_dimension_varied": {
                         "const": true
                       },
@@ -1970,7 +2004,77 @@
               "rationale": {
                 "minLength": 1
               }
-            }
+            },
+            "oneOf": [
+              {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "upper_passing_record",
+                  "lower_rejected_record",
+                  "comparison"
+                ]
+              },
+              {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "upper_passing_record",
+                  "lower_rejected_record",
+                  "comparison"
+                ]
+              }
+            ]
           }
         },
         {
@@ -2293,13 +2397,10 @@
         "status",
         "reviewer_role",
         "independent_of_executor",
-        "upper_record_sha256",
-        "lower_record_sha256",
-        "same_vendor_confirmed",
-        "both_physical_confirmed",
         "only_declared_dimension_varied",
         "expected_gate_matches_observed",
-        "evidence"
+        "evidence",
+        "vendor"
       ],
       "properties": {
         "status": {
@@ -2315,26 +2416,6 @@
         "independent_of_executor": {
           "type": "boolean"
         },
-        "upper_record_sha256": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^[a-fA-F0-9]{64}$"
-        },
-        "lower_record_sha256": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^[a-fA-F0-9]{64}$"
-        },
-        "same_vendor_confirmed": {
-          "type": "boolean"
-        },
-        "both_physical_confirmed": {
-          "type": "boolean"
-        },
         "only_declared_dimension_varied": {
           "type": "boolean"
         },
@@ -2346,6 +2427,12 @@
           "items": {
             "$ref": "#/$defs/evidenceRef"
           }
+        },
+        "vendor": {
+          "enum": [
+            "intel",
+            "amd"
+          ]
         }
       },
       "allOf": [
@@ -2366,20 +2453,6 @@
                 "minLength": 1
               },
               "independent_of_executor": {
-                "const": true
-              },
-              "upper_record_sha256": {
-                "type": "string",
-                "pattern": "^[a-fA-F0-9]{64}$"
-              },
-              "lower_record_sha256": {
-                "type": "string",
-                "pattern": "^[a-fA-F0-9]{64}$"
-              },
-              "same_vendor_confirmed": {
-                "const": true
-              },
-              "both_physical_confirmed": {
                 "const": true
               },
               "only_declared_dimension_varied": {
@@ -2507,6 +2580,20 @@
               "lower_measurement": {
                 "$ref": "#/$defs/linuxKernelFloorMeasurement"
               }
+            }
+          }
+        }
+      ]
+    },
+    "runtimeGateEvidence": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/evidenceRef"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "stage_log"
             }
           }
         }

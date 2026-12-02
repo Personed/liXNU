@@ -71,7 +71,7 @@ the steps that the normal stub supplies:
 | `cld` and `orig_ax` | `cld` is unconditional; the stub pushes `-1` for `orig_ax` before `error_entry()`. | Execute `cld` and construct the complete Linux `pt_regs` with `orig_ax=-1`; keep the shim's hardware frame separate. |
 | CPL0 `error_entry()` | After saving/clearing GPRs, the kernel-mode path does not `swapgs`, switch CR3, enter IBRS, or run the user-return untraining sequence. It does execute `FENCE_SWAPGS_KERNEL_ENTRY`, `CALL_DEPTH_ACCOUNT`, and `VALIDATE_UNRET_END` before returning the register-frame pointer ([`entry_64.S`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S#L1034-L1060)). | Restore and validate Linux state before C; explicitly reproduce each active alternative below or prove an equivalent sequence for the pinned profile. |
 | `FENCE_SWAPGS_KERNEL_ENTRY` | The alternative emits `lfence` only when runtime `X86_FEATURE_FENCE_SWAPGS_KERNEL` is active ([`calling.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/calling.h#L362-L367)). | Record the runtime feature and show the matching bridge instruction sequence; `CPU_MITIGATIONS=y` alone does not establish the patched alternative. |
-| `CALL_DEPTH_ACCOUNT` | Active only when `CONFIG_MITIGATION_CALL_DEPTH_TRACKING=y` and runtime `X86_FEATURE_CALL_DEPTH` is active ([`nospec-branch.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/nospec-branch.h#L311-L316)). The marker-only #422 config has the Kconfig symbol enabled but does not log that runtime feature. | Log both gates and the per-CPU call-depth value before and after the wrapper; prove the direct call and return leave the counter balanced. |
+| `CALL_DEPTH_ACCOUNT` | `CALL_DEPTH_ACCOUNT` expands to `INCREMENT_CALL_DEPTH` only when `CONFIG_MITIGATION_CALL_DEPTH_TRACKING=y` and runtime `X86_FEATURE_CALL_DEPTH` is active ([account macro](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/nospec-branch.h#L311-L316), [state transform](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/nospec-branch.h#L94-L103)). In v6.12 the transform applies `sarq $5` to `pcpu_hot.call_depth`: an arithmetic right shift of the call-depth history state, not a conventional integer increment. The marker-only #422 config has Kconfig enabled but does not record the runtime gate. The artificial `iretq` return does not undo the entry transform, and the direct wrapper path does not use `error_return`. | Record both gates, the effective `x86_return_thunk` target, and final disassembly for the entry transform, wrapper callsite, callthunks, and return thunk ([`retpoline.S`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/lib/retpoline.S#L338-L365)). Capture `pcpu_hot.call_depth` at worker baseline, after the entry transform, after wrapper return, and when the worker resumes in Linux after the shim return. Derive expected state from the pinned source and binary; a same-profile native CPL0 IPI is a useful control. Do not require naive pre/post equality or assume `iretq` reverses the transform. Fail closed if the gate, thunk target, or state transition is unknown. |
 | `VALIDATE_UNRET_END` and returns | The validation macro is an objtool annotation plus `nop` when `CONFIG_NOINSTR_VALIDATION` and `CONFIG_MITIGATION_UNRET_ENTRY` or `CONFIG_MITIGATION_SRSO` are enabled ([`nospec-branch.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/nospec-branch.h#L204-L210)). The #422 report records UNRET and SRSO, but not `CONFIG_NOINSTR_VALIDATION`; its profile also has `MITIGATION_RETHUNK=y`, which routes the stock `RET` sequence through the return thunk ([`linkage.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/linkage.h#L43-L50)). | Record `CONFIG_NOINSTR_VALIDATION`, inspect the linked bridge/trampoline disassembly under the exact profile, and verify the C return plus custom IRET path rather than assuming the stock `error_return` sequence. |
 
 These exclusions narrow the candidate path, but do not approve a direct
@@ -288,10 +288,49 @@ For the direct call, the bridge invokes the selected wrapper as
 `di` value remains in `regs->di`; it is not the live `%rdi` call argument.
 Let `saved_task_rsp` be the captured Linux worker RSP. Choose
 `regs_base = ALIGN_DOWN(saved_task_rsp - sizeof(struct pt_regs), 16)` so
-the frame ends no higher than `saved_task_rsp`; reserve the complete
-wrapper stack budget below `regs_base`. Before arming, assert both regions
-stay inside the task-stack bounds. The current design has not derived a
-numeric maximum wrapper/callback stack budget.
+the frame ends no higher than `saved_task_rsp`; reserve the wrapper frames that execute on the task stack below `regs_base`. Before arming, assert both the `pt_regs` region and every task-stack frame stay inside the task-stack bounds.
+
+### Separate stack budgets and measurements
+
+The Linux v6.12 sysvec path uses more than one stack. The outer wrapper and
+`irqentry_enter()` begin on the worker's Linux task stack. When kernel-mode
+`pt_regs` arrive with `hardirq_stack_inuse == false`,
+`run_sysvec_on_irqstack_cond()` moves the sysvec body to the per-CPU hardirq
+stack; `irq_enter_rcu()`, the handler/CSD callback, and `irq_exit_rcu()`
+run there before the wrapper returns to the task stack
+([`idtentry.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/idtentry.h#L248-L265),
+[`irq_stack.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/irq_stack.h#L132-L152),
+[sysvec stack path](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/irq_stack.h#L169-L182)).
+The bridge-specific build must confirm this exact stack selection; if the
+pinned configuration changes it, revise the contract before arming.
+
+| Stack | Frames that must fit | Required measurement |
+| --- | --- | --- |
+| Linux task stack | The synthetic `pt_regs`, alignment/padding, SysV return address, and the wrapper/`irqentry_enter()` frames before the hardirq-stack switch and after return. | Record `THREAD_SIZE`, task-stack bounds, peak use, and minimum headroom. |
+| Linux per-CPU hardirq stack | The sysvec body, `irq_enter_rcu()`, handler/CSD callback, `irq_exit_rcu()`, and any additional work allowed by the selected profile. | Record `IRQ_STACK_SIZE`, hardirq-stack bounds, peak use, and minimum headroom independently of the task stack. |
+| Shared bridge stack | The assembly bridge and exit-trampoline frames used while changing roots; control-record storage is pinned data, not stack space. | Record bounds, peak use, canary/high-water result, and minimum headroom. |
+| Shim stack | The synthetic worker frames, hardware IPI frame, saved registers, and shim exit path. | Record bounds, peak use, canary/high-water result, and minimum headroom separately from the bridge stack. |
+
+For the exact bridge profile, inspect the final `vmlinux` disassembly and
+compiler stack-usage artifacts, and measure canary/high-water use on each
+stack during the complete positive path. Publish the effective bounds and
+sizes, peak use, and remaining headroom separately; a combined total does
+not close any individual stack budget. Until the bridge-specific build and
+measurements exist, the numeric maximum budget for every stack remains
+unresolved and x86 stays fail-closed.
+
+### Control-record offsets must be generated from C
+
+The design does not assign numeric assembly offsets to the bridge control
+record because its C layout has not been implemented or reviewed. Define the
+record once in C, generate assembly constants from `offsetof()` through the
+pinned kernel's `asm-offsets` build, and make the assembly consume only
+those generated constants. Add compile-time checks for record size, alignment,
+member widths, and any fixed layout invariants; make the build fail if the
+generated offsets are stale or the architecture/pointer-width assumptions
+change. Preserve the generated offsets and bridge-specific build identity
+with the disassembly and runtime evidence. Handwritten or guessed control-
+record offsets are not acceptable.
 
 With the frame at `[regs_base, regs_base + 168)`, use
 `%rsp = regs_base` at the call site: `%rsp % 16 == 0` before `call`,

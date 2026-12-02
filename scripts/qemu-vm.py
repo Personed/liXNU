@@ -174,6 +174,19 @@ def build_command(args):
     return command
 
 
+
+def paths_refer_to_same_file(path, other):
+    try:
+        if path.samefile(other):
+            return True
+    except FileNotFoundError:
+        pass
+    return (
+        os.path.normcase(str(path.resolve(strict=False)))
+        == os.path.normcase(str(other.resolve(strict=False)))
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("disk", type=existing_file, help="ARM64 Linux VM disk")
@@ -206,6 +219,18 @@ def main():
     for index, path in enumerate(files):
         if any(path.samefile(other) for other in files[:index]):
             parser.error("the disk, firmware images and installer must be separate files")
+
+    if args.serial_log:
+        serial_log = Path(args.serial_log)
+        try:
+            if serial_log.is_dir():
+                parser.error("--serial-log must name a file, not a directory")
+            if any(paths_refer_to_same_file(serial_log, path) for path in files):
+                parser.error(
+                    "--serial-log must not refer to the disk, firmware images, or installer"
+                )
+        except (OSError, RuntimeError) as error:
+            parser.error(f"cannot safely validate --serial-log destination: {error}")
 
     try:
         command = build_command(args)

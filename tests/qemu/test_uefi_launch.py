@@ -246,6 +246,7 @@ class UefiLaunchTest(unittest.TestCase):
             vm_dir = Path(directory)
             disk = vm_dir / "guest.qcow2"
             firmware_vars = vm_dir / "guest-vars.fd"
+            serial_log = vm_dir / "guest-serial.log"
             subprocess.run(
                 ["qemu-img", "create", "-q", "-f", "qcow2", str(disk), "1G"],
                 timeout=30,
@@ -260,6 +261,7 @@ class UefiLaunchTest(unittest.TestCase):
                 "--qemu", qemu_binary,
                 "--firmware-code", str(firmware_code),
                 "--firmware-vars", str(firmware_vars),
+                "--serial-log", str(serial_log),
                 "--memory", "1024",
                 "--cpus", "1",
             ]
@@ -294,17 +296,24 @@ class UefiLaunchTest(unittest.TestCase):
                     if qemu.poll() is None:
                         qemu.kill()
                     output, _ = qemu.communicate(timeout=10)
+            serial_output = (
+                serial_log.read_text(errors="replace") if serial_log.is_file() else ""
+            )
+            combined_output = (output or "") + serial_output
             if not timed_out:
-                self.fail(f"QEMU exited before the UEFI guest could be stopped ({qemu.returncode}):\n{output}")
-            self.assertIsNotNone(qemu.returncode, output)
+                self.fail(
+                    f"QEMU exited before the UEFI guest could be stopped "
+                    f"({qemu.returncode}):\\n{combined_output}"
+                )
+            self.assertIsNotNone(qemu.returncode, combined_output)
             if os.name != "nt":
-                self.assertEqual(qemu.returncode, 0, output)
+                self.assertEqual(qemu.returncode, 0, combined_output)
             self.assertIn(
                 "UEFI Interactive Shell",
-                output,
+                combined_output,
                 "QEMU serial output did not show the UEFI shell "
                 f"(code={firmware_code}, vars={firmware_vars_template}, "
-                f"exit={qemu.returncode}):\\n{output}",
+                f"exit={qemu.returncode}):\\n{combined_output}",
             )
             if graphical:
                 self.assertTrue(window_found, "visible QEMU top-level window did not appear in Xvfb:\n" + window_output)

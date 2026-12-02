@@ -216,6 +216,24 @@ through QEMU's E1000 device.
 
 ## Boot sequence and run record
 
+Start from the versioned [record template](x86_64-amd-qemu-kvm-first-boot-record-v1.template.json)
+and check it against the [record schema](x86_64-amd-qemu-kvm-first-boot-record-v1.schema.json):
+
+```sh
+cp docs/x86_64-amd-qemu-kvm-first-boot-record-v1.template.json \
+  "$VM_DIR/amd-tahoe-first-boot.json"
+```
+
+Fill every host, guest, artifact, and stage field as the run proceeds. Keep
+`acceptance.status` as `pending` until the guest reaches the target build and
+all listed shutdown and host-integrity stages pass. It may be marked `accepted`
+only for confirmed AMD bare metal with AMD-V, accessible `/dev/kvm`, QEMU 10 or
+newer, `ACCEL=kvm`, and Tahoe `26.7.3` / `25G342`. The schema rejects an
+accepted record for TCG, a virtualized host, another CPU vendor, a different
+guest build, or an incomplete boot/shutdown sequence. Schema validation checks
+record consistency; it does not independently prove that the hardware or
+evidence is genuine.
+
 Record each stage independently:
 
 1. `--check` prints `Preflight OK` for QEMU/KVM and both image files.

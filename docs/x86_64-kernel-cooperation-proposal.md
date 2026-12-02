@@ -214,6 +214,19 @@ does not test `native_flush_tlb_multi()`, keep a Linux service path active
 under XNU, or prove progress for a ceded CPU. The Linux progress gate remains
 open.
 
+PRs [#410](https://github.com/Personed/liXNU/pull/410) and
+[#413](https://github.com/Personed/liXNU/pull/413) add user-mm TLB cases to
+the disposable Linux v6.12/QEMU TCG probes. Run
+[#46801926593](https://github.com/Personed/liXNU/actions/runs/46801926593)
+passed `mprotect(PROT_NONE)` (`freed_tables=0`) and a touched 4 MiB `munmap()`
+(`freed_tables=1`) in both owner/target vCPU directions, 0→1 and 1→0. All
+four records observed `CALL_FUNCTION_SINGLE_VECTOR` (`0xfb`) and completed
+after the target restored interrupts; the kernel-range case, module unload,
+and guest shutdown also passed. This establishes direction coverage for
+these test-only Linux paths. It does not implement the proposed service or
+quiescence mechanism, and does not prove IPI/TLB progress while XNU owns a
+CPU. The ceded-CPU progress gate remains open.
+
 ## Decision requested by this proposal
 
 Review whether a version-pinned Linux cooperation layer with single-CPU

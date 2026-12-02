@@ -33,7 +33,9 @@ PR [#403](https://github.com/Personed/liXNU/pull/403) adds a read-only audit of 
 
 PR [#404](https://github.com/Personed/liXNU/pull/404)'s [Linux 6.12 QEMU run #46774051077](https://github.com/Personed/liXNU/actions/runs/46774051077) passed a separate generic call-function probe: an asynchronous callback queued while the target CPU masked local interrupts for about 100 ms and completed after interrupt restoration. It did not issue a TLB shootdown or run under XNU ownership, so it does not close the IPI/TLB progress gate. The detailed runner and guest profile is recorded in [`portability-validation.md`](portability-validation.md).
 
-The probe therefore does not change the decision above. The next gate is evidence for a supported kernel-cooperation interface with production ownership guarantees, or a reviewed change of architecture toward deeper XNU paravirtualization or virtualization. The test-only hooks remain test-only.
+PRs [#410](https://github.com/Personed/liXNU/pull/410) and [#413](https://github.com/Personed/liXNU/pull/413) subsequently added TLB-specific probes in a disposable Linux 6.12/QEMU TCG guest. Run [#46801926593](https://github.com/Personed/liXNU/actions/runs/46801926593) passed `mprotect(PROT_NONE)` (`freed_tables=0`) and a touched 4 MiB `munmap()` (`freed_tables=1`) with owner/target vCPUs 0→1 and 1→0. All four records observed `CALL_FUNCTION_SINGLE_VECTOR` (`0xfb`) and completed after the target restored interrupts; the kernel-range case, module unload, and guest shutdown also passed. This establishes direction coverage for those test-only Linux paths. It does not establish a production callback route or TLB service while XNU owns a CPU, host-state preservation, XNU entry/return, CPU-hotplug safety, target-source compatibility, or physical Intel/AMD behavior.
+
+These probes add bounded test evidence without changing the decision above. The next gate is evidence for a supported kernel-cooperation interface with production ownership guarantees, or a reviewed change of architecture toward deeper XNU paravirtualization or virtualization. The test-only hooks remain test-only.
 
 ## Enabler mapping, without selecting one
 

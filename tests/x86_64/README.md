@@ -188,7 +188,7 @@ and lists the Tahoe artifact and ABI evidence still required before any XNU hand
 as validation objects without linking them into `xnu.ko`; on x86_64 `macho_rebase()` returns `-EOPNOTSUPP` rather than
 simulating PAC signing. `build-xnu-main.sh KDIR` remains a diagnostic probe and currently exposes AArch64-specific
 assumptions in `xnu_main.c`; it is not yet an x86_64 pass condition. The x86_64 fail-closed XNU target rejects CPUs
-that lack the documented feature floor before reaching its world-switch refusal. The native port must keep XNU execution
+that lack the documented feature floor before reaching its world-switch refusal; that gate tests refusal behavior only and is not a measured physical support minimum. Use the physical boundary procedure below to establish any claimed floor. The native port must keep XNU execution
 capability disabled until its context switch, memory isolation and exception paths are implemented.
 
 `tools/dev/x86_64/xnu-macho-inspect` is a host-side read-only inspector for a candidate `kernel.development` artifact.

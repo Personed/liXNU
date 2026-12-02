@@ -146,6 +146,13 @@ Server 2025, and Intel macOS. Each boot reached PureDarwin userland, guest halt,
 unload, Linux power-off, and QEMU exit 0. This is hosted-VM evidence for that tested
 pre-merge integration, not an exact-head run of current `main` or physical-PC evidence.
 
+The current workflow no longer repeats the full guest boot on `windows-2025`:
+run [#46896350908](https://github.com/Personed/liXNU/actions/runs/46896350908)
+timed out after 5,400 seconds without serial output. The Windows job still records
+host memory and validates the TCG RSS/manifest inputs. Full guest boots remain required on Ubuntu, macOS, and the pinned QEMU 11.1
+Linux job; the earlier Windows runs above remain historical hosted-VM results for
+their recorded revisions.
+
 Run #184 artifacts: [guest inputs](https://github.com/Personed/xnulinux/actions/runs/46000976799/artifacts/15204110848),
 [disk](https://github.com/Personed/xnulinux/actions/runs/46000976799/artifacts/15202357394),
 [Ubuntu log](https://github.com/Personed/xnulinux/actions/runs/46000976799/artifacts/15203931172),

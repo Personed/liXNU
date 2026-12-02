@@ -30,12 +30,13 @@ publishing the marker. The marker proves that the matching callback was queued
 and an IPI send was attempted; it does not prove delivery. The remote vCPU
 starts its measured IRQ-off window only after observing the marker, so service
 of a pending TLB IPI after that 100 ms window is the expected path. After
-restoring interrupts, the probe allows up to 30 seconds for the callback,
-`vfree()`, and worker completion to run, absorbing delayed QEMU host scheduling
-without weakening the measured IRQ-off interval. A longer delay fails the test
-conservatively. Precondition and marker waits remain bounded at 5 seconds, the
-owner has a 90-second overall completion limit, and the QEMU harness has a
-180-second external timeout.
+restoring interrupts, the remote worker waits up to 30 seconds for `vfree()`
+completion. After `vfree()` returns, the owner waits up to a separate 30 seconds
+for the worker to finish. These bounds absorb delayed QEMU host scheduling
+without weakening the measured IRQ-off interval; exceeding either one fails the
+test conservatively. Precondition, marker, and abort-cleanup waits remain
+bounded at 5 seconds, the owner has a 90-second overall completion limit, and
+the QEMU harness has a 180-second external timeout.
 
 The workflow reports the QEMU host and guest profile separately: GitHub
 Actions Ubuntu 24.04, QEMU `q35`/TCG, CPU `max,+hypervisor`, two vCPUs, and 1

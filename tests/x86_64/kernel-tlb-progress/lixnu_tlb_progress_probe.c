@@ -153,7 +153,7 @@ static void lixnu_tlb_abort_remote(struct lixnu_tlb_progress_probe *probe)
 	atomic_set(&probe->abort, 1);
 	complete_all(&probe->remote_start);
 	if (!wait_for_completion_timeout(&probe->remote_done,
-					 msecs_to_jiffies(TLB_COMPLETION_TIMEOUT_MS))) {
+					 msecs_to_jiffies(TLB_WORKER_TIMEOUT_MS))) {
 		probe->workers_safe_to_unload = 0;
 		return;
 	}

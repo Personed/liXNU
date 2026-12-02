@@ -241,16 +241,20 @@ the x86_64 parser job. No Tahoe artifact has yet been confirmed against this sub
 
 ### Establishing CPU, RAM, and Linux kernel floors
 
-Measure Intel and AMD separately on physical PCs. Start with a complete passing profile and vary one limit at a time
-while holding the other recorded inputs constant. Report the lowest passing point and the nearest tested lower point
-that fails at a documented, expected gate. If a boundary has not been bracketed, mark its minimum as **not
-established**. CPU generations can change multiple flags and topology together; if tested processors do not isolate a feature difference, record the complete host profiles and leave a generalized CPU floor unestablished. CI and virtual-machine results do not establish physical minimums.
+Measure Intel and AMD separately on physical PCs. For each claimed floor, the upper point must pass the
+complete native hosted-XNU route to the Tahoe desktop, including shutdown and host-integrity checks; the nearest
+tested lower point must fail at the relevant documented compatibility or resource gate. Vary one limit at a time
+while holding the other recorded inputs constant where the hardware permits. If CPU features/topology or memory
+visibility change together, record the complete profiles and leave a generalized floor unestablished. The
+fail-closed stub's refusal, a build-only result, or a QEMU/virtual-machine result never establishes a native physical
+floor. If a boundary has not been bracketed, mark its minimum as **not established**. CI and virtual-machine results
+do not establish physical minimums.
 
 | Floor | Evidence to record |
 | --- | --- |
-| CPU | Vendor, model, family/model/stepping, microcode, socket/core/thread counts, page size, and the complete CPU feature set. State the lowest passing feature set and the nearest tested lower set rejected by the documented fail-closed gate. |
-| RAM | Physical `MemTotal` and `MemAvailable` before artifact preparation and at boot; the FKI reservation/carve-out size and ownership; and the lowest passing and nearest failing physical-memory levels. Keep total host RAM, available RAM, and XNU-managed memory distinct. |
-| Linux kernel | Distribution, exact release, matching headers and their provenance, kernel `.config` hash, compiler/Kbuild version, page size, and relevant config symbols. State the oldest passing release and nearest tested lower release rejected at a documented build or runtime gate. |
+| CPU | Vendor, model, family/model/stepping, microcode, socket/core/thread counts, page size, and the complete CPU feature set. Establish a CPU floor only from a full physical native hosted-XNU pass and a lower physical CPU profile rejected at XNU's compatibility gate; the fail-closed stub's refusal never establishes an accepted floor. |
+| RAM | Installed DIMM capacity from hardware/firmware when available; Linux `MemTotal` and `MemAvailable` before artifact preparation and at boot; any `mem=` limit or firmware reservation; and the FKI carve-out size/ownership plus XNU-managed memory. Report installed RAM separately from memory visible and available to Linux. |
+| Linux kernel | Distribution, exact release, source/header provenance, kernel `.config` hash, compiler/Kbuild version, page size, and relevant config symbols. Keep the build floor separate from the runtime floor: an older-version build failure establishes only a build floor; a runtime floor requires the full native route on the oldest passing release and a lower tested release rejected at the expected runtime gate. |
 
 For each boundary run, retain the CPU and memory report, kernel/config provenance, XNU and FKI build identifiers,
 boot-stage logs, module load/unload results, the hosted macOS shutdown request, and the final Linux host state. A crash,

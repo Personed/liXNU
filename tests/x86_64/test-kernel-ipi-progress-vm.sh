@@ -83,7 +83,7 @@ chmod 0755 "$stage/rootfs/init"
 
 set +e
 timeout --kill-after=20 180 qemu-system-x86_64 -machine q35 -accel tcg \
-	-cpu max,+hypervisor -smp 2 -m 1024 -kernel "$kernel" \
+	-cpu max,+hypervisor -smp 3 -m 1024 -kernel "$kernel" \
 	-initrd "$stage/initrd.gz" \
 	-append 'console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 no5lvl' \
 	-display none -serial stdio -monitor none -no-reboot \
@@ -195,9 +195,9 @@ if set(snapshots) != required_snapshots:
 	errors.append("required owner and callback snapshots are incomplete")
 
 summary_required = {
-	"owner_cpu", "owner_pid", "remote_cpu", "window_ns", "ipi_queued",
+	"owner_cpu", "owner_pid", "remote_cpu", "observer_cpu", "window_ns", "ipi_queued",
 	"callback_during", "completed_during", "callback_after",
-	"completed_after",
+	"completed_after", "many_callback_owner", "many_callback_observer",
 }
 if summary_required - set(summary):
 	errors.append("PASS marker is missing summary fields")
@@ -221,6 +221,119 @@ else:
 		}.items():
 			if summary[key] != expected:
 				errors.append("unexpected summary value: " + key)
+		if summary["observer_cpu"] in {summary["owner_cpu"], summary["remote_cpu"]}:
+			errors.append("observer CPU is not distinct from owner and remote CPUs")
+		if summary["many_callback_owner"] != 1 or summary["many_callback_observer"] != 1:
+			errors.append("generic call-function callbacks did not reach both remote targets")
+
+wrapper_reports = {}
+for payload in marker_payload("LIXNU_TEST_MEDIATION_IPI_WRAPPER_REPORT "):
+	try:
+		fields = parse_fields(payload)
+		cpu = int(fields["cpu"], 10)
+		if cpu in wrapper_reports:
+			errors.append("duplicate wrapper report for CPU " + str(cpu))
+			continue
+		report = {key: int(value, 10) for key, value in fields.items()}
+		wrapper_reports[cpu] = report
+	except (KeyError, ValueError) as error:
+		errors.append("invalid wrapper report: " + str(error))
+
+wrapper_snapshots = {}
+wrapper_boolean_fields = {
+	"irqs_disabled", "hardirq", "serving_softirq", "in_task", "in_nmi",
+	"rcu_watching", "hardirq_stack_inuse", "lockdep_configured", "complete",
+}
+wrapper_integer_fields = {
+	"event", "cpu", "vector", "task_pid", "preempt_count",
+	"softirq_pending", "rcu_preempt_depth", "lockdep_hardirq_context",
+	"lockdep_softirq_context", "lockdep_hardirqs_enabled",
+	"lockdep_softirqs_enabled", "stack_pointer",
+}
+for payload in marker_payload("LIXNU_TEST_MEDIATION_IPI_WRAPPER "):
+	try:
+		fields = parse_fields(payload)
+		phase = fields.pop("phase", None)
+		if phase not in {"entry", "exit"}:
+			raise ValueError("unknown wrapper phase")
+		missing = wrapper_integer_fields.union(wrapper_boolean_fields) - set(fields)
+		if missing:
+			raise ValueError("missing fields: " + ",".join(sorted(missing)))
+		converted = {}
+		for key, value in fields.items():
+			if key in wrapper_boolean_fields:
+				if value not in {"0", "1"}:
+					raise ValueError("invalid boolean " + key)
+				converted[key] = value == "1"
+			elif key == "softirq_pending" or key == "stack_pointer":
+				converted[key] = int(value, 0)
+			else:
+				converted[key] = int(value, 10)
+		key = (converted["cpu"], converted["event"])
+		if key not in wrapper_snapshots:
+			wrapper_snapshots[key] = {}
+		if phase in wrapper_snapshots[key]:
+			raise ValueError("duplicate wrapper snapshot")
+		wrapper_snapshots[key][phase] = converted
+	except (KeyError, ValueError) as error:
+		errors.append("invalid wrapper snapshot: " + str(error))
+
+wrapper_events = []
+for (cpu, event_index), phases in sorted(wrapper_snapshots.items()):
+	if set(phases) != {"entry", "exit"}:
+		errors.append("wrapper event is missing entry or exit snapshot")
+		continue
+	entry, exit_snapshot = phases["entry"], phases["exit"]
+	if entry["complete"] is not True or exit_snapshot["complete"] is not True:
+		errors.append("wrapper event was not completed")
+	for key in (
+		"cpu", "vector", "task_pid", "preempt_count", "irqs_disabled",
+		"hardirq", "serving_softirq", "in_task", "in_nmi", "rcu_watching",
+		"hardirq_stack_inuse", "rcu_preempt_depth",
+		"lockdep_hardirq_context", "lockdep_softirq_context",
+		"lockdep_hardirqs_enabled", "lockdep_softirqs_enabled",
+	):
+		if entry.get(key) != exit_snapshot.get(key):
+			errors.append("wrapper context did not return to its entry state: " + key)
+	for snapshot in (entry, exit_snapshot):
+		for key, expected in {
+			"irqs_disabled": True, "hardirq": True,
+			"serving_softirq": False, "in_task": False, "in_nmi": False,
+			"rcu_watching": True, "hardirq_stack_inuse": False,
+		}.items():
+			if snapshot.get(key) != expected:
+				errors.append("wrapper boundary has unexpected context: " + key)
+		if snapshot.get("lockdep_configured") and (
+				snapshot.get("lockdep_hardirq_context", 0) < 1 or
+				snapshot.get("lockdep_hardirqs_enabled") is not False):
+			errors.append("lockdep did not report hardirq entry state")
+	wrapper_events.append({"cpu": cpu, "event": event_index,
+			       "entry": entry, "exit": exit_snapshot})
+
+expected_wrapper_vectors = {
+	int(summary.get("owner_cpu", -1)): [251, 252],
+	int(summary.get("observer_cpu", -1)): [252],
+}
+for cpu, expected_vectors in expected_wrapper_vectors.items():
+	report = wrapper_reports.get(cpu)
+	if report is None:
+		errors.append("missing wrapper report for CPU " + str(cpu))
+		continue
+	if report.get("overflow") != 0:
+		errors.append("wrapper event buffer overflowed on CPU " + str(cpu))
+	if report.get("count") != len(expected_vectors):
+		errors.append("unexpected wrapper event count on CPU " + str(cpu))
+	actual_vectors = [event["entry"]["vector"] for event in wrapper_events if event["cpu"] == cpu]
+	if actual_vectors != expected_vectors:
+		errors.append("unexpected wrapper vector sequence on CPU " + str(cpu))
+	if report.get("cpu") != cpu:
+		errors.append("wrapper report CPU field mismatch")
+
+kernel_config = Path(os.path.join(kdir, ".config"))
+config_text = kernel_config.read_text() if kernel_config.is_file() else ""
+x86_fred_disabled = "# CONFIG_X86_FRED is not set" in config_text
+if not x86_fred_disabled:
+	errors.append("CONFIG_X86_FRED is not disabled for wrapper-IDT audit")
 
 for phase, snapshot in snapshots.items():
 	if summary.get("owner_cpu") is not None and snapshot["cpu"] != summary["owner_cpu"]:
@@ -299,22 +412,27 @@ if failure_lines:
 release_path = os.path.join(kdir, "include/config/kernel.release")
 kernel_release = Path(release_path).read_text().strip() if os.path.isfile(release_path) else None
 report = {
-	"schema": "lixnu-test-ipi-progress-v2",
+	"schema": "lixnu-test-ipi-progress-v3",
 	"result": "pass" if not errors else "fail",
 	"execution": {
 		"guest": "disposable Linux x86_64 v6.12",
 		"accelerator": "QEMU TCG",
+		"virtual_cpus": 3,
+		"x86_fred_enabled": not x86_fred_disabled,
 		"qemu_exit_status": int(exit_status),
 		"linux_guest_poweroff": powerdown,
 		"kernel_release": kernel_release,
 	},
 	"summary": summary,
 	"snapshots": snapshots,
+	"wrapper_reports": {str(cpu): value for cpu, value in wrapper_reports.items()},
+	"wrapper_events": wrapper_events,
 	"inputs": {
 		"linux_source_archive_sha256": sha256(source_archive),
 		"kernel_config_sha256": sha256(os.path.join(kdir, ".config")),
 		"kernel_image_sha256": sha256(kernel),
 		"mediation_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/0002-lixnu-test-mediation.patch")),
+		"wrapper_audit_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch")),
 		"probe_source_sha256": sha256(os.path.join(repo, "tests/x86_64/kernel-ipi-progress/lixnu_ipi_progress_probe.c")),
 		"test_harness_sha256": sha256(os.path.join(repo, "tests/x86_64/test-kernel-ipi-progress-vm.sh")),
 		"serial_log_sha256": sha256(log_path),
@@ -341,11 +459,25 @@ report = {
 			snapshot.get("hardirq") is True and snapshot.get("irqs_disabled") is True
 			for snapshot in callback_snapshots
 		),
+		"wrapper_entry_exit_snapshots_return_to_context_baseline": bool(wrapper_events) and all(
+			all(event["entry"].get(key) == event["exit"].get(key) for key in (
+				"vector", "cpu", "task_pid", "preempt_count", "irqs_disabled",
+				"hardirq", "serving_softirq", "in_task", "in_nmi", "rcu_watching",
+				"hardirq_stack_inuse", "rcu_preempt_depth",
+				"lockdep_hardirq_context", "lockdep_softirq_context",
+				"lockdep_hardirqs_enabled", "lockdep_softirqs_enabled",
+			)) for event in wrapper_events
+		),
+		"single_and_generic_vectors_observed_on_expected_cpus": not any(
+			"unexpected wrapper" in error for error in errors
+		),
+		"x86_fred_disabled": x86_fred_disabled,
 		"linux_guest_poweroff_observed": powerdown,
 	},
 	"errors": errors,
 	"limitations": [
-		"Snapshots describe the normal Linux call-function IPI callback in a disposable QEMU TCG guest.",
+		"Wrapper snapshots describe normal Linux v6.12 call-function IDT wrappers in a disposable QEMU TCG guest; entry is after irqentry_enter accounting and exit is before irqentry_exit.",
+		"The wrapper hooks do not prove pre-IPI state or post-iret return to baseline, and they do not cover the FRED path.",
 		"This does not exercise the TLB bridge, enter XNU, or establish host recovery or physical Intel/AMD support.",
 		"The stack pointer is a point sample, not a historical stack high-water, budget, or headroom measurement.",
 		"hardirq_stack_inuse is an observed Linux state flag, not proof of bridge-stack safety.",

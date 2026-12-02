@@ -3,9 +3,11 @@
 This probe is built only with the pinned Linux 6.12 test kernel and the
 test-only owner API from patches/linux/x86_64/0002-lixnu-test-mediation.patch.
 The VM script loads lixnu_mediation_probe.ko first so the owner API is
-registered, then runs this probe on a separate two-vCPU QEMU TCG guest.
+registered, then runs this probe on a separate three-vCPU QEMU TCG guest.
 The workflow explicitly enables PREEMPT_COUNT, PROVE_LOCKING, and
 TRACE_IRQFLAGS in the disposable kernel and records the resulting .config hash.
+The test-only patch also enables the built-in IPI wrapper observer; the workflow
+forces and checks `CONFIG_X86_FRED=n` so the measured path is the IDT wrapper.
 
 One pinned Linux kthread claims the test lease on the target CPU. A second
 kthread queues an asynchronous smp_call_function_single() request from the
@@ -20,9 +22,17 @@ At callback entry and immediately before the callback signals completion, the
 probe records CPU, preempt_count, IRQ-disabled state, hardirq/softirq/task
 context, pending softirqs, RCU-watching state, the Linux hardirq-stack-in-use
 flag, and a stack-pointer sample. The report parser checks the expected
-call-function interrupt context and emits a versioned JSON result. The
-workflow artifact also retains the raw serial log, final kernel .config,
-kernel release, QEMU version, and SHA-256 input manifest.
+call-function interrupt context and emits a versioned JSON result. A second
+remote target makes `smp_call_function()` use the generic call-function vector;
+the owner and observer CPU reports must show one single-call vector and the
+generic vector on the expected CPUs. The report includes entry and exit
+snapshots at the outer `sysvec_call_function_single` and
+`sysvec_call_function` wrapper boundaries. The entry sample is after Linux
+`irqentry_enter()` accounting; the exit sample is before `irqentry_exit()`.
+The parser checks that the selected IRQ, RCU, and lockdep fields match across
+those wrapper samples. The artifact retains the raw serial log, final kernel
+`.config`, kernel release, QEMU version, and SHA-256 hashes for the source
+archive, kernel image, config, patch, probe, and harness.
 
 The owner kthread also records the same context immediately before its
 IRQ-off window, during that window, and after `local_irq_restore()` and
@@ -34,9 +44,14 @@ local IRQs disabled and exactly one additional preempt-disable nesting level.
 The report hashes the C probe and VM harness that produce and validate these
 snapshots.
 
-These are point-in-time observations. The module does not read lockdep's
-internal per-CPU flags, and the stack-pointer sample is not historical
-high-water, budget, or headroom. hardirq_stack_inuse is a Linux state flag,
+These are point-in-time observations. The built-in test hook samples
+`preempt_count`, IRQ/softirq context, pending softirqs, RCU watching and
+preempt depth, lockdep's hardirq/softirq context and IRQ tracing flags when
+enabled, `hardirq_stack_inuse`, and the current stack pointer. The wrapper
+entry is already inside Linux hardirq accounting and the exit sample still
+precedes `irqentry_exit()`; neither establishes the interrupted pre-IPI state
+or post-`iret` baseline. The stack-pointer sample is not historical
+high-water, budget, or headroom. `hardirq_stack_inuse` is a Linux state flag,
 not proof that a future bridge stack is safe.
 
 This measures only the generic Linux call-function IPI path and owner task

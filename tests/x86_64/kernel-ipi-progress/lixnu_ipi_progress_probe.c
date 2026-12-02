@@ -12,6 +12,7 @@
 #include <linux/irqflags.h>
 #include <linux/jiffies.h>
 #include <linux/kthread.h>
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/percpu.h>
 #include <linux/preempt.h>
@@ -22,9 +23,11 @@
 #include <linux/timekeeping.h>
 #include <linux/types.h>
 #include <asm/current.h>
+#include <asm/irq_vectors.h>
 #include <asm/processor.h>
 
 #include <linux/lixnu_test_mediation.h>
+#include <linux/lixnu_test_ipi_wrapper_audit.h>
 
 #define IPI_IRQ_OFF_WINDOW_NS 100000000ULL
 #define IPI_WORKER_TIMEOUT_MS 5000
@@ -56,11 +59,14 @@ struct lixnu_ipi_progress_probe {
 	unsigned int owner_cpu;
 	unsigned int owner_pid;
 	unsigned int remote_cpu;
+	unsigned int observer_cpu;
 	u64 irq_off_window_ns;
 	atomic_t ipi_queued;
 	atomic_t callback_seen;
 	atomic_t callback_cpu;
 	atomic_t remote_completed;
+	atomic_t many_callback_owner;
+	atomic_t many_callback_observer;
 	int remote_error;
 	int owner_error;
 	int workers_safe_to_unload;
@@ -69,6 +75,9 @@ struct lixnu_ipi_progress_probe {
 	int remote_completed_during_window;
 	bool callback_snapshots_valid;
 	bool owner_snapshots_valid;
+	bool wrapper_audit_valid;
+	struct lixnu_test_ipi_wrapper_report owner_wrapper_report;
+	struct lixnu_test_ipi_wrapper_report observer_wrapper_report;
 	struct lixnu_ipi_context_snapshot owner_before;
 	struct lixnu_ipi_context_snapshot owner_irq_off;
 	struct lixnu_ipi_context_snapshot owner_after;
@@ -127,6 +136,45 @@ lixnu_ipi_log_context(const char *phase,
 		snapshot->stack_pointer);
 }
 
+static void lixnu_ipi_log_wrapper_report(
+	const struct lixnu_test_ipi_wrapper_report *report)
+{
+	unsigned int event_index;
+
+	pr_info("LIXNU_TEST_MEDIATION_IPI_WRAPPER_REPORT cpu=%u count=%u overflow=%u\n",
+		report->cpu, report->count, report->overflow);
+	for (event_index = 0; event_index < report->count; event_index++) {
+		const struct lixnu_test_ipi_wrapper_event *event =
+			&report->events[event_index];
+		const struct lixnu_test_ipi_wrapper_snapshot *snapshots[] = {
+			&event->entry, &event->exit,
+		};
+		unsigned int phase;
+
+		for (phase = 0; phase < ARRAY_SIZE(snapshots); phase++) {
+			const struct lixnu_test_ipi_wrapper_snapshot *snapshot =
+				snapshots[phase];
+
+			pr_info("LIXNU_TEST_MEDIATION_IPI_WRAPPER phase=%s event=%u cpu=%u vector=%u task_pid=%u preempt_count=%u softirq_pending=%#x rcu_preempt_depth=%d lockdep_hardirq_context=%d lockdep_softirq_context=%d lockdep_hardirqs_enabled=%u lockdep_softirqs_enabled=%u stack_pointer=%#llx irqs_disabled=%u hardirq=%u serving_softirq=%u in_task=%u in_nmi=%u rcu_watching=%u hardirq_stack_inuse=%u lockdep_configured=%u complete=%u\n",
+				phase ? "exit" : "entry", event_index,
+				snapshot->cpu, snapshot->vector,
+				snapshot->task_pid, snapshot->preempt_count,
+				snapshot->softirq_pending,
+				snapshot->rcu_preempt_depth,
+				snapshot->lockdep_hardirq_context,
+				snapshot->lockdep_softirq_context,
+				snapshot->lockdep_hardirqs_enabled,
+				snapshot->lockdep_softirqs_enabled,
+				(unsigned long long)snapshot->stack_pointer,
+				snapshot->irqs_disabled, snapshot->in_hardirq,
+				snapshot->in_serving_softirq, snapshot->in_task,
+				snapshot->in_nmi, snapshot->rcu_watching,
+				snapshot->hardirq_stack_inuse,
+				snapshot->lockdep_configured, event->complete);
+		}
+	}
+}
+
 static int lixnu_find_other_online_cpu(unsigned int owner_cpu)
 {
 	int cpu;
@@ -165,6 +213,17 @@ static void lixnu_ipi_progress_callback(void *opaque)
 	complete(&probe->callback_done);
 }
 
+static void lixnu_ipi_many_callback(void *opaque)
+{
+	struct lixnu_ipi_progress_probe *probe = opaque;
+	unsigned int cpu = raw_smp_processor_id();
+
+	if (cpu == probe->owner_cpu)
+		atomic_inc(&probe->many_callback_owner);
+	else if (cpu == probe->observer_cpu)
+		atomic_inc(&probe->many_callback_observer);
+}
+
 static int lixnu_ipi_remote_thread(void *opaque)
 {
 	struct lixnu_ipi_progress_probe *probe = opaque;
@@ -198,6 +257,14 @@ static int lixnu_ipi_remote_thread(void *opaque)
 		probe->remote_error = -ETIMEDOUT;
 		probe->workers_safe_to_unload = 0;
 	}
+	if (!probe->remote_error)
+		probe->remote_error = smp_call_function(
+			lixnu_ipi_many_callback, probe, 1);
+	if (probe->remote_error) {
+		complete(&probe->remote_done);
+		lixnu_ipi_wait_for_stop();
+		return probe->remote_error;
+	}
 	atomic_set(&probe->remote_completed, 1);
 	complete(&probe->remote_done);
 	lixnu_ipi_wait_for_stop();
@@ -230,7 +297,7 @@ static int lixnu_ipi_owner_thread(void *opaque)
 	struct lixnu_ipi_progress_probe *probe = opaque;
 	unsigned long flags;
 	u64 start_ns;
-	int owner_cpu, remote_cpu, error, cleanup_error;
+	int owner_cpu, remote_cpu, observer_cpu, error, cleanup_error;
 
 	probe->owner_pid = current->pid;
 	owner_cpu = get_cpu();
@@ -250,6 +317,22 @@ static int lixnu_ipi_owner_thread(void *opaque)
 		goto release_owner;
 	}
 	probe->remote_cpu = remote_cpu;
+	observer_cpu = -1;
+	{
+		int cpu;
+
+		for_each_online_cpu(cpu) {
+			if (cpu != probe->owner_cpu && cpu != probe->remote_cpu) {
+				observer_cpu = cpu;
+				break;
+			}
+		}
+	}
+	if (observer_cpu < 0) {
+		error = -EOPNOTSUPP;
+		goto release_owner;
+	}
+	probe->observer_cpu = observer_cpu;
 
 	probe->remote_task = kthread_create(lixnu_ipi_remote_thread, probe,
 					    "lixnu-ipi-remote");
@@ -263,6 +346,15 @@ static int lixnu_ipi_owner_thread(void *opaque)
 	if (!wait_for_completion_timeout(&probe->remote_ready,
 					 msecs_to_jiffies(IPI_WORKER_TIMEOUT_MS))) {
 		error = -ETIMEDOUT;
+		goto stop_remote;
+	}
+	error = lixnu_test_ipi_wrapper_audit_arm_cpu(probe->owner_cpu);
+	if (error)
+		goto stop_remote;
+	error = lixnu_test_ipi_wrapper_audit_arm_cpu(probe->observer_cpu);
+	if (error) {
+		lixnu_test_ipi_wrapper_audit_stop_cpu(
+			probe->owner_cpu, &probe->owner_wrapper_report);
 		goto stop_remote;
 	}
 
@@ -301,6 +393,40 @@ static int lixnu_ipi_owner_thread(void *opaque)
 		if (!error)
 			error = -ETIMEDOUT;
 		goto release_owner;
+	}
+	{
+		int audit_error;
+
+		audit_error = lixnu_test_ipi_wrapper_audit_stop_cpu(
+			probe->owner_cpu, &probe->owner_wrapper_report);
+		if (!audit_error)
+			audit_error = lixnu_test_ipi_wrapper_audit_stop_cpu(
+				probe->observer_cpu,
+				&probe->observer_wrapper_report);
+		if (audit_error) {
+			if (!error)
+				error = audit_error;
+		} else {
+			probe->wrapper_audit_valid = true;
+			if (probe->owner_wrapper_report.overflow ||
+			    probe->owner_wrapper_report.count != 2 ||
+			    probe->owner_wrapper_report.events[0].vector !=
+				CALL_FUNCTION_SINGLE_VECTOR ||
+			    probe->owner_wrapper_report.events[1].vector !=
+				CALL_FUNCTION_VECTOR ||
+			    !probe->owner_wrapper_report.events[0].complete ||
+			    !probe->owner_wrapper_report.events[1].complete ||
+			    probe->observer_wrapper_report.overflow ||
+			    probe->observer_wrapper_report.count != 1 ||
+			    probe->observer_wrapper_report.events[0].vector !=
+				CALL_FUNCTION_VECTOR ||
+			    !probe->observer_wrapper_report.events[0].complete ||
+			    atomic_read(&probe->many_callback_owner) != 1 ||
+			    atomic_read(&probe->many_callback_observer) != 1) {
+				if (!error)
+					error = -EUCLEAN;
+			}
+		}
 	}
 	lixnu_ipi_capture_task_context(&probe->owner_after);
 	WRITE_ONCE(probe->owner_snapshots_valid, true);
@@ -362,12 +488,15 @@ static int __init lixnu_ipi_progress_init(void)
 	atomic_set(&lixnu_ipi_probe.callback_seen, 0);
 	atomic_set(&lixnu_ipi_probe.callback_cpu, -1);
 	atomic_set(&lixnu_ipi_probe.remote_completed, 0);
+	atomic_set(&lixnu_ipi_probe.many_callback_owner, 0);
+	atomic_set(&lixnu_ipi_probe.many_callback_observer, 0);
 	lixnu_ipi_probe.owner.version = LIXNU_TEST_MEDIATION_OWNER_VERSION;
 	lixnu_ipi_probe.owner.cpu = LIXNU_TEST_MEDIATION_OWNER_ANY_CPU;
 	lixnu_ipi_probe.workers_safe_to_unload = 1;
 
 	owner_cpu = cpumask_first(cpu_online_mask);
-	if (lixnu_find_other_online_cpu(owner_cpu) < 0)
+	if (num_online_cpus() < 3 ||
+	    lixnu_find_other_online_cpu(owner_cpu) < 0)
 		return -EOPNOTSUPP;
 	lixnu_ipi_probe.owner_task = kthread_create(lixnu_ipi_owner_thread,
 						    &lixnu_ipi_probe,
@@ -407,15 +536,24 @@ static int __init lixnu_ipi_progress_init(void)
 		lixnu_ipi_log_context("callback_exit",
 				      &lixnu_ipi_probe.callback_exit);
 	}
+	if (READ_ONCE(lixnu_ipi_probe.wrapper_audit_valid)) {
+		lixnu_ipi_log_wrapper_report(
+			&lixnu_ipi_probe.owner_wrapper_report);
+		lixnu_ipi_log_wrapper_report(
+			&lixnu_ipi_probe.observer_wrapper_report);
+	}
 	if (error) {
 		pr_err("LIXNU_TEST_MEDIATION_IPI_PROGRESS_FAIL error=%d\n", error);
 		return error;
 	}
 
-	pr_info("LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS owner_cpu=%u owner_pid=%u remote_cpu=%u window_ns=%llu ipi_queued=1 callback_during=0 completed_during=0 callback_after=1 completed_after=1\n",
+	pr_info("LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS owner_cpu=%u owner_pid=%u remote_cpu=%u observer_cpu=%u window_ns=%llu ipi_queued=1 callback_during=0 completed_during=0 callback_after=1 completed_after=1 many_callback_owner=%d many_callback_observer=%d\n",
 		lixnu_ipi_probe.owner_cpu, lixnu_ipi_probe.owner_pid,
 		lixnu_ipi_probe.remote_cpu,
-		(unsigned long long)lixnu_ipi_probe.irq_off_window_ns);
+		lixnu_ipi_probe.observer_cpu,
+		(unsigned long long)lixnu_ipi_probe.irq_off_window_ns,
+		atomic_read(&lixnu_ipi_probe.many_callback_owner),
+		atomic_read(&lixnu_ipi_probe.many_callback_observer));
 	return 0;
 }
 

@@ -20,7 +20,10 @@ done
 # A workflow may opt into extra Kconfig symbols without changing the default
 # disposable-kernel profile used by existing callers.
 extra_config=()
+disabled_config=()
+config_disable_args=()
 required_config_symbols=(64BIT SMP)
+required_disabled_config_symbols=()
 config_enable_args=(
   -e 64BIT -e BLK_DEV_INITRD -e RD_GZIP -e BINFMT_ELF -e BINFMT_SCRIPT
   -e MODULES -e MODULE_UNLOAD -e TTY -e SERIAL_8250 -e SERIAL_8250_CONSOLE
@@ -38,6 +41,17 @@ if [[ -n ${LIXNU_TEST_KERNEL_ENABLE_CONFIG:-} ]]; then
     config_enable_args+=(-e "$symbol")
   done
   required_config_symbols+=("${extra_config[@]}")
+fi
+if [[ -n ${LIXNU_TEST_KERNEL_DISABLE_CONFIG:-} ]]; then
+  read -r -a disabled_config <<< "$LIXNU_TEST_KERNEL_DISABLE_CONFIG"
+  required_disabled_config_symbols+=("${disabled_config[@]}")
+  for symbol in "${disabled_config[@]}"; do
+    if [[ ! $symbol =~ ^[A-Z][A-Z0-9_]*$ || $symbol == CONFIG_* ]]; then
+      echo "invalid Kconfig symbol in LIXNU_TEST_KERNEL_DISABLE_CONFIG: $symbol" >&2
+      exit 2
+    fi
+    config_disable_args+=(--disable "$symbol")
+  done
 fi
 
 for patch_path in "${patch_files[@]}"; do
@@ -63,11 +77,18 @@ SUMS
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig
 "$source_dir/scripts/config" --file "$build_dir/.config" \
   "${config_enable_args[@]}" \
+  "${config_disable_args[@]}" \
   --set-str LOCALVERSION -lixnutest -d LOCALVERSION_AUTO
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 olddefconfig
 for symbol in "${required_config_symbols[@]}"; do
   if ! grep -Fxq "CONFIG_${symbol}=y" "$build_dir/.config"; then
     echo "required Kconfig symbol was not enabled: CONFIG_${symbol}" >&2
+    exit 1
+  fi
+done
+for symbol in "${required_disabled_config_symbols[@]}"; do
+  if ! grep -Fxq "# CONFIG_${symbol} is not set" "$build_dir/.config"; then
+    echo "required Kconfig symbol was not disabled: CONFIG_${symbol}" >&2
     exit 1
   fi
 done

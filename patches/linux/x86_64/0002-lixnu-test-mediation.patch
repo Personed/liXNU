@@ -18,15 +18,16 @@ index 7199729..16506d0 100644
 +obj-y	+= lixnu_test_mediation.o
 diff --git a/arch/x86/kernel/lixnu_test_mediation.c b/arch/x86/kernel/lixnu_test_mediation.c
 new file mode 100644
-index 0000000..1cf5331
+index 0000000..7c6a378
 --- /dev/null
 +++ b/arch/x86/kernel/lixnu_test_mediation.c
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,282 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Opt-in callback slots for a disposable x86 test kernel only. */
 +#include <linux/errno.h>
 +#include <linux/export.h>
 +#include <linux/hardirq.h>
++#include <linux/irqflags.h>
 +#include <linux/lixnu_test_mediation.h>
 +#include <linux/mutex.h>
 +#include <linux/preempt.h>
@@ -44,6 +45,8 @@ index 0000000..1cf5331
 +	struct task_struct *task;
 +	unsigned int cpu;
 +	u64 generation;
++	struct task_struct *tlb_task;
++	atomic_t *tlb_queued;
 +};
 +
 +static DEFINE_MUTEX(lixnu_test_mediation_lock);
@@ -162,6 +165,8 @@ index 0000000..1cf5331
 +		error = -ESTALE;
 +	} else if (!revoke && active->task != current) {
 +		error = -EPERM;
++	} else if (active->tlb_task) {
++		error = -EBUSY;
 +	} else {
 +		task = active->task;
 +		RCU_INIT_POINTER(lixnu_test_mediation_owner, NULL);
@@ -230,7 +235,7 @@ index 0000000..1cf5331
 +
 +int lixnu_test_mediation_flush_kernel_range(
 +	const struct lixnu_test_mediation_owner_token *owner,
-+	unsigned long start, unsigned long end)
++	unsigned long start, unsigned long end, atomic_t *queued)
 +{
 +	struct lixnu_test_mediation_active_owner *active;
 +	unsigned long flags;
@@ -241,8 +246,10 @@ index 0000000..1cf5331
 +	    owner->cpu == LIXNU_TEST_MEDIATION_OWNER_ANY_CPU ||
 +	    !owner->generation || !PAGE_ALIGNED(start) || end <= start ||
 +	    end - start != PAGE_SIZE || !is_vmalloc_addr((void *)start) ||
-+	    !is_vmalloc_addr((void *)(end - 1)))
++	    !is_vmalloc_addr((void *)(end - 1)) || !queued)
 +		return -EINVAL;
++	if (irqs_disabled())
++		return -EDEADLK;
 +	if (in_atomic())
 +		return -EWOULDBLOCK;
 +
@@ -255,16 +262,65 @@ index 0000000..1cf5331
 +		error = -ESTALE;
 +	else if (active->task == current || active->cpu == current_cpu)
 +		error = -EXDEV;
++	else if (active->tlb_task)
++		error = -EBUSY;
++	else {
++		atomic_set(queued, 0);
++		active->tlb_task = current;
++		active->tlb_queued = queued;
++	}
 +	spin_unlock_irqrestore(&lixnu_test_mediation_owner_lock, flags);
-+	preempt_enable();
-+	if (error)
++	if (error) {
++		preempt_enable();
 +		return error;
++	}
 +
 +	/* Test-only synchronous invalidation of one vmalloc page. */
 +	flush_tlb_kernel_range(start, end);
-+	return 0;
++	spin_lock_irqsave(&lixnu_test_mediation_owner_lock, flags);
++	active = rcu_access_pointer(lixnu_test_mediation_owner);
++	if (active && owner->generation == active->generation &&
++	    owner->cpu == active->cpu && active->tlb_task == current) {
++		active->tlb_task = NULL;
++		active->tlb_queued = NULL;
++	} else {
++		error = -ESTALE;
++	}
++	spin_unlock_irqrestore(&lixnu_test_mediation_owner_lock, flags);
++	preempt_enable();
++	return error;
 +}
 +EXPORT_SYMBOL_GPL(lixnu_test_mediation_flush_kernel_range);
++
++void lixnu_test_mediation_note_call_function_ipi(const struct cpumask *mask)
++{
++	struct lixnu_test_mediation_active_owner *active;
++	unsigned long flags;
++
++	spin_lock_irqsave(&lixnu_test_mediation_owner_lock, flags);
++	active = rcu_access_pointer(lixnu_test_mediation_owner);
++	if (active && active->tlb_task == current && active->tlb_queued &&
++	    cpumask_test_cpu(active->cpu, mask))
++		atomic_set(active->tlb_queued, 1);
++	spin_unlock_irqrestore(&lixnu_test_mediation_owner_lock, flags);
++}
+diff --git a/kernel/smp.c b/kernel/smp.c
+--- a/kernel/smp.c
++++ b/kernel/smp.c
+@@ -19,0 +20,1 @@
++#include <linux/lixnu_test_mediation.h>
+@@ -865,4 +866,7 @@
+-		if (nr_cpus == 1)
+-			send_call_function_single_ipi(last_cpu);
+-		else if (likely(nr_cpus > 1))
+-			send_call_function_ipi_mask(cfd->cpumask_ipi);
++		if (nr_cpus == 1) {
++			send_call_function_single_ipi(last_cpu);
++			lixnu_test_mediation_note_call_function_ipi(cpumask_of(last_cpu));
++		} else if (likely(nr_cpus > 1)) {
++			send_call_function_ipi_mask(cfd->cpumask_ipi);
++			lixnu_test_mediation_note_call_function_ipi(cfd->cpumask_ipi);
++		}
 diff --git a/arch/x86/kernel/traps.c b/arch/x86/kernel/traps.c
 index 2dbadf3..0722a84 100644
 --- a/arch/x86/kernel/traps.c
@@ -292,16 +348,18 @@ index e6c469b..f6a07ba 100644
 +	}
 diff --git a/include/linux/lixnu_test_mediation.h b/include/linux/lixnu_test_mediation.h
 new file mode 100644
-index 0000000..bf80cde
+index 0000000..07fc297
 --- /dev/null
 +++ b/include/linux/lixnu_test_mediation.h
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,51 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _LINUX_LIXNU_TEST_MEDIATION_H
 +#define _LINUX_LIXNU_TEST_MEDIATION_H
 +
++#include <linux/atomic.h>
 +#include <linux/types.h>
 +
++struct cpumask;
 +struct pt_regs;
 +
 +/* Deliberately outside Linux's syscall table for disposable-kernel probes. */
@@ -331,10 +389,12 @@ index 0000000..bf80cde
 +	const struct lixnu_test_mediation_owner_token *owner);
 +int lixnu_test_mediation_revoke_owner(
 +	const struct lixnu_test_mediation_owner_token *owner);
-+/* Test-only synchronous vmalloc TLB flush from outside the active owner CPU. */
++/* Test-only process-context flush; caller must have local IRQs enabled. */
 +int lixnu_test_mediation_flush_kernel_range(
 +	const struct lixnu_test_mediation_owner_token *owner,
-+	unsigned long start, unsigned long end);
++	unsigned long start, unsigned long end, atomic_t *queued);
++/* Internal test-kernel hook, called after a call-function IPI is sent. */
++void lixnu_test_mediation_note_call_function_ipi(const struct cpumask *mask);
 +
 +bool lixnu_test_mediation_dispatch_syscall(struct pt_regs *regs);
 +bool lixnu_test_mediation_dispatch_exception(struct pt_regs *regs,

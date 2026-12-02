@@ -18,10 +18,13 @@ After the call-function probe, the owner allocates a vmalloc page and both CPUs
 touch it to populate their kernel translations. The remote non-owner kthread
 then calls a test-only kernel wrapper for synchronous flush_tlb_kernel_range()
 on that one page while the owner masks local interrupts. The probe requires the
-flush to start but not complete during the 100 ms masked interval, then complete
-after Linux interrupt service resumes. The test wrapper rejects stale owner
-tokens, same-CPU callers, and ranges that are not a single aligned vmalloc
-page. The mapping is released only after the remote worker stops.
+kernel's call-function IPI send path to report that the request was emitted to
+the owner CPU before starting the 100 ms masked interval. The request must stay
+incomplete during that interval, then complete after Linux interrupt service
+resumes. The test wrapper requires process context with local IRQs enabled and
+rejects stale owner tokens, same-CPU callers, concurrent flush requests, and
+ranges that are not a single aligned vmalloc page. The mapping is released only
+after the remote worker stops.
 
 This adds a generic Linux x86 TLB-range invalidation wait observation in a
 modified disposable kernel under QEMU TCG. It does not edit a page table,

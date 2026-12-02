@@ -51,7 +51,7 @@ struct lixnu_ipi_progress_probe {
 	atomic_t callback_seen;
 	atomic_t callback_cpu;
 	atomic_t remote_completed;
-	atomic_t tlb_flush_started;
+	atomic_t tlb_flush_queued;
 	atomic_t tlb_flush_completed;
 	int remote_error;
 	int tlb_error;
@@ -60,7 +60,7 @@ struct lixnu_ipi_progress_probe {
 	int ipi_queued_during_window;
 	int callback_during_window;
 	int remote_completed_during_window;
-	int tlb_flush_started_during_window;
+	int tlb_flush_queued_during_window;
 	int tlb_flush_completed_during_window;
 };
 
@@ -162,11 +162,10 @@ static int lixnu_ipi_tlb_remote_thread(void *opaque)
 		goto out;
 	}
 
-	atomic_set(&probe->tlb_flush_started, 1);
-	smp_mb__after_atomic();
 	start = (unsigned long)probe->tlb_mapping;
 	end = start + PAGE_SIZE;
-	error = lixnu_test_mediation_flush_kernel_range(&probe->owner, start, end);
+	error = lixnu_test_mediation_flush_kernel_range(&probe->owner, start, end,
+							&probe->tlb_flush_queued);
 	probe->tlb_error = error;
 	if (!error) {
 		atomic_set(&probe->tlb_flush_completed, 1);
@@ -186,10 +185,10 @@ static int lixnu_ipi_run_tlb_probe(struct lixnu_ipi_progress_probe *probe)
 	u64 start_ns;
 	int error = 0, worker_error;
 
-	atomic_set(&probe->tlb_flush_started, 0);
+	atomic_set(&probe->tlb_flush_queued, 0);
 	atomic_set(&probe->tlb_flush_completed, 0);
 	probe->tlb_irq_off_window_ns = 0;
-	probe->tlb_flush_started_during_window = 0;
+	probe->tlb_flush_queued_during_window = 0;
 	probe->tlb_flush_completed_during_window = 0;
 	probe->tlb_error = 0;
 	probe->tlb_mapping = vmalloc(PAGE_SIZE);
@@ -229,16 +228,16 @@ static int lixnu_ipi_run_tlb_probe(struct lixnu_ipi_progress_probe *probe)
 	local_irq_save(flags);
 	start_ns = ktime_get_ns();
 	complete(&probe->tlb_start);
-	while (!atomic_read(&probe->tlb_flush_started) &&
+	while (!atomic_read(&probe->tlb_flush_queued) &&
 	       ktime_get_ns() - start_ns < TLB_START_TIMEOUT_NS)
 		cpu_relax();
-	if (atomic_read(&probe->tlb_flush_started)) {
+	if (atomic_read(&probe->tlb_flush_queued)) {
 		start_ns = ktime_get_ns();
 		while (ktime_get_ns() - start_ns < IPI_IRQ_OFF_WINDOW_NS)
 			cpu_relax();
 		probe->tlb_irq_off_window_ns = ktime_get_ns() - start_ns;
-		probe->tlb_flush_started_during_window =
-			atomic_read(&probe->tlb_flush_started);
+		probe->tlb_flush_queued_during_window =
+			atomic_read(&probe->tlb_flush_queued);
 		probe->tlb_flush_completed_during_window =
 			atomic_read(&probe->tlb_flush_completed);
 	} else {
@@ -247,7 +246,7 @@ static int lixnu_ipi_run_tlb_probe(struct lixnu_ipi_progress_probe *probe)
 	local_irq_restore(flags);
 	preempt_enable();
 
-	if (!error && (!probe->tlb_flush_started_during_window ||
+	if (!error && (!probe->tlb_flush_queued_during_window ||
 		       probe->tlb_flush_completed_during_window))
 		error = -EUCLEAN;
 	if (!wait_for_completion_timeout(&probe->tlb_done,
@@ -287,8 +286,8 @@ free_mapping:
 		probe->tlb_mapping = NULL;
 	}
 	if (error)
-		pr_err("lixnu-ipi-progress: TLB range probe failed error=%d started=%d completed_during=%d completed_after=%d window_ns=%llu\n",
-		       error, probe->tlb_flush_started_during_window,
+		pr_err("lixnu-ipi-progress: TLB range probe failed error=%d queued=%d completed_during=%d completed_after=%d window_ns=%llu\n",
+		       error, probe->tlb_flush_queued_during_window,
 		       probe->tlb_flush_completed_during_window,
 		       atomic_read(&probe->tlb_flush_completed),
 		       (unsigned long long)probe->tlb_irq_off_window_ns);
@@ -497,7 +496,7 @@ static int __init lixnu_ipi_progress_init(void)
 	if (error)
 		return error;
 
-	pr_info("LIXNU_TEST_MEDIATION_TLB_PROGRESS_PASS owner_cpu=%u remote_cpu=%u window_ns=%llu flush_started=1 completed_during=0 completed_after=1\n",
+	pr_info("LIXNU_TEST_MEDIATION_TLB_PROGRESS_PASS owner_cpu=%u remote_cpu=%u window_ns=%llu flush_queued=1 completed_during=0 completed_after=1\n",
 		lixnu_ipi_probe.owner_cpu, lixnu_ipi_probe.remote_cpu,
 		(unsigned long long)lixnu_ipi_probe.tlb_irq_off_window_ns);
 	pr_info("LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS owner_cpu=%u remote_cpu=%u window_ns=%llu ipi_queued=1 callback_during=0 completed_during=0 callback_after=1 completed_after=1\n",

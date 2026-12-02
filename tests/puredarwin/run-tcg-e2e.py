@@ -397,10 +397,10 @@ def main() -> int:
     if host["architecture"].lower() not in ("x86_64", "amd64"):
         print(f"x86-64 host required; got {host['architecture']}", file=sys.stderr)
         return 1
-    print(f"Host: {host['system']} {host['release']} ({host['architecture']})")
-    print(f"Host CPU: {host['processor']}; logical CPUs: {host['logical_cpus']}")
-    print(f"Host total RAM before QEMU: {host['memory_total_bytes']} bytes")
-    print(f"Host available RAM before QEMU: {host['memory_available_bytes']} bytes")
+    print(f"Host: {host['system']} {host['release']} ({host['architecture']})", flush=True)
+    print(f"Host CPU: {host['processor']}; logical CPUs: {host['logical_cpus']}", flush=True)
+    print(f"Host total RAM before QEMU: {host['memory_total_bytes']} bytes", flush=True)
+    print(f"Host available RAM before QEMU: {host['memory_available_bytes']} bytes", flush=True)
     try:
         input_hashes = verify_input_hashes(args.kernel, args.initramfs, args.disk)
     except (OSError, ValueError) as error:
@@ -468,7 +468,7 @@ def main() -> int:
         "Profile: ARM64 QEMU virt, TCG, "
         f"{args.qemu_cpu} CPU, {args.qemu_memory} guest RAM, Linux mem={args.linux_memory}, "
         f"{args.fki_carve_mb} MiB FKI carve-out at {carve_base_hex}, "
-        f"XNU RAM {args.xnu_ram_mb} MiB"
+        f"XNU RAM {args.xnu_ram_mb} MiB", flush=True
     )
     try:
         returncode, peak_rss_kib, timed_out = run_with_timeout(command, args.timeout_seconds)

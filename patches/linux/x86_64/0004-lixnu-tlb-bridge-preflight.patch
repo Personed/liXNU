@@ -128,20 +128,9 @@ new file mode 100644
 diff --git a/arch/x86/kernel/asm-offsets.c b/arch/x86/kernel/asm-offsets.c
 --- a/arch/x86/kernel/asm-offsets.c
 +++ b/arch/x86/kernel/asm-offsets.c
-@@ -23,3 +23,4 @@
- #include <asm/tdx.h>
+@@ -22,0 +23,1 @@
 +#include <asm/lixnu_tlb_bridge_preflight.h>
- 
- #ifdef CONFIG_XEN
-@@ -115,9 +115,67 @@
- #if IS_ENABLED(CONFIG_CRYPTO_ARIA_AESNI_AVX_X86_64)
- 	/* Offset for fields in aria_ctx */
- 	BLANK();
- 	OFFSET(ARIA_CTX_enc_key, aria_ctx, enc_key);
- 	OFFSET(ARIA_CTX_dec_key, aria_ctx, dec_key);
- 	OFFSET(ARIA_CTX_rounds, aria_ctx, rounds);
- #endif
- 
+@@ -122,0 +123,58 @@
 +#ifdef CONFIG_X86_64
 +	BLANK();
 +	DEFINE(LIXNU_TLB_BRIDGE_CONTROL_SIZE,
@@ -200,18 +189,10 @@ diff --git a/arch/x86/kernel/asm-offsets.c b/arch/x86/kernel/asm-offsets.c
 +	DEFINE(LIXNU_TLB_BRIDGE_THREAD_SIZE, THREAD_SIZE);
 +#endif
 +
- }
 diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
 --- a/arch/x86/kernel/Makefile
 +++ b/arch/x86/kernel/Makefile
-@@ -49,7 +49,10 @@
- obj-y			+= head_$(BITS).o
- obj-y			+= head$(BITS).o
- obj-y			+= ebda.o
- obj-y			+= platform-quirks.o
- obj-y			+= process_$(BITS).o signal.o signal_$(BITS).o
- obj-y			+= traps.o idt.o irq.o irq_$(BITS).o dumpstack_$(BITS).o
- obj-y			+= time.o ioport.o dumpstack.o nmi.o
+@@ -55,0 +56,3 @@
 +obj-y			+= lixnu_tlb_bridge_preflight_layout.o
 +obj-y			+= lixnu_tlb_bridge_preflight_asm.o
 +CFLAGS_lixnu_tlb_bridge_preflight_layout.o += -fstack-usage

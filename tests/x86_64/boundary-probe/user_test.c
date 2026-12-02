@@ -326,7 +326,10 @@ int main(void)
 	     i++) {
 		if (ioctl(fd, X86_BOUNDARY_PROBE_TASK_CONTINUATION,
 			  &continuation_matrix[i])) {
-			perror("x86 task-continuation probe ioctl failed");
+			fprintf(stderr,
+				"x86 task-continuation probe ioctl failed: owner_cpu=%u immediate_responder_cpu=%u: %s\n",
+				continuation_matrix[i].owner_cpu,
+				continuation_matrix[i].responder_cpu, strerror(errno));
 			return 1;
 		}
 		if (check_linux_syscalls(pid))

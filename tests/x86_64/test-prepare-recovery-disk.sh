@@ -12,20 +12,43 @@ fail() {
   exit 1
 }
 
-for command_name in qemu-img sgdisk mformat mmd mcopy mdir od stat; do
+for command_name in qemu-img sgdisk mformat mmd mcopy mdir od stat python3; do
   command -v -- "$command_name" >/dev/null 2>&1 || fail "required test command not found: $command_name"
 done
 [[ -x "$PACKAGER" ]] || fail "recovery packager is missing or not executable: $PACKAGER"
 
 OUTPUT_DIR="$TMP_DIR/output images"
 EFI_DIR="$TMP_DIR/OpenCore fixture"
-mkdir -p -- "$OUTPUT_DIR" "$EFI_DIR/BOOT" "$EFI_DIR/OC/Drivers" "$EFI_DIR/OC/Resources/Fixture"
+mkdir -p -- "$OUTPUT_DIR" "$EFI_DIR/BOOT" "$EFI_DIR/OC/Drivers" "$EFI_DIR/OC/Resources/Fixture" \
+  "$EFI_DIR/OC/Kexts/AppleMCEReporterDisabler.kext/Contents"
 printf 'synthetic EFI bootloader\n' >"$EFI_DIR/BOOT/BOOTx64.efi"
 printf 'synthetic OpenCore executable\n' >"$EFI_DIR/OC/OpenCore.efi"
-printf 'synthetic OpenCore configuration\n' >"$EFI_DIR/OC/config.plist"
 printf 'synthetic OpenRuntime driver\n' >"$EFI_DIR/OC/Drivers/OpenRuntime.efi"
 printf 'synthetic OpenHfsPlus driver\n' >"$EFI_DIR/OC/Drivers/OpenHfsPlus.efi"
 printf 'nested copied resource\n' >"$EFI_DIR/OC/Resources/Fixture/payload.bin"
+python3 - "$EFI_DIR/OC/config.plist" \
+  "$EFI_DIR/OC/Kexts/AppleMCEReporterDisabler.kext/Contents/Info.plist" <<'PY'
+import plistlib
+import sys
+
+config = {
+    "Kernel": {
+        "Add": [
+            {
+                "BundlePath": "AppleMCEReporterDisabler.kext",
+                "Enabled": True,
+            }
+        ]
+    }
+}
+bundle = {
+    "CFBundleIdentifier": "org.xlnc.disabler.MCEReporter",
+    "CFBundleVersion": "1.2",
+}
+for path, value in zip(sys.argv[1:], (config, bundle)):
+    with open(path, "wb") as output:
+        plistlib.dump(value, output)
+PY
 
 EFI_START_SECTOR=2048
 EFI_PARTITION_SECTORS=6291456
@@ -68,6 +91,8 @@ assert_image_layout() {
   assert_image_file "$image" ::/EFI/OC/config.plist "$EFI_DIR/OC/config.plist" "$label-config"
   assert_image_file "$image" ::/EFI/OC/Drivers/OpenRuntime.efi "$EFI_DIR/OC/Drivers/OpenRuntime.efi" "$label-openruntime"
   assert_image_file "$image" ::/EFI/OC/Drivers/OpenHfsPlus.efi "$EFI_DIR/OC/Drivers/OpenHfsPlus.efi" "$label-openhfsplus"
+  assert_image_file "$image" ::/EFI/OC/Kexts/AppleMCEReporterDisabler.kext/Contents/Info.plist \
+    "$EFI_DIR/OC/Kexts/AppleMCEReporterDisabler.kext/Contents/Info.plist" "$label-amd-kext"
   assert_image_file "$image" ::/EFI/OC/Resources/Fixture/payload.bin \
     "$EFI_DIR/OC/Resources/Fixture/payload.bin" "$label-resource"
   assert_image_file "$image" "::/com.apple.recovery.boot/$recovery_stem.dmg" \
@@ -90,6 +115,7 @@ run_recovery_case() {
   }
   grep -Fq "Created $output (4 GiB raw GPT/FAT32 recovery boot disk)." "$TMP_DIR/$label-packager.out" \
     || fail "$label packager output did not report the created image"
+  [[ "$(stat -c '%a' -- "$output")" == 600 ]] || fail "$label recovery image is not private (mode 0600)"
   assert_image_layout "$output" "$recovery_dir" "$recovery_stem" "$label"
   [[ -z "$(find "$OUTPUT_DIR" -maxdepth 1 -name ".$(basename -- "$output").tmp.*" -print -quit)" ]] \
     || fail "$label packager left its temporary image directory behind"
@@ -130,6 +156,30 @@ cp -a -- "$EFI_DIR" "$MISSING_HFS_EFI"
 rm -f -- "$MISSING_HFS_EFI/OC/Drivers/OpenHfsPlus.efi"
 expect_packager_failure missing-openhfsplus 'required OpenCore HFS+ driver is missing' \
   "$OUTPUT_DIR/missing-openhfsplus.raw" "$MISSING_HFS_EFI" "$TMP_DIR/base-system recovery fixture"
+
+MISSING_MCE_EFI="$TMP_DIR/missing AppleMCEReporterDisabler fixture"
+cp -a -- "$EFI_DIR" "$MISSING_MCE_EFI"
+rm -rf -- "$MISSING_MCE_EFI/OC/Kexts/AppleMCEReporterDisabler.kext"
+expect_packager_failure missing-applemce-reporter-disabler \
+  'required AMD kext is missing or empty: AppleMCEReporterDisabler.kext' \
+  "$OUTPUT_DIR/missing-applemce.raw" "$MISSING_MCE_EFI" "$TMP_DIR/base-system recovery fixture"
+
+DISABLED_MCE_EFI="$TMP_DIR/disabled AppleMCEReporterDisabler fixture"
+cp -a -- "$EFI_DIR" "$DISABLED_MCE_EFI"
+python3 - "$DISABLED_MCE_EFI/OC/config.plist" <<'PY'
+import plistlib
+import sys
+
+path = sys.argv[1]
+with open(path, "rb") as source:
+    config = plistlib.load(source)
+config["Kernel"]["Add"][0]["Enabled"] = False
+with open(path, "wb") as output:
+    plistlib.dump(config, output)
+PY
+expect_packager_failure disabled-applemce-reporter-disabler \
+  'AppleMCEReporterDisabler.kext must be enabled in config.plist' \
+  "$OUTPUT_DIR/disabled-applemce.raw" "$DISABLED_MCE_EFI" "$TMP_DIR/base-system recovery fixture"
 
 EXISTING_OUTPUT="$OUTPUT_DIR/preserve existing image.raw"
 printf 'do not overwrite this file\n' >"$EXISTING_OUTPUT"

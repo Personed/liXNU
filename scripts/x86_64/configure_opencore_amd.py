@@ -21,9 +21,14 @@ from typing import Any
 
 OPENCORE_SAMPLE_SHA256 = "a58ca93ee0e2ac199469b696606ba96bfaafb0a7902e57de6d557548a0c96a58"
 AMD_VANILLA_PATCHES_SHA256 = "4bc820109b3d020c3c547fa23c49e0098e4f4a2c625ed6184dd54e390e84e1ab"
+APPLE_MCE_REPORTER_INFO_SHA256 = "597ee9b2c34ef29bc6b9c2774c2e0c41e2a7847e6a99bdad595072c0961f4253"
 TARGET_DARWIN_VERSION = "25.6.0"
 CORE_COUNT_PATCH_MARKER = "Force cpuid_cores_per_package"
 ZEN4_IOPCI_PATCH_MARKER = "IOPCIIsHotplugPort"
+APPLE_NVRAM_GUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
+APPLE_MCE_REPORTER_KEXT = "AppleMCEReporterDisabler.kext"
+APPLE_MCE_REPORTER_BUNDLE_ID = "org.xlnc.disabler.MCEReporter"
+APPLE_MCE_REPORTER_BUNDLE_VERSION = "1.2"
 SAMPLE_SERIAL = "W00000000001"
 SAMPLE_MLB = "M0000000000000001"
 SAMPLE_ROM = "112233445566"
@@ -186,6 +191,25 @@ def build_config(
         raise ConfigurationError("pinned AMD_Vanilla source does not contain the expected Zen 4 IOPCI patch")
     kernel["Patch"] = selected
 
+    kernel_add = kernel.get("Add")
+    if not isinstance(kernel_add, list):
+        raise ConfigurationError("Sample.plist Kernel.Add must be an array")
+    mce_reporter_entries = [
+        entry
+        for entry in kernel_add
+        if isinstance(entry, dict) and entry.get("BundlePath") == APPLE_MCE_REPORTER_KEXT
+    ]
+    if len(mce_reporter_entries) != 1:
+        raise ConfigurationError(
+            "Sample.plist must contain exactly one AppleMCEReporterDisabler.kext entry"
+        )
+    mce_reporter_entries[0]["Enabled"] = True
+
+    nvram = _require_dict(result, "NVRAM", "Sample.plist")
+    nvram_add = _require_dict(nvram, "Add", "Sample.plist.NVRAM")
+    apple_nvram = _require_dict(nvram_add, APPLE_NVRAM_GUID, "Sample.plist.NVRAM.Add")
+    apple_nvram["prev-lang:kbd"] = b""
+
     platform_info = _require_dict(result, "PlatformInfo", "Sample.plist")
     generic = _require_dict(platform_info, "Generic", "Sample.plist.PlatformInfo")
     generic.update(
@@ -234,6 +258,17 @@ def _load_plist(path: Path, label: str) -> dict[str, Any]:
     if not isinstance(result, dict):
         raise ConfigurationError(f"{label} must contain a plist dictionary")
     return result
+
+
+def _verify_apple_mce_reporter_kext(path: Path) -> None:
+    label = "AppleMCEReporterDisabler.kext Contents/Info.plist"
+    verify_pinned_file(path, APPLE_MCE_REPORTER_INFO_SHA256, label)
+    bundle = _load_plist(path, label)
+    if (
+        bundle.get("CFBundleIdentifier") != APPLE_MCE_REPORTER_BUNDLE_ID
+        or bundle.get("CFBundleVersion") != APPLE_MCE_REPORTER_BUNDLE_VERSION
+    ):
+        raise ConfigurationError(f"{label} has an unexpected bundle identity or version")
 
 
 def _load_smbios(path: Path) -> dict[str, Any]:
@@ -299,6 +334,10 @@ def main(argv: list[str] | None = None) -> int:
             driver_path = args.output.parent / "Drivers" / driver
             if not driver_path.is_file() or driver_path.stat().st_size == 0:
                 raise ConfigurationError(f"EFI/OC/Drivers/{driver} is missing or empty")
+        mce_reporter_info = (
+            args.output.parent / "Kexts" / APPLE_MCE_REPORTER_KEXT / "Contents" / "Info.plist"
+        )
+        _verify_apple_mce_reporter_kext(mce_reporter_info)
         config = build_config(
             _load_plist(args.sample, "OpenCore Sample.plist"),
             _load_plist(args.amd_patches, "AMD_Vanilla patches.plist"),

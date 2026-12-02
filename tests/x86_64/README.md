@@ -95,9 +95,10 @@ tests/x86_64/exception-recovery/test-vm.sh /path/to/x86_64/kernel-headers
 ```
 
 The fixture-based recovery packager test needs `qemu-img`, `sgdisk` (from `gdisk`), and `mformat`, `mmd`, `mcopy`,
-and `mdir` (from `mtools`). It builds sparse 4 GiB images from synthetic OpenCore and Recovery files, checks the GPT
-EFI partition and FAT32 sector count against each other, and verifies the copied file contents for both supported
-Recovery pair names. It does not download or commit Apple recovery data.
+and `mdir` (from `mtools`), plus Python 3 for plist preflight. It builds sparse 4 GiB images from synthetic OpenCore
+and Recovery files, checks the GPT EFI partition and FAT32 sector count against each other, and verifies that the AMD
+reporter kext is present and enabled. It checks that the generated recovery image has mode `0600` and verifies the
+copied file contents for both supported Recovery pair names. It does not download or commit Apple recovery data.
 
 The smoke initramfs must print `XNU_LINUX_TCG_BOOTED` on its serial console and shut down before the timeout. TCG boots
 only a disposable Linux guest; it does not demonstrate macOS boot, KVM, Intel/AMD compatibility or useful performance.

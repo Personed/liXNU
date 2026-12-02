@@ -42,8 +42,17 @@ def patch(comment, *, enabled=True, minimum="22.4.0", maximum="25.99.99", replac
 
 
 def fixtures():
+    apple_nvram_guid = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
     sample = {
         "Kernel": {
+            "Add": [
+                {
+                    "BundlePath": "AppleMCEReporterDisabler.kext",
+                    "Enabled": False,
+                    "ExecutablePath": "",
+                    "PlistPath": "Contents/Info.plist",
+                }
+            ],
             "Patch": [{"Comment": "OpenCore sample placeholder", "Enabled": False}],
             "Quirks": {"ProvideCurrentCpuInfo": False},
         },
@@ -59,6 +68,10 @@ def fixtures():
                 "SystemSerialNumber": "W00000000001",
                 "SystemUUID": "00000000-0000-0000-0000-000000000000",
             }
+        },
+        "NVRAM": {
+            "Add": {apple_nvram_guid: {"prev-lang:kbd": b"ru-RU:252"}},
+            "Delete": {apple_nvram_guid: ["boot-args"]},
         },
         "UEFI": {
             "Drivers": [
@@ -121,6 +134,18 @@ class GeneratedConfigurationTests(unittest.TestCase):
         self.assertEqual(result["Misc"]["Security"]["Vault"], "Optional")
         self.assertEqual(result["PlatformInfo"]["Generic"]["SystemProductName"], "MacPro7,1")
         self.assertEqual(result["PlatformInfo"]["Generic"]["ROM"], bytes.fromhex("020000000001"))
+        mce = next(
+            entry
+            for entry in result["Kernel"]["Add"]
+            if entry["BundlePath"] == "AppleMCEReporterDisabler.kext"
+        )
+        self.assertTrue(mce["Enabled"])
+        apple_nvram = result["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]
+        self.assertEqual(apple_nvram["prev-lang:kbd"], b"")
+        self.assertNotIn(
+            "prev-lang:kbd",
+            result["NVRAM"]["Delete"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"],
+        )
         self.assertEqual(result["UEFI"]["Drivers"][1]["Path"], "OpenHfsPlus.efi")
         self.assertEqual(sample["Kernel"]["Patch"][0]["Comment"], "OpenCore sample placeholder")
 

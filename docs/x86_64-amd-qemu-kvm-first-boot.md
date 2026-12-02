@@ -46,7 +46,7 @@ images; use QEMU 10 or newer. See the official [Debian 13](https://packages.debi
 On Debian 13 or Ubuntu 26.04, install:
 
 ```sh
-sudo apt-get install qemu-system-x86 qemu-system-gui qemu-utils ovmf util-linux gdisk mtools curl unzip python3
+sudo apt-get install qemu-system-x86 qemu-system-gui qemu-utils ovmf util-linux gdisk mtools curl unzip python3 python3-jsonschema
 ```
 
 Check the actual versions and hardware before preparing the image:
@@ -116,10 +116,14 @@ Git.
 
 The release archive contains x86_64 EFI binaries and `Docs/Sample.plist`. That
 sample is a schema, not a boot-ready configuration: it has example SMBIOS
-values, `ProvideCurrentCpuInfo` disabled, and points to `HfsPlus.efi`, while the
-pinned release provides `OpenHfsPlus.efi`. The project generator applies the
-pinned AMD patch set, creates the QEMU profile, and fixes the HFS+ driver path.
-It verifies both source-file hashes before writing a config.
+values, `ProvideCurrentCpuInfo` disabled, the AMD MCE reporter disabler disabled,
+`prev-lang:kbd` set to Russian, and points to `HfsPlus.efi`, while the pinned
+release provides `OpenHfsPlus.efi`. The project generator applies the pinned AMD
+patch set, enables the AMD MCE reporter disabler, clears the initial recovery
+language preference so the first boot offers a language selector, creates the
+QEMU profile, and fixes the HFS+ driver path. Before writing a config, it
+verifies the source hashes for the OpenCore sample, AMD patches, and the exact
+MCE disabler Info.plist in the EFI tree.
 
 Use AMD_Vanilla commit
 [`eaf52ef292abf4ebec899df6d48626569ba50cc6`](https://github.com/AMD-OSX/AMD_Vanilla/commit/eaf52ef292abf4ebec899df6d48626569ba50cc6):
@@ -162,6 +166,14 @@ EFI_DIR="$VM_DIR/EFI"
 mkdir -p "$EFI_DIR"
 cp -a "$VM_DIR/OpenCore-1.0.8/X64/EFI/BOOT" "$EFI_DIR/"
 cp -a "$VM_DIR/OpenCore-1.0.8/X64/EFI/OC" "$EFI_DIR/"
+curl -fL -o "$VM_DIR/AppleMCEReporterDisabler-v1.0.0.zip" \
+  https://raw.githubusercontent.com/dortania/OpenCore-Legacy-Patcher/b36abba19ce8494ae0e3e036df23b960ed61e56c/payloads/Kexts/Misc/AppleMCEReporterDisabler-v1.0.0.zip
+printf '%s  %s\n' \
+  79fb8659a4e8776fb3c8706d3e54e6f212579fb863d3823241ba0eca8ecb2a78 \
+  "$VM_DIR/AppleMCEReporterDisabler-v1.0.0.zip" | sha256sum --check --strict
+mkdir -p "$EFI_DIR/OC/Kexts"
+unzip -oq "$VM_DIR/AppleMCEReporterDisabler-v1.0.0.zip" \
+  'AppleMCEReporterDisabler.kext/*' -d "$EFI_DIR/OC/Kexts"
 python3 "$REPO_DIR/scripts/x86_64/configure_opencore_amd.py" \
   --sample "$VM_DIR/OpenCore-1.0.8/Docs/Sample.plist" \
   --amd-patches "$VM_DIR/AMD_Vanilla-patches.plist" \
@@ -181,6 +193,13 @@ generator rejects an SMBIOS input that is group/world-readable. The generated
 core-count replacement must match launcher `CPUS`; if
 you change vCPU topology from four cores, rerun the generator with the same
 count as `--vcpus` and `CPUS` (use guest cores, not host SMT threads).
+The kext archive is pinned to the
+[`dortania/OpenCore-Legacy-Patcher` source commit](https://github.com/dortania/OpenCore-Legacy-Patcher/tree/b36abba19ce8494ae0e3e036df23b960ed61e56c/payloads/Kexts/Misc)
+and checked by SHA-256. Its bundle reports version `1.2`; the upstream name is
+`v1.0.0`. The [OpenCore Install Guide](https://dortania.github.io/OpenCore-Install-Guide/ktext.html#extras)
+requires this kext on AMD with macOS 12.3+ for the affected `MacPro7,1` SMBIOS.
+Do not omit it. Recovery-disk preflight fails unless the config enables it and
+the matching bundle is present in the EFI tree.
 
 Validate the configured file with the Linux validator included in the same
 OpenCore 1.0.8 release:
@@ -208,15 +227,21 @@ files.
   "$VM_DIR/tahoe-recovery.raw" \
   "$EFI_DIR" \
   "$RECOVERY_DIR"
-qemu-img create -f qcow2 "$VM_DIR/tahoe-install.qcow2" 100G
+(
+  umask 077
+  qemu-img create -f qcow2 "$VM_DIR/tahoe-install.qcow2" 100G
+)
+chmod 600 "$VM_DIR/tahoe-install.qcow2"
 ```
 
 The first disk is a sparse 4 GiB GPT/FAT32 UEFI boot source with OpenCore and
 the Recovery image. The second disk is a new writable 100 GiB installation
 target. The launcher creates a persistent overlay for the boot source, but
 writes directly to `INSTALL_DISK`; always point it at a new, disposable qcow2
-file. The install target's contents persist across VM runs. To start over,
-create a new target image rather than reusing a disk with data you need.
+file. Both output images are private to the current user (mode `0600`): the
+recovery disk contains the generated SMBIOS config, and the install target may
+hold guest data. The install target's contents persist across VM runs. To start
+over, create a new target image rather than reusing a disk with data you need.
 
 Record the downloaded image hashes and both disks' virtual sizes (not the
 sparse files' allocated sizes) for the run record:
@@ -263,6 +288,28 @@ and check it against the [record schema](x86_64-amd-qemu-kvm-first-boot-record-v
 ```sh
 cp "$REPO_DIR/docs/x86_64-amd-qemu-kvm-first-boot-record-v1.template.json" \
   "$VM_DIR/amd-tahoe-first-boot.json"
+python3 - "$REPO_DIR/docs/x86_64-amd-qemu-kvm-first-boot-record-v1.schema.json" \
+  "$VM_DIR/amd-tahoe-first-boot.json" <<'PY'
+import json
+import sys
+from jsonschema import Draft202012Validator
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    schema = json.load(source)
+with open(sys.argv[2], encoding="utf-8") as source:
+    record = json.load(source)
+Draft202012Validator.check_schema(schema)
+errors = sorted(
+    Draft202012Validator(schema).iter_errors(record),
+    key=lambda error: tuple(str(part) for part in error.path),
+)
+if errors:
+    for error in errors:
+        path = ".".join(str(part) for part in error.path) or "record"
+        print(f"{path}: {error.message}", file=sys.stderr)
+    sys.exit(1)
+print("First-boot record matches the schema.")
+PY
 ```
 
 Fill every host, guest, artifact, and stage field as the run proceeds. Keep
@@ -279,7 +326,8 @@ Record each stage independently:
 
 1. `--check` prints `Preflight OK` for QEMU/KVM and both image files.
 2. OVMF opens the OpenCore picker from the 4 GiB recovery disk.
-3. OpenCore starts the Tahoe Recovery environment.
+3. OpenCore starts Tahoe Recovery and presents the language selector on the
+   initial boot; choose the desired language.
 4. Disk Utility identifies the separate 100 GiB install target. Erase that
    target as GUID/APFS; do not erase the 4 GiB recovery disk.
 5. `Reinstall macOS Tahoe` completes and the VM reboots. Keep the recovery disk

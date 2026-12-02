@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Personed/liXNU/blob/main/docs/x86_64-native-acceptance-record-v1.schema.json",
   "title": "liXNU native x86_64 hosted-XNU acceptance record, version 1",
-  "description": "One physical Linux x86_64 acceptance run for exactly one Intel or AMD machine. Every non-pending status requires SHA-256-addressed evidence. This schema does not itself verify evidence or establish support.",
+  "description": "One physical Linux x86_64 acceptance run for exactly one Intel or AMD machine. Every non-pending status requires SHA-256-addressed evidence. This schema does not itself verify evidence or establish support. A run-level pass does not establish CPU, RAM, or Linux-kernel floors; each floor assessment is separate.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -671,7 +671,8 @@
         "firmware_reservation_evidence",
         "fki_carveout",
         "xnu_managed_memory_bytes",
-        "evidence"
+        "evidence",
+        "xnu_memory_evidence"
       ],
       "properties": {
         "installed_ram_bytes": {
@@ -796,6 +797,12 @@
           "items": {
             "$ref": "#/$defs/evidenceRef"
           }
+        },
+        "xnu_memory_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
         }
       }
     },
@@ -911,6 +918,14 @@
                     "const": "confirmed"
                   }
                 }
+              },
+              "asset_alias": {
+                "type": "string",
+                "minLength": 1
+              },
+              "cpu_model": {
+                "type": "string",
+                "minLength": 1
               }
             }
           },
@@ -951,9 +966,59 @@
           },
           "linux_kernel": {
             "properties": {
+              "distribution": {
+                "type": "string",
+                "minLength": 1
+              },
+              "release": {
+                "type": "string",
+                "minLength": 1
+              },
+              "build_string": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_revision": {
+                "type": "string",
+                "minLength": 1
+              },
+              "headers_release": {
+                "type": "string",
+                "minLength": 1
+              },
+              "headers_sha256": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "config_source": {
+                "type": "string",
+                "minLength": 1
+              },
               "config_sha256": {
                 "type": "string",
                 "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "config_matches_running_kernel": {
+                "const": "yes"
+              },
+              "page_size_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "compiler_identity": {
+                "type": "string",
+                "minLength": 1
+              },
+              "compiler_version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kbuild_version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "build_manifest_evidence": {
+                "minItems": 1
               }
             }
           },
@@ -977,12 +1042,89 @@
           },
           "memory": {
             "properties": {
+              "installed_ram_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "installed_ram_evidence": {
+                "minItems": 1
+              },
+              "before_artifact": {
+                "properties": {
+                  "mem_total_kib": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "mem_available_kib": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "captured_at_utc": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "at_native_boot": {
+                "properties": {
+                  "mem_total_kib": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "mem_available_kib": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "captured_at_utc": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "firmware_reservations_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "firmware_reservation_evidence": {
+                "minItems": 1
+              },
               "fki_carveout": {
                 "properties": {
                   "status": {
                     "const": "measured"
+                  },
+                  "base_physical_address": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size_bytes": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "ownership_description": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "evidence": {
+                    "minItems": 1
                   }
                 }
+              },
+              "xnu_managed_memory_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "xnu_memory_evidence": {
+                "minItems": 1
+              },
+              "evidence": {
+                "minItems": 1
               }
             }
           },
@@ -992,6 +1134,9 @@
                 "properties": {
                   "status": {
                     "const": "pass"
+                  },
+                  "evidence": {
+                    "minItems": 1
                   }
                 }
               },
@@ -999,6 +1144,9 @@
                 "properties": {
                   "status": {
                     "const": "pass"
+                  },
+                  "evidence": {
+                    "minItems": 1
                   }
                 }
               },
@@ -1006,6 +1154,9 @@
                 "properties": {
                   "status": {
                     "const": "pass"
+                  },
+                  "evidence": {
+                    "minItems": 1
                   }
                 }
               },
@@ -1013,6 +1164,9 @@
                 "properties": {
                   "status": {
                     "const": "pass"
+                  },
+                  "evidence": {
+                    "minItems": 1
                   }
                 }
               },
@@ -1020,10 +1174,89 @@
                 "properties": {
                   "status": {
                     "const": "pass"
+                  },
+                  "evidence": {
+                    "minItems": 1
                   }
                 }
               }
             }
+          },
+          "build_artifacts": {
+            "properties": {
+              "fki": {
+                "properties": {
+                  "source_commit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_uri": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  },
+                  "build_manifest_evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "xnu_module": {
+                "properties": {
+                  "source_commit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_uri": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  },
+                  "build_manifest_evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "machine_layer": {
+                "properties": {
+                  "source_commit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_uri": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  },
+                  "build_manifest_evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          },
+          "overall_evidence": {
+            "minItems": 1
           }
         },
         "required": [

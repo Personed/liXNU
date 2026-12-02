@@ -118,6 +118,32 @@ evidence does not show that the patches are safe or needed in hosted XNU. The
 next AMD work remains native CPUID/MSR support, CPU information behavior,
 virtual-machine coverage, and separate physical acceptance.
 
+
+## Current native x86_64 stub gate
+
+The x86_64 module target currently links the fail-closed stub and CPU
+preflight. It captures CPUID on one pinned Linux CPU and requires the vendor
+string `GenuineIntel` before checking family, model, or x86_64h features.
+Other vendors, including `AuthenticAMD`, are rejected with
+`-EOPNOTSUPP`. Even a CPU that passes the Intel preflight is rejected because
+the native x86_64 world switch is not implemented.
+
+The CPU fixture changes a feature-complete profile to `AuthenticAMD` and
+expects `UNSUPPORTED_VENDOR`. The QEMU TCG smoke uses
+`-cpu max,vendor=AuthenticAMD`, checks the observed vendor in the refusal
+log, and verifies that the stub stops before its family, feature, and
+world-switch gates. This covers the synthetic stub path; it is not evidence
+from physical AMD hardware and does not exercise AMD CPU initialization,
+host-state transitions, hosted-XNU boot, host integrity, or guest shutdown.
+
+The preflight facts are pinned to public XNU
+`xnu-12377.121.6` at commit
+`ac9718fb1af618d5ce8678d0dc6e8a58f252216f`, as recorded in
+`xnu-ko/x86_64_cpu_compat.h`. That source pin does not establish the vendor
+or family behavior of the requested Tahoe 26.7.3 (25G342) XNU/KDK pair.
+Keep native x86_64 fail-closed until the exact target source is verified and
+independent physical Intel and AMD acceptance is recorded.
+
 The census is an input to an AMD port; it is not evidence that AMD PCs are
 supported. That claim still requires native AMD CPU initialization and MSR/CPUID
 handling in the hosted kernel, an implementation of any required OpenCore CPU

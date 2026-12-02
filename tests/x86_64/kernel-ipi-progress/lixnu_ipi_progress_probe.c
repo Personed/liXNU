@@ -315,7 +315,7 @@ static int lixnu_ipi_owner_thread(void *opaque)
 {
 	struct lixnu_ipi_progress_probe *probe = opaque;
 	unsigned long flags;
-	u64 start_ns;
+	u64 start_ns, callback_deadline_ns;
 	int owner_cpu, remote_cpu, observer_cpu, error, cleanup_error;
 
 	probe->owner_pid = current->pid;
@@ -398,6 +398,12 @@ static int lixnu_ipi_owner_thread(void *opaque)
 	probe->remote_completed_during_window =
 		atomic_read(&probe->remote_completed);
 	local_irq_restore(flags);
+	/* Keep the owner kthread in task context while the test IPIs drain. */
+	callback_deadline_ns = ktime_get_ns() +
+		(u64)IPI_WORKER_TIMEOUT_MS * NSEC_PER_MSEC;
+	while (!atomic_read(&probe->remote_completed) &&
+	       ktime_get_ns() < callback_deadline_ns)
+		cpu_relax();
 	preempt_enable();
 
 	if (!probe->ipi_queued_during_window)
@@ -405,6 +411,8 @@ static int lixnu_ipi_owner_thread(void *opaque)
 	else if (probe->callback_during_window ||
 		 probe->remote_completed_during_window)
 		error = -EUCLEAN;
+	else if (!atomic_read(&probe->remote_completed))
+		error = -ETIMEDOUT;
 
 	if (!wait_for_completion_timeout(&probe->remote_done,
 					 msecs_to_jiffies(IPI_WORKER_TIMEOUT_MS))) {

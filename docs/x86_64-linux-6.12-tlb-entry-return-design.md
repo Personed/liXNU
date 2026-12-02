@@ -72,7 +72,7 @@ the steps that the normal stub supplies:
 | CPL0 `error_entry()` | After saving/clearing GPRs, the kernel-mode path does not `swapgs`, switch CR3, enter IBRS, or run the user-return untraining sequence. It does execute `FENCE_SWAPGS_KERNEL_ENTRY`, `CALL_DEPTH_ACCOUNT`, and `VALIDATE_UNRET_END` before returning the register-frame pointer ([`entry_64.S`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/entry_64.S#L1034-L1060)). | Restore and validate Linux state before C; explicitly reproduce each active alternative below or prove an equivalent sequence for the pinned profile. |
 | `FENCE_SWAPGS_KERNEL_ENTRY` | The alternative emits `lfence` only when runtime `X86_FEATURE_FENCE_SWAPGS_KERNEL` is active ([`calling.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/entry/calling.h#L362-L367)). | Record the runtime feature and show the matching bridge instruction sequence; `CPU_MITIGATIONS=y` alone does not establish the patched alternative. |
 | `CALL_DEPTH_ACCOUNT` | Active only when `CONFIG_MITIGATION_CALL_DEPTH_TRACKING=y` and runtime `X86_FEATURE_CALL_DEPTH` is active ([`nospec-branch.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/nospec-branch.h#L311-L316)). The marker-only #422 config has the Kconfig symbol enabled but does not log that runtime feature. | Log both gates and the per-CPU call-depth value before and after the wrapper; prove the direct call and return leave the counter balanced. |
-| `VALIDATE_UNRET_END` and returns | The validation macro is an objtool annotation plus `nop` when `CONFIG_NOINSTR_VALIDATION` and `CONFIG_MITIGATION_UNRET_ENTRY` or `CONFIG_MITIGATION_SRSO` are enabled ([`nospec-branch.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/nospec-branch.h#L204-L210)). The #422 report records UNRET and SRSO, but not `CONFIG_NOINSTR_VALIDATION`; its profile also has `MITIGATION_RETHUNK=y`. | Record `CONFIG_NOINSTR_VALIDATION`, inspect the linked bridge/trampoline disassembly under the exact profile, and verify the C return plus custom IRET path rather than assuming the stock `error_return` sequence. |
+| `VALIDATE_UNRET_END` and returns | The validation macro is an objtool annotation plus `nop` when `CONFIG_NOINSTR_VALIDATION` and `CONFIG_MITIGATION_UNRET_ENTRY` or `CONFIG_MITIGATION_SRSO` are enabled ([`nospec-branch.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/nospec-branch.h#L204-L210)). The #422 report records UNRET and SRSO, but not `CONFIG_NOINSTR_VALIDATION`; its profile also has `MITIGATION_RETHUNK=y`, which routes the stock `RET` sequence through the return thunk ([`linkage.h`](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/linkage.h#L43-L50)). | Record `CONFIG_NOINSTR_VALIDATION`, inspect the linked bridge/trampoline disassembly under the exact profile, and verify the C return plus custom IRET path rather than assuming the stock `error_return` sequence. |
 
 These exclusions narrow the candidate path, but do not approve a direct
 wrapper call. Before implementation acceptance, a bridge-specific build and
@@ -265,6 +265,47 @@ wrapper or instrumentation path instead requires `pt_regs` to mirror the
 hardware-saved shim IF=1, the bridge needs an explicitly reviewed
 hardirq-tracing transition; it may not silently mix the two frames.
 
+### Step 5 SysV call frame and `pt_regs` layout
+
+In Linux v6.12, `struct pt_regs` is 168 bytes. These offsets are the
+expected layout; the bridge patch must derive its assembly constants from
+the pinned header or generated offsets and fail at build time if they differ
+([source](https://github.com/torvalds/linux/blob/v6.12/arch/x86/include/asm/ptrace.h#L103-L170)):
+
+| Field | Offset | Field | Offset | Field | Offset |
+| --- | ---: | --- | ---: | --- | ---: |
+| `r15` | 0 | `r14` | 8 | `r13` | 16 |
+| `r12` | 24 | `bp` | 32 | `bx` | 40 |
+| `r11` | 48 | `r10` | 56 | `r9` | 64 |
+| `r8` | 72 | `ax` | 80 | `cx` | 88 |
+| `dx` | 96 | `si` | 104 | `di` | 112 |
+| `orig_ax` | 120 | `ip` | 128 | `cs` slot | 136 |
+| `flags` | 144 | `sp` | 152 | `ss` slot | 160 |
+
+For the direct call, the bridge invokes the selected wrapper as
+`void wrapper(struct pt_regs *regs)`: set live `%rdi = regs_base`, where
+`regs_base` points to the 168-byte synthetic frame. The saved Linux worker
+`di` value remains in `regs->di`; it is not the live `%rdi` call argument.
+Place `regs_base) below the saved worker task RSP, reserve the complete
+wrapper stack budget below `regs_base), and assert both regions stay within
+the task-stack bounds before arming. The current design has not yet derived
+a numeric maximum wrapper/callback stack budget.
+
+With the frame at `[regs_base, regs_base + 168)), use
+`%rsp = regs_base) at the call site: `%rsp % 16 == 0` before `call`,
+and the wrapper enters with `%rsp % 16 == 8` after the return address is
+pushed. Set `regs->ip) to the mapped bridge continuation label and
+`regs->sp) to the saved Linux worker continuation RSP, not to
+`regs_base) or the temporary call stack. The wrapper returns `void) to
+that assembly label. The control record, not caller-clobbered live
+registers, owns the shim frame and saved Linux GPRs; after the wrapper,
+reload every value needed for shim restoration from that record.
+
+This specifies the data and SysV call contract, not the assembly
+implementation. The bridge still needs an independently reviewed
+instruction-level prologue/epilogue, stack budget, return-thunk/call-depth
+behavior, and fail-stop path.
+  
 ## Return from the test shim to the Linux worker
 
 Servicing one IPI returns to the synthetic shim; it does not finish the

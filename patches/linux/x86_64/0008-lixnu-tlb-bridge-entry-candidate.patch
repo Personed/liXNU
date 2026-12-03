@@ -183,23 +183,22 @@ index 0000000..19eadd7
 +
 +#endif /* _ASM_X86_LIXNU_TLB_BRIDGE_CANDIDATE_H */
 diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
-index 3cc82f6..450c4f9 100644
+index 233011a..e2aba44 100644
 --- a/arch/x86/kernel/Makefile
 +++ b/arch/x86/kernel/Makefile
-@@ -3,0 +4,3 @@ CFLAGS_lixnu_tlb_bridge_preflight_layout.o += -fstack-usage
+@@ -58,0 +59,3 @@ CFLAGS_lixnu_tlb_bridge_preflight_layout.o += -fstack-usage
 +obj-$(CONFIG_X86_64)	+= lixnu_tlb_bridge_candidate_layout.o
 +obj-$(CONFIG_X86_64)	+= lixnu_tlb_bridge_candidate_entry.o
 +CFLAGS_lixnu_tlb_bridge_candidate_layout.o += -fstack-usage
 diff --git a/arch/x86/kernel/asm-offsets.c b/arch/x86/kernel/asm-offsets.c
-index 34515a3..9ca8322 100644
+index 8a338b1..0459080 100644
 --- a/arch/x86/kernel/asm-offsets.c
 +++ b/arch/x86/kernel/asm-offsets.c
-@@ -1,0 +2,3 @@
+@@ -23,0 +24,3 @@
 +#ifdef CONFIG_X86_64
 +#include <asm/lixnu_tlb_bridge_candidate.h>
 +#endif
-@@ -4,0 +8,145 @@
-+
+@@ -181,0 +185,145 @@ static void __used common(void)
 +#ifdef CONFIG_X86_64
 +	BLANK();
 +	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SIZE,
@@ -344,6 +343,7 @@ index 34515a3..9ca8322 100644
 +	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_PTREGS_FLAGS, pt_regs, flags);
 +	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_THREAD_SIZE, THREAD_SIZE);
 +#endif
++
 diff --git a/arch/x86/kernel/lixnu_tlb_bridge_candidate_entry.S b/arch/x86/kernel/lixnu_tlb_bridge_candidate_entry.S
 new file mode 100644
 index 0000000..c4f2c5c

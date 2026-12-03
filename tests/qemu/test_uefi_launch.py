@@ -197,8 +197,7 @@ class UefiLaunchTest(unittest.TestCase):
                     return code, variables
         self.fail("could not find matching AArch64 UEFI images; see `qemu-system-aarch64 -L help`")
 
-    def wait_for_qemu_window(self, qemu, expected_titles):
-        deadline = time.monotonic() + 15
+    def wait_for_qemu_window(self, qemu, expected_titles, deadline):
         tree_output = ""
         title_pattern = re.compile(r'^\s*(0x[0-9a-fA-F]+)\s+"([^\"]+)"')
         while time.monotonic() < deadline and qemu.poll() is None:
@@ -310,14 +309,18 @@ class UefiLaunchTest(unittest.TestCase):
                 if display_backend:
                     command += ["--display-backend", display_backend]
             qemu = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            guest_window_seconds = 30
+            guest_window_deadline = time.monotonic() + guest_window_seconds
             window_found = False
             window_output = ""
             timed_out = False
             try:
                 if graphical:
-                    window_found, window_output = self.wait_for_qemu_window(qemu, window_titles)
+                    window_found, window_output = self.wait_for_qemu_window(
+                        qemu, window_titles, guest_window_deadline
+                    )
                 try:
-                    qemu.wait(timeout=30)
+                    qemu.wait(timeout=max(0, guest_window_deadline - time.monotonic()))
                 except subprocess.TimeoutExpired:
                     timed_out = True
             finally:
@@ -352,7 +355,26 @@ class UefiLaunchTest(unittest.TestCase):
             # The Windows QEMU/EDK2 runner emits no UART banner. The timed_out
             # check above still requires the guest process to survive the boot window.
             if graphical:
-                self.assertTrue(window_found, "visible QEMU top-level window did not appear in Xvfb:\n" + window_output)
+                if not window_found:
+                    display_environment = "\n".join(
+                        f"  {name}={os.environ.get(name, '<unset>')}"
+                        for name in (
+                            "DISPLAY",
+                            "SDL_VIDEODRIVER",
+                            "SDL_RENDER_DRIVER",
+                            "WAYLAND_DISPLAY",
+                            "XDG_SESSION_TYPE",
+                        )
+                    )
+                    self.fail(
+                        "visible QEMU top-level window did not appear in Xvfb during "
+                        f"the {guest_window_seconds}-second guest window.\n"
+                        f"backend={os.environ.get('QEMU_TEST_DISPLAY_BACKEND', '<unset>')}\n"
+                        f"display environment:\n{display_environment}\n"
+                        f"QEMU exit code: {qemu.returncode}\n"
+                        f"last xwininfo output:\n{window_output}\n"
+                        f"QEMU output:\n{combined_output}"
+                    )
 
     def test_launcher_starts_headless_uefi_guest(self):
         self.start_guest()

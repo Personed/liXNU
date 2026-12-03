@@ -2,12 +2,67 @@
 
 ## Project goal
 
-Port the hosted-XNU runtime to native x86_64 Linux PCs while preserving the working ARM64 hosted-XNU path. The Intel-compatible runtime target is macOS Tahoe 26.7.3; do not claim universal PC compatibility.
+Port Personed/liXNU's hosted-XNU runtime to physical Linux PCs with x86_64 Intel and AMD CPUs, targeting macOS Tahoe 26.7.3 build 25G342. Preserve the existing ARM64 hosted-XNU runtime and the complementary QEMU routes. Keep native x86_64 experimental and fail-closed until the exact target source is verified and physical acceptance is independently documented on both Intel and AMD hardware. Do not claim universal PC compatibility.
 
 - **ARM64 Linux:** preserve the existing direct XNU-in-Linux runtime using `fki.ko` and `xnu.ko`, including its build and runtime behavior and macOS 27 target.
-- **x86_64 Intel and AMD Linux:** port FKI, XNU hosting, machine-layer code, and architecture-specific build outputs to x86_64; target macOS Tahoe 26 x86_64. The port is experimental until the native hosted-XNU path is validated on physical hosts. Keep Intel and AMD acceptance separate.
-- **Complementary tools:** retain QEMU/KVM guest launching and QEMU TCG/ARM64 workflows as optional experiments and test harnesses. They do not replace or redefine the native x86_64 port.
+- **x86_64 Intel and AMD Linux:** port FKI, XNU hosting, machine-layer code, and architecture-specific build outputs to x86_64 for Tahoe 26.7.3 / 25G342. Keep the path experimental and fail-closed until exact source provenance and native physical acceptance are established. Record Intel and AMD acceptance separately.
+- **Complementary routes:** preserve QEMU TCG → ARM64 Linux → FKI/XNU → PureDarwin, the existing ARM64 hosted-XNU runtime, and QEMU/KVM macOS guest launching. These routes support development and portability but do not establish native x86_64 hosted-XNU acceptance.
 - Track host OS and CPU profiles separately. Virtualized CI proves only the tested runner profile; it does not establish physical-PC or universal compatibility. Do not claim a physical profile without a full native-route test on that hardware.
+
+## Active acceptance gate: native hosted-XNU on physical Intel and AMD
+
+The active goal is a native hosted-XNU boot on separate physical x86_64 Intel
+and AMD Linux PCs, using the Tahoe 26.7.3 / 25G342 target. Keep both vendor
+records pending until the evidence is collected on the corresponding hardware.
+
+- Verify and record the provenance, revision, build identity, and hashes of the
+  exact XNU/KDK inputs for 25G342 before claiming target compatibility. A hash
+  from an unauthenticated third-party mirror does not establish Apple source
+  provenance.
+- For each vendor, record bare-metal status, CPU vendor/family/model/features,
+  Linux distribution and kernel release/configuration, installed and available
+  RAM, relevant reservations, and the exact module/collection hashes used.
+- Demonstrate hosted-XNU boot, continued Linux-host integrity, and a clean
+  guest-initiated shutdown on that physical host. Preserve the raw logs and
+  independent evidence references in the native acceptance record.
+- Measure Intel and AMD CPU, RAM, and Linux-kernel requirements separately.
+  Keep each minimum unknown until it has been measured and documented on
+  physical hardware; do not infer it from compile checks, fixtures, CI, or VMs.
+- Keep `fki.ko`/`xnu.ko` fail-closed until the target source and both physical
+  vendor gates pass. A QEMU/KVM macOS guest or QEMU TCG ARM64 guest is not
+  native hosted-XNU evidence.
+
+Use the [native acceptance runbook](docs/x86_64-native-acceptance-runbook.md),
+[physical acceptance criteria](docs/x86_64-physical-acceptance.md), and
+[versioned acceptance record](docs/x86_64-native-acceptance-record-v1.schema.json)
+for the per-host procedure and evidence fields.
+
+## Complementary milestone: first Tahoe guest on physical AMD
+
+Prepare and document a repeatable first macOS Tahoe 26.7.3 x86_64 guest test
+under QEMU/KVM on a physical AMD Linux PC, while preserving the existing ARM64
+runtime and CI. This guest test is complementary to the active native hosted-XNU
+acceptance gate above: it does not test `fki.ko`/`xnu.ko`, prove native x86_64
+hosted-XNU support, or replace that gate.
+
+- Keep the host-independent preparation path in
+  [`docs/x86_64-amd-qemu-kvm-first-boot.md`](docs/x86_64-amd-qemu-kvm-first-boot.md)
+  and its disk helper reproducible. Pin OpenCore and AMD patch inputs; keep
+  Apple images, the Apple SMC OSK, and generated SMBIOS serial values out of Git
+  and logs.
+- Require a physical AMD x86_64 Linux host with AMD-V, usable `/dev/kvm`, QEMU
+  10 or newer, and the launcher CPU feature floor. Check the CPU family against
+  the pinned AMD patch source; CI, TCG, nested KVM, and module-build/refusal
+  tests do not count as this acceptance.
+- Record the host CPU vendor/family/model, bare-metal status, kernel, QEMU and
+  OpenCore versions, AMD patch revision, recovery image digest, and guest
+  profile. Record each boot stage, installed macOS version/build, display/input/
+  network/storage results, clean guest shutdown and QEMU exit, and Linux host
+  integrity. Count Tahoe target acceptance only when the installed guest
+  reports `26.7.3` / `25G342`.
+- If physical AMD hardware is unavailable, complete all independent code,
+  runbook, and automated validation work, then leave only the physical boot and
+  its evidence explicitly pending. Do not infer a pass from virtualized CI.
 
 ## Native x86_64 hosted-XNU port
 

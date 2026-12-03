@@ -6,6 +6,8 @@ on:
     paths:
       - 'patches/linux/x86_64/0001-bounded-boot-reservation.patch'
       - 'patches/linux/x86_64/0002-lixnu-test-mediation.patch'
+      - 'patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch'
+      - 'patches/linux/x86_64/0007-lixnu-test-ipi-wrapper-tags.patch'
       - 'tests/x86_64/kernel-mediation/**'
       - 'tests/x86_64/kernel-ipi-progress/**'
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
@@ -15,11 +17,14 @@ on:
     paths:
       - 'patches/linux/x86_64/0001-bounded-boot-reservation.patch'
       - 'patches/linux/x86_64/0002-lixnu-test-mediation.patch'
+      - 'patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch'
+      - 'patches/linux/x86_64/0007-lixnu-test-ipi-wrapper-tags.patch'
       - 'tests/x86_64/kernel-mediation/**'
       - 'tests/x86_64/kernel-ipi-progress/**'
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
       - 'tests/x86_64/test-kernel-ipi-progress-vm.sh'
       - '.github/workflows/x86_64-kernel-ipi-progress.yml'
+  workflow_dispatch:
 
 jobs:
   linux-612-ipi-progress-vm:
@@ -27,6 +32,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare evidence directory
+        run: mkdir -p "$RUNNER_TEMP/ipi-progress-evidence"
       - name: Install kernel build and VM dependencies
         run: |
           sudo apt-get update -qq
@@ -37,13 +44,64 @@ jobs:
           echo 'c148131ddf77ec5252eb1067cad8ed62b498c4bee79cc46b44659f2348cbd494  '"$RUNNER_TEMP/linux-6.12.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/linux-6.12.tar.gz" -C "$RUNNER_TEMP"
       - name: Build disposable Linux test kernel
+        env:
+          LIXNU_TEST_KERNEL_ENABLE_CONFIG: PREEMPT_COUNT PROVE_LOCKING TRACE_IRQFLAGS LIXNU_TEST_IPI_WRAPPER_AUDIT
+          LIXNU_TEST_KERNEL_DISABLE_CONFIG: X86_FRED
+          LIXNU_TEST_KERNEL_NR_CPUS: 4
         run: |
           bash tests/x86_64/build-boot-reserve-test-kernel.sh \
             "$RUNNER_TEMP/linux-6.12" "$RUNNER_TEMP/linux-build" \
-            "$GITHUB_WORKSPACE/patches/linux/x86_64/0002-lixnu-test-mediation.patch"
+            "$GITHUB_WORKSPACE/patches/linux/x86_64/0002-lixnu-test-mediation.patch" \
+            "$GITHUB_WORKSPACE/patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch" \
+            "$GITHUB_WORKSPACE/patches/linux/x86_64/0007-lixnu-test-ipi-wrapper-tags.patch"
       - name: Verify asynchronous call-function IPI progress in QEMU
+        env:
+          LIXNU_TEST_SOURCE_ARCHIVE: ${{ runner.temp }}/linux-6.12.tar.gz
         run: |
           bash tests/x86_64/test-kernel-ipi-progress-vm.sh \
             "$RUNNER_TEMP/linux-build" \
             "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" \
-            "$(command -v busybox)"
+            "$(command -v busybox)" \
+            "$RUNNER_TEMP/ipi-progress-evidence"
+      - name: Package pinned IPI test inputs
+        if: always()
+        run: |
+          evidence="$RUNNER_TEMP/ipi-progress-evidence"
+          mkdir -p "$evidence"
+          if [[ -f "$RUNNER_TEMP/linux-build/.config" ]]; then
+            cp "$RUNNER_TEMP/linux-build/.config" "$evidence/linux-6.12.config"
+            {
+              grep -E '^CONFIG_(NR_CPUS|X86_FRED|LIXNU_TEST_IPI_WRAPPER_AUDIT|PREEMPT_COUNT|PROVE_LOCKING|TRACE_IRQFLAGS)=' "$RUNNER_TEMP/linux-build/.config" || true
+              grep -E '^# CONFIG_(X86_FRED|LIXNU_TEST_IPI_WRAPPER_AUDIT|PREEMPT_COUNT|PROVE_LOCKING|TRACE_IRQFLAGS) is not set$' "$RUNNER_TEMP/linux-build/.config" || true
+            } > "$evidence/config-symbols.txt"
+          fi
+          if [[ -f "$RUNNER_TEMP/linux-build/include/config/kernel.release" ]]; then
+            cp "$RUNNER_TEMP/linux-build/include/config/kernel.release" "$evidence/kernel.release"
+          fi
+          qemu-system-x86_64 --version > "$evidence/qemu-version.txt" 2>&1 || true
+          : > "$evidence/input-sha256s.txt"
+          while IFS='|' read -r name path; do
+            if [[ -f "$path" ]]; then
+              printf '%s  %s\n' "$(sha256sum "$path" | cut -d' ' -f1)" "$name" \
+                >> "$evidence/input-sha256s.txt"
+            else
+              printf 'MISSING  %s\n' "$name" >> "$evidence/input-sha256s.txt"
+            fi
+          done <<EOF
+          linux-6.12.tar.gz|$RUNNER_TEMP/linux-6.12.tar.gz
+          linux-6.12.config|$RUNNER_TEMP/linux-build/.config
+          config-symbols.txt|$evidence/config-symbols.txt
+          linux-6.12-bzImage|$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage
+          0002-lixnu-test-mediation.patch|$GITHUB_WORKSPACE/patches/linux/x86_64/0002-lixnu-test-mediation.patch
+          0006-lixnu-test-ipi-wrapper-audit.patch|$GITHUB_WORKSPACE/patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch
+          0007-lixnu-test-ipi-wrapper-tags.patch|$GITHUB_WORKSPACE/patches/linux/x86_64/0007-lixnu-test-ipi-wrapper-tags.patch
+          lixnu_ipi_progress_probe.c|$GITHUB_WORKSPACE/tests/x86_64/kernel-ipi-progress/lixnu_ipi_progress_probe.c
+          test-kernel-ipi-progress-vm.sh|$GITHUB_WORKSPACE/tests/x86_64/test-kernel-ipi-progress-vm.sh
+          EOF
+      - name: Upload IPI progress evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86-ipi-progress-evidence
+          path: ${{ runner.temp }}/ipi-progress-evidence/
+          if-no-files-found: error

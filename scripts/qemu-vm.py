@@ -3,9 +3,11 @@
 """Start an ARM64 Linux VM with full-system software emulation."""
 
 import argparse
+import json
 import os
 import platform
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -187,6 +189,97 @@ def paths_refer_to_same_file(path, other):
     )
 
 
+def qemu_image_path(filename, relative_to):
+    file_protocol = filename.startswith("file:")
+    if file_protocol:
+        filename = filename[5:]
+    if not filename:
+        raise ValueError("qemu-img reported an empty image path")
+
+    colon = filename.find(":")
+    separators = [filename.find("/")]
+    if os.name == "nt":
+        separators.append(filename.find("\\"))
+    separators = [index for index in separators if index >= 0]
+    first_separator = min(separators, default=len(filename))
+    windows_drive = (
+        os.name == "nt"
+        and len(filename) >= 2
+        and filename[0].isalpha()
+        and filename[1] == ":"
+    )
+    # QEMU treats a colon as a protocol separator only before the first path separator.
+    if colon >= 0 and colon < first_separator and not windows_drive:
+        raise ValueError(f"qemu-img reported a non-file image path: {filename}")
+
+    path = Path(filename)
+    if os.name == "nt":
+        if path.root and not path.drive:
+            # A rooted path without a drive inherits QEMU's process working drive.
+            cwd_drive = Path.cwd().drive
+            if (
+                len(cwd_drive) != 2
+                or cwd_drive[1] != ":"
+                or not cwd_drive[0].isalpha()
+            ):
+                raise ValueError("cannot safely resolve a root-relative Windows image path")
+            path = Path(cwd_drive + str(path))
+        elif path.drive and not path.root:
+            path = Path(os.path.abspath(str(path)))
+    if not path.is_absolute():
+        base = Path.cwd() if file_protocol else relative_to
+        path = base / path
+    return path
+
+
+def qemu_image_backing_chain(qemu_img, disk):
+    working_directory = Path.cwd()
+    result = subprocess.run(
+        [qemu_img, "info", "--output=json", "--backing-chain", str(disk)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+        cwd=working_directory,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise ValueError(detail or f"qemu-img exited with status {result.returncode}")
+    try:
+        images = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError("qemu-img returned invalid backing-chain JSON") from error
+
+    if isinstance(images, dict):
+        images = [images]
+    if not isinstance(images, list) or not images:
+        raise ValueError("qemu-img returned an empty or malformed backing chain")
+
+    paths = []
+    current_image = None
+    for image in images:
+        if not isinstance(image, dict):
+            raise ValueError("qemu-img returned a malformed backing-chain entry")
+        filename = image.get("filename")
+        if not isinstance(filename, str) or not filename:
+            raise ValueError("qemu-img backing-chain entry has no filename")
+
+        if current_image is None:
+            current_image = qemu_image_path(filename, working_directory)
+            paths.append(current_image)
+        # Otherwise this is the backing path resolved from the previous entry;
+        # don't rebase its relative filename against the backing image's parent.
+        backing = image.get("full-backing-filename") or image.get("backing-filename")
+        if backing:
+            if not isinstance(backing, str):
+                raise ValueError("qemu-img returned a malformed backing filename")
+            current_image = qemu_image_path(backing, current_image.parent)
+            paths.append(current_image)
+        else:
+            current_image = None
+    return paths
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("disk", type=existing_file, help="ARM64 Linux VM disk")
@@ -229,7 +322,15 @@ def main():
                 parser.error(
                     "--serial-log must not refer to the disk, firmware images, or installer"
                 )
+            qemu_img = shutil.which("qemu-img")
+            if not qemu_img:
+                parser.error("--serial-log requires qemu-img to check the VM disk backing chain")
+            for image_path in qemu_image_backing_chain(qemu_img, args.disk):
+                if paths_refer_to_same_file(serial_log, image_path):
+                    parser.error("--serial-log must not refer to a VM disk backing image")
         except (OSError, RuntimeError) as error:
+            parser.error(f"cannot safely validate --serial-log destination: {error}")
+        except ValueError as error:
             parser.error(f"cannot safely validate --serial-log destination: {error}")
 
     try:

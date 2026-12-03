@@ -20,6 +20,9 @@ that target.
   `CPU_MODEL=host` by default.
 - The CPU feature floor checked by the launcher: SSE4.2, AVX, FMA, MOVBE,
   POPCNT, LZCNT (`lzcnt` or `abm`), BMI1, AVX2 and BMI2.
+- Check the CPU family against the pinned AMD_Vanilla source below. That
+  revision lists families 15h, 16h, 17h, and 19h; meeting the feature floor
+  alone does not establish AMD patch support for another family.
 - QEMU 10 or newer, `qemu-img`, OVMF 4 MiB firmware, `flock`, `sgdisk` from
   `gdisk`, and `mtools` (`mformat`, `mmd`, `mcopy`, and `mdir`).
 - A graphical Linux session for the default GTK display. `QEMU_DISPLAY=sdl` can
@@ -31,10 +34,19 @@ that target.
 - A locally supplied 64-character Apple SMC OSK value. Do not put it in the
   repository, the shell history, a log, or a PR comment.
 
-On Debian or Ubuntu, the package names are typically:
+For the package example below, use Debian 13 (Trixie) or Ubuntu 26.04
+(Resolute): their official `qemu-system-x86` packages provide QEMU 10.0.13 and
+10.2.1, respectively. Ubuntu 24.04 (Noble) currently provides QEMU 8.2.2,
+below the launcher's minimum, so its `apt` package will be rejected by
+preflight. Check your distribution's installed version before preparing the
+images; use QEMU 10 or newer. See the official [Debian 13](https://packages.debian.org/trixie/qemu-system-x86),
+[Ubuntu 26.04](https://packages.ubuntu.com/resolute/qemu-system-x86), and
+[Ubuntu 24.04](https://packages.ubuntu.com/noble/qemu-system-x86) package listings.
+
+On Debian 13 or Ubuntu 26.04, install:
 
 ```sh
-sudo apt-get install qemu-system-x86 qemu-system-gui qemu-utils ovmf util-linux gdisk mtools curl unzip python3
+sudo apt-get install qemu-system-x86 qemu-system-gui qemu-utils ovmf util-linux gdisk mtools curl unzip python3 python3-jsonschema
 ```
 
 Check the actual versions and hardware before preparing the image:
@@ -47,9 +59,21 @@ qemu-system-x86_64 --version
 test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
 ```
 
-Record the CPU vendor/model, Linux kernel, QEMU version, available host RAM,
-and whether the Linux host itself is running on bare metal. `/dev/kvm` access
-alone does not distinguish a physical PC from a nested VM.
+Resolve a failed KVM check before preparing images. If `/dev/kvm` is missing,
+enable SVM/AMD-V in the PC's UEFI setup and try loading the AMD KVM module with
+`sudo modprobe kvm_amd`. If Linux itself is a VM, its parent hypervisor must
+expose nested virtualization; nested KVM still does not count as the required
+physical-PC acceptance. If `/dev/kvm` exists but the current user cannot read
+and write it, on Debian/Ubuntu add the user to the `kvm` group and then fully
+log out and back in:
+
+```sh
+sudo usermod -aG kvm "$USER"
+```
+
+Record the CPU vendor/family/model, Linux kernel, QEMU version, available host
+RAM, and whether the Linux host itself is running on bare metal. `/dev/kvm`
+access alone does not distinguish a physical PC from a nested VM.
 
 ## Download Apple's recovery image
 
@@ -57,6 +81,7 @@ Use OpenCorePkg 1.0.8 and its published release asset. The SHA-256 below is the
 GitHub release digest for `OpenCore-1.0.8-RELEASE.zip`:
 
 ```sh
+REPO_DIR="$(git rev-parse --show-toplevel)"
 VM_DIR="$HOME/VMs/xnulinux-tahoe26"
 mkdir -p "$VM_DIR"
 cd "$VM_DIR"
@@ -89,43 +114,106 @@ Git.
 
 ## Prepare the AMD OpenCore configuration
 
-The release archive contains the x86_64 EFI binaries and `Docs/Sample.plist`.
-Use the sample as a schema, then create a configured EFI tree with the official
-[OpenCore configuration reference](https://github.com/acidanthera/OpenCorePkg/blob/1.0.8/Docs/Configuration.pdf)
-and the [Dortania macOS 26 notes](https://dortania.github.io/OpenCore-Install-Guide/extras/tahoe.html).
-The sample plist is not a boot-ready configuration.
+The release archive contains x86_64 EFI binaries and `Docs/Sample.plist`. That
+sample is a schema, not a boot-ready configuration: it has example SMBIOS
+values, `ProvideCurrentCpuInfo` disabled, the AMD MCE reporter disabler disabled,
+`prev-lang:kbd` set to Russian, and points to `HfsPlus.efi`, while the pinned
+release provides `OpenHfsPlus.efi`. The project generator applies the pinned AMD
+patch set, enables the AMD MCE reporter disabler, clears the initial recovery
+language preference so the first boot offers a language selector, creates the
+QEMU profile, and fixes the HFS+ driver path. Before writing a config, it
+verifies the source hashes for the OpenCore sample, AMD patches, and the exact
+MCE disabler Info.plist in the EFI tree.
 
-For the AMD guest, pin the AMD kernel patch source at commit
-[`eaf52ef292abf4ebec899df6d48626569ba50cc6`](https://github.com/AMD-OSX/AMD_Vanilla/commit/eaf52ef292abf4ebec899df6d48626569ba50cc6): use its
-[README](https://github.com/AMD-OSX/AMD_Vanilla/blob/eaf52ef292abf4ebec899df6d48626569ba50cc6/README.md)
-and [`patches.plist`](https://github.com/AMD-OSX/AMD_Vanilla/blob/eaf52ef292abf4ebec899df6d48626569ba50cc6/patches.plist).
-The README lists Tahoe 26 and states that `ProvideCurrentCpuInfo` is required.
-Apply the AMD patch entries that cover Darwin kernel version 25, set
-`Kernel -> Quirks -> ProvideCurrentCpuInfo` to `true`, and change the AMD core
-count patch replacement to match the cores exposed to the macOS guest. Keep the
-other patch fields and version limits from the pinned source; do not enable
-Intel-only patches. Follow that pinned README for AMD generation-specific
-requirements, including its Zen 4 IOPCIFamily note.
+Use AMD_Vanilla commit
+[`eaf52ef292abf4ebec899df6d48626569ba50cc6`](https://github.com/AMD-OSX/AMD_Vanilla/commit/eaf52ef292abf4ebec899df6d48626569ba50cc6):
 
-For this recovery recipe, use `iMac20,1` in `PlatformInfo -> Generic ->
-SystemProductName`, matching the Tahoe recovery board ID above. Generate unique
-SMBIOS values for this VM; do not copy another machine's serial values. Keep
-the QEMU-provided Apple SMC device and do not add an SMC key to `config.plist`.
-Validate the completed plist with OpenCore's `ocvalidate` before packaging it.
+```sh
+curl -fL -o "$VM_DIR/AMD_Vanilla-patches.plist" \
+  https://raw.githubusercontent.com/AMD-OSX/AMD_Vanilla/eaf52ef292abf4ebec899df6d48626569ba50cc6/patches.plist
+```
 
-Create the EFI folder from the release files and install the configured plist:
+Create a private SMBIOS input file for this VM. The template contains no real
+machine identity; replace all four values with locally generated unique values
+before running the generator. Use the [Dortania SMBIOS guidance](https://dortania.github.io/OpenCore-Install-Guide/extras/smbios-support.html)
+for a MacPro7,1 identity. The generator requires a 12-character uppercase
+alphanumeric SystemSerialNumber, a 17-character uppercase alphanumeric MLB, a
+non-zero UUID, and a six-byte `ROM` encoded as 12 hexadecimal characters
+without separators. Do not copy another machine's serial values.
+
+```sh
+cp "$REPO_DIR/docs/x86_64-amd-qemu-kvm-smbios.template.json" "$VM_DIR/smbios.json"
+chmod 600 "$VM_DIR/smbios.json"
+${EDITOR:-vi} "$VM_DIR/smbios.json"
+```
+
+For this AMD desktop guest, the generated config uses `MacPro7,1` in
+`PlatformInfo -> Generic -> SystemProductName`. The board ID passed to
+`macrecovery.py` selects Apple's recovery download; it does not have to match
+the guest's SMBIOS model. The [Dortania AMD guide](https://dortania.github.io/OpenCore-Install-Guide/AMD/zen.html)
+uses `MacPro7,1` for its AMD desktop example; its [SMBIOS guidance](https://dortania.github.io/OpenCore-Install-Guide/extras/smbios-support.html)
+cautions AMD/iGPU-less systems against iMac models that expect an iGPU. The
+[Tahoe notes](https://dortania.github.io/OpenCore-Install-Guide/extras/tahoe.html)
+list the 2019 Mac Pro as supported. This virtual VGA profile still does not
+test GPU acceleration. Keep the QEMU-provided Apple SMC device and do not add
+an SMC key to `config.plist`.
+
+Create the EFI folder from the release files and generate the configured
+plist:
 
 ```sh
 EFI_DIR="$VM_DIR/EFI"
 mkdir -p "$EFI_DIR"
 cp -a "$VM_DIR/OpenCore-1.0.8/X64/EFI/BOOT" "$EFI_DIR/"
 cp -a "$VM_DIR/OpenCore-1.0.8/X64/EFI/OC" "$EFI_DIR/"
-cp "$VM_DIR/OpenCore-1.0.8/Docs/Sample.plist" "$EFI_DIR/OC/config.plist"
+curl -fL -o "$VM_DIR/AppleMCEReporterDisabler-v1.0.0.zip" \
+  https://raw.githubusercontent.com/dortania/OpenCore-Legacy-Patcher/b36abba19ce8494ae0e3e036df23b960ed61e56c/payloads/Kexts/Misc/AppleMCEReporterDisabler-v1.0.0.zip
+printf '%s  %s\n' \
+  79fb8659a4e8776fb3c8706d3e54e6f212579fb863d3823241ba0eca8ecb2a78 \
+  "$VM_DIR/AppleMCEReporterDisabler-v1.0.0.zip" | sha256sum --check --strict
+mkdir -p "$EFI_DIR/OC/Kexts"
+unzip -oq "$VM_DIR/AppleMCEReporterDisabler-v1.0.0.zip" \
+  'AppleMCEReporterDisabler.kext/*' -d "$EFI_DIR/OC/Kexts"
+python3 "$REPO_DIR/scripts/x86_64/configure_opencore_amd.py" \
+  --sample "$VM_DIR/OpenCore-1.0.8/Docs/Sample.plist" \
+  --amd-patches "$VM_DIR/AMD_Vanilla-patches.plist" \
+  --smbios-json "$VM_DIR/smbios.json" \
+  --output "$EFI_DIR/OC/config.plist" \
+  --vcpus 4
 ```
 
-Edit `$EFI_DIR/OC/config.plist` before continuing. The commands above only
-stage the release files and sample schema; they do not configure OpenCore for
-the AMD virtual machine.
+For a Zen 4/Ryzen 7000 host, add `--enable-zen4-iopci` as directed by the pinned
+AMD_Vanilla README. The generator selects enabled Darwin 25.6.0 patches, sets
+`ProvideCurrentCpuInfo`, updates the core-count replacement for `--vcpus`,
+uses `MacPro7,1`, enables the picker, allows volume scanning, and sets Vault to
+`Optional`. It writes SMBIOS values into the local EFI config but never prints
+them. Do not add the local SMBIOS file or generated config to Git or to the run
+record. The local input and generated config are mode `0600` on Linux, and the
+generator rejects an SMBIOS input that is group/world-readable. The generated
+core-count replacement must match launcher `CPUS`; if
+you change vCPU topology from four cores, rerun the generator with the same
+count as `--vcpus` and `CPUS` (use guest cores, not host SMT threads).
+The kext archive is pinned to the
+[`dortania/OpenCore-Legacy-Patcher` source commit](https://github.com/dortania/OpenCore-Legacy-Patcher/tree/b36abba19ce8494ae0e3e036df23b960ed61e56c/payloads/Kexts/Misc)
+and checked by SHA-256. Its bundle reports version `1.2`; the upstream name is
+`v1.0.0`. The [OpenCore Install Guide](https://dortania.github.io/OpenCore-Install-Guide/ktext.html#extras)
+requires this kext on AMD with macOS 12.3+ for the affected `MacPro7,1` SMBIOS.
+Do not omit it. Recovery-disk preflight fails unless the config enables it and
+the matching bundle is present in the EFI tree.
+
+Validate the configured file with the Linux validator included in the same
+OpenCore 1.0.8 release:
+
+```sh
+"$VM_DIR/OpenCore-1.0.8/Utilities/ocvalidate/ocvalidate.linux" \
+  "$EFI_DIR/OC/config.plist"
+```
+
+The release-matched validator accepts the config path as its argument. A valid
+result checks the OpenCore configuration structure; it does not prove that the
+AMD patches are correct or that the VM will boot. The recovery-disk packager
+also fails before image creation when neither `OpenHfsPlus.efi` nor
+`HfsPlus.efi` is present.
 
 ## Assemble the two virtual disks
 
@@ -135,19 +223,39 @@ on Linux with `sgdisk` and `mtools`; it does not download or modify Apple's
 files.
 
 ```sh
-scripts/x86_64/prepare-recovery-disk.sh \
+"$REPO_DIR/scripts/x86_64/prepare-recovery-disk.sh" \
   "$VM_DIR/tahoe-recovery.raw" \
   "$EFI_DIR" \
   "$RECOVERY_DIR"
-qemu-img create -f qcow2 "$VM_DIR/tahoe-install.qcow2" 100G
+"$REPO_DIR/scripts/x86_64/create-install-disk.sh" \
+  "$VM_DIR/tahoe-install.qcow2" 100
 ```
 
 The first disk is a sparse 4 GiB GPT/FAT32 UEFI boot source with OpenCore and
 the Recovery image. The second disk is a new writable 100 GiB installation
 target. The launcher creates a persistent overlay for the boot source, but
 writes directly to `INSTALL_DISK`; always point it at a new, disposable qcow2
-file. The install target's contents persist across VM runs. To start over,
-create a new target image rather than reusing a disk with data you need.
+file. Both output images are private to the current user (mode `0600`): the
+recovery disk contains the generated SMBIOS config, and the install target may
+hold guest data. The install target's contents persist across VM runs. To start
+over, create a new target image rather than reusing a disk with data you need.
+The install-disk helper refuses existing files and symlinks, stages the image
+on the destination filesystem, and publishes it atomically without replacing a
+destination created concurrently.
+
+Record the downloaded image hashes and both disks' virtual sizes (not the
+sparse files' allocated sizes) for the run record:
+
+```sh
+find "$RECOVERY_DIR" -maxdepth 1 -type f \
+  \( -name '*.dmg' -o -name '*.chunklist' \) -print0 | sort -z | xargs -0 -r sha256sum
+sha256sum "$VM_DIR/tahoe-recovery.raw"
+for image in "$VM_DIR/tahoe-recovery.raw" "$VM_DIR/tahoe-install.qcow2"; do
+  printf '%s: ' "$image"
+  qemu-img info --output=json "$image" | python3 -c \
+    'import json,sys; size=json.load(sys.stdin)["virtual-size"]; print(f"{size} bytes ({size // 1073741824} GiB)")'
+done
+```
 
 ## Preflight and launch
 
@@ -161,8 +269,8 @@ export INSTALL_DISK_FORMAT=qcow2
 read -r -s -p 'Apple SMC OSK (64 characters): ' APPLE_SMC_OSK
 export APPLE_SMC_OSK
 printf '\n'
-scripts/x86_64/xnulinux-boot.sh --check
-scripts/x86_64/xnulinux-boot.sh
+"$REPO_DIR/scripts/x86_64/xnulinux-boot.sh" --check
+"$REPO_DIR/scripts/x86_64/xnulinux-boot.sh"
 unset APPLE_SMC_OSK
 ```
 
@@ -174,11 +282,46 @@ through QEMU's E1000 device.
 
 ## Boot sequence and run record
 
+Start from the versioned [record template](x86_64-amd-qemu-kvm-first-boot-record-v1.template.json).
+The guarded copy below preserves an existing record and gives a newly created
+record mode `0600`:
+
+```sh
+RECORD_FILE="$VM_DIR/amd-tahoe-first-boot.json"
+if [[ -e "$RECORD_FILE" || -L "$RECORD_FILE" ]]; then
+  printf 'Keeping existing first-boot record: %s\n' "$RECORD_FILE"
+else
+  (umask 077; cp --no-clobber \
+    "$REPO_DIR/docs/x86_64-amd-qemu-kvm-first-boot-record-v1.template.json" \
+    "$RECORD_FILE")
+fi
+```
+
+Fill every host, guest, artifact, and stage field as the run proceeds. Keep
+`acceptance.status` as `pending` until the guest reaches the target build and
+all listed shutdown and host-integrity stages pass. It may be marked `accepted`
+only for confirmed AMD bare metal with AMD-V, accessible `/dev/kvm`, QEMU 10 or
+newer, `ACCEL=kvm`, and Tahoe `26.7.3` / `25G342`. The schema rejects an
+accepted record for TCG, a virtualized host, another CPU vendor, a different
+guest build, or an incomplete boot/shutdown sequence. Schema validation checks
+record consistency; it does not independently prove that the hardware or
+evidence is genuine.
+
+After filling or updating the JSON, validate that file directly. The validator
+is read-only and enables the schema's `date-time` format checker, so a local
+date such as `02/12/2026 20:22` is rejected:
+
+```sh
+python3 "$REPO_DIR/scripts/x86_64/validate_amd_qemu_acceptance_record.py" \
+  "$VM_DIR/amd-tahoe-first-boot.json"
+```
+
 Record each stage independently:
 
 1. `--check` prints `Preflight OK` for QEMU/KVM and both image files.
 2. OVMF opens the OpenCore picker from the 4 GiB recovery disk.
-3. OpenCore starts the Tahoe Recovery environment.
+3. OpenCore starts Tahoe Recovery and presents the language selector on the
+   initial boot; choose the desired language.
 4. Disk Utility identifies the separate 100 GiB install target. Erase that
    target as GUID/APFS; do not erase the 4 GiB recovery disk.
 5. `Reinstall macOS Tahoe` completes and the VM reboots. Keep the recovery disk

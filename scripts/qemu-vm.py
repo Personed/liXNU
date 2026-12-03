@@ -208,8 +208,9 @@ def qemu_image_path(filename, relative_to):
         and filename[0].isalpha()
         and filename[1] == ":"
     )
-    # QEMU treats a colon as a protocol separator only before the first path separator.
-    if colon >= 0 and colon < first_separator and not windows_drive:
+    # An explicit file: driver makes the remainder a local path, including colons.
+    # Otherwise QEMU treats a colon before the first path separator as a protocol.
+    if not file_protocol and colon >= 0 and colon < first_separator and not windows_drive:
         raise ValueError(f"qemu-img reported a non-file image path: {filename}")
 
     path = Path(filename)

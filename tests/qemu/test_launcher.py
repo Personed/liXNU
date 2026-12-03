@@ -221,6 +221,50 @@ class QemuLauncherTest(unittest.TestCase):
         run.assert_called_once()
         self.assertEqual(base.read_bytes(), original)
 
+    @unittest.skipIf(sys.platform == "win32", "Windows does not allow colons in file names")
+    def test_serial_log_cannot_overwrite_relative_file_protocol_backing_image(self):
+        working_directory = Path(self.temp.name) / "qemu working directory"
+        disk_directory = working_directory / "vms"
+        image_directory = working_directory / "images"
+        disk_directory.mkdir(parents=True)
+        image_directory.mkdir()
+        disk = disk_directory / "linux.qcow2"
+        disk.write_bytes(b"qcow2 overlay")
+        base = image_directory / "base:2026.raw"
+        original = b"preserve the file-protocol backing image"
+        base.write_bytes(original)
+        backing = f"file:images/{base.name}"
+        chain = json.dumps([
+            {
+                "filename": str(disk),
+                "format": "qcow2",
+                "backing-filename": backing,
+                "full-backing-filename": backing,
+            },
+            {"filename": f"images/{base.name}", "format": "raw"},
+        ])
+        argv = [
+            "qemu-vm.py", str(disk),
+            "--firmware-code", str(self.firmware_code),
+            "--firmware-vars", str(self.firmware_vars),
+            "--serial-log", str(base),
+        ]
+        stderr = io.StringIO()
+        info = subprocess.CompletedProcess(["qemu-img"], 0, stdout=chain, stderr="")
+        with (
+            mock.patch.object(qemu_vm.sys, "argv", argv),
+            mock.patch.object(qemu_vm.sys, "stderr", stderr),
+            mock.patch.object(qemu_vm.shutil, "which", return_value="qemu-img"),
+            mock.patch.object(qemu_vm.Path, "cwd", return_value=working_directory),
+            mock.patch.object(qemu_vm.subprocess, "run", return_value=info) as run,
+            self.assertRaises(SystemExit) as result,
+        ):
+            qemu_vm.main()
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("--serial-log must not refer to a VM disk backing image", stderr.getvalue())
+        self.assertEqual(run.call_args.kwargs["cwd"], working_directory)
+        self.assertEqual(base.read_bytes(), original)
+
     @unittest.skipUnless(sys.platform == "win32", "Windows root-relative path semantics")
     def test_serial_log_cannot_overwrite_root_relative_backing_image_on_other_drive(self):
         process_drive = Path.cwd().drive

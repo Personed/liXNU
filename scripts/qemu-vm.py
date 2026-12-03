@@ -190,8 +190,11 @@ def paths_refer_to_same_file(path, other):
 
 
 def qemu_image_path(filename, relative_to):
-    if filename.startswith("file:"):
+    file_protocol = filename.startswith("file:")
+    if file_protocol:
         filename = filename[5:]
+    if not filename:
+        raise ValueError("qemu-img reported an empty image path")
 
     colon = filename.find(":")
     separators = [filename.find("/")]
@@ -224,17 +227,20 @@ def qemu_image_path(filename, relative_to):
         elif path.drive and not path.root:
             path = Path(os.path.abspath(str(path)))
     if not path.is_absolute():
-        path = relative_to / path
+        base = Path.cwd() if file_protocol else relative_to
+        path = base / path
     return path
 
 
 def qemu_image_backing_chain(qemu_img, disk):
+    working_directory = Path.cwd()
     result = subprocess.run(
         [qemu_img, "info", "--output=json", "--backing-chain", str(disk)],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         check=False,
+        cwd=working_directory,
     )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
@@ -250,7 +256,7 @@ def qemu_image_backing_chain(qemu_img, disk):
         raise ValueError("qemu-img returned an empty or malformed backing chain")
 
     paths = []
-    current_image = Path(disk)
+    current_image = None
     for image in images:
         if not isinstance(image, dict):
             raise ValueError("qemu-img returned a malformed backing-chain entry")
@@ -258,14 +264,19 @@ def qemu_image_backing_chain(qemu_img, disk):
         if not isinstance(filename, str) or not filename:
             raise ValueError("qemu-img backing-chain entry has no filename")
 
-        current_image = qemu_image_path(filename, current_image.parent)
-        paths.append(current_image)
+        if current_image is None:
+            current_image = qemu_image_path(filename, working_directory)
+            paths.append(current_image)
+        # Otherwise this is the backing path resolved from the previous entry;
+        # don't rebase its relative filename against the backing image's parent.
         backing = image.get("full-backing-filename") or image.get("backing-filename")
         if backing:
             if not isinstance(backing, str):
                 raise ValueError("qemu-img returned a malformed backing filename")
             current_image = qemu_image_path(backing, current_image.parent)
             paths.append(current_image)
+        else:
+            current_image = None
     return paths
 
 

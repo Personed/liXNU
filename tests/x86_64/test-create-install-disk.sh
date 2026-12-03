@@ -95,4 +95,18 @@ fi
 [[ "$(wc -l <"$FAKE_QEMU_IMG_LOG")" == 3 ]] \
   || { printf 'FAIL: qemu-img ran for an invalid size\n' >&2; exit 1; }
 
+cdpath_work="$TMP_DIR/cdpath-work"
+cdpath_search="$TMP_DIR/cdpath-search"
+mkdir -p "$cdpath_work/relative-vm" "$cdpath_search/relative-vm"
+(
+  cd -- "$cdpath_work"
+  CDPATH="$cdpath_search" "$CREATE_DISK" relative-vm/cdpath.qcow2 100 >"$TMP_DIR/cdpath.log"
+)
+[[ -f "$cdpath_work/relative-vm/cdpath.qcow2" ]] \
+  || { printf 'FAIL: CDPATH redirected the relative output directory\n' >&2; exit 1; }
+[[ ! -e "$cdpath_search/relative-vm/cdpath.qcow2" ]] \
+  || { printf 'FAIL: helper created the install disk under CDPATH\n' >&2; exit 1; }
+[[ "$(wc -l <"$FAKE_QEMU_IMG_LOG")" == 4 ]] \
+  || { printf 'FAIL: CDPATH test did not create exactly one install disk\n' >&2; exit 1; }
+
 printf 'PASS: private install disk creation rejects existing and concurrent file or symlink destinations\n'

@@ -5,6 +5,10 @@ test-only module touches one `vmalloc()` page on each of two online vCPUs. The
 target vCPU then masks local interrupts for a bounded 100 ms window while the
 other vCPU frees that page with `vfree()`.
 
+The builder also prints the resolved values of `HAVE_NOINSTR_VALIDATION`,
+`NOINSTR_VALIDATION`, and `OBJTOOL`. These are build-time Kconfig observations;
+they do not validate a future hosted-XNU bridge's `noinstr` code or assembly.
+
 The guest is built with `CONFIG_DEBUG_KERNEL`, `CONFIG_DEBUG_PAGEALLOC`,
 `CONFIG_FUTEX`, and `CONFIG_ADVISE_SYSCALLS`, and boots with
 `debug_pagealloc=on`. `CONFIG_FUTEX` supports the static userspace harness's
@@ -80,6 +84,22 @@ unload. The normal completion bounds allow delayed QEMU host scheduling but do
 not turn a late or missing callback into a pass; expiry is a test failure. The
 owner has a 90-second overall completion limit, and the QEMU harness has a
 180-second external timeout.
+
+## Boot and runtime feature profile
+
+The test-only probe prints one `LIXNU_TEST_X86_RUNTIME_PROFILE` row. Fields
+prefixed `boot_bitmap_` come from `boot_cpu_has()` and Linux's boot CPU feature
+bitmap; that bitmap can contain Linux-synthesized features and is not raw CPUID.
+Fields prefixed `kernel_enabled_` come from `cpu_feature_enabled()`, the Linux
+kernel-use gate after its disabled mask and static feature selection. In
+particular, `CALL_DEPTH` build configuration alone does not establish its
+runtime bit.
+
+Two additional rows record `CR4.SMAP` and `CR4.PCIDE` read with `__read_cr4()`
+while the owner and remote test workers are pinned to their respective CPUs.
+The runner requires rows for guest CPUs 0 and 1. The guest is launched with
+`nopti nopcid`; the log records the resolved state rather than inferring it from
+those boot arguments. These measurements describe only this QEMU TCG guest.
 
 The workflow reports the QEMU host and guest profile separately: GitHub
 Actions Ubuntu 24.04, QEMU `q35`/TCG, CPU `max,+hypervisor`, two vCPUs, and 1

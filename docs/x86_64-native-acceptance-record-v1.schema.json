@@ -1,0 +1,2994 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Personed/liXNU/blob/main/docs/x86_64-native-acceptance-record-v1.schema.json",
+  "title": "liXNU native x86_64 hosted-XNU acceptance record, version 1.2",
+  "description": "One physical Linux x86_64 acceptance run for exactly one Intel or AMD machine. Every non-pending status requires SHA-256-addressed evidence. This schema does not itself verify evidence or establish support. A run-level pass does not establish CPU, RAM, or Linux-kernel floors; each floor assessment is separate. Floor records and CPU measurements must match the machine vendor.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "campaign_id",
+    "record_id",
+    "machine",
+    "independent_review",
+    "host_profiles",
+    "runtime_cpu_assignment",
+    "linux_kernel",
+    "tahoe_xnu",
+    "build_artifacts",
+    "memory",
+    "stages",
+    "overall_status",
+    "overall_evidence",
+    "floor_assessments",
+    "limitations"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.2"
+    },
+    "campaign_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Shared identifier for a paired Intel/AMD acceptance campaign; keep the machine records separate."
+    },
+    "record_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "machine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "asset_alias",
+        "vendor",
+        "cpu_model",
+        "physical_confirmation",
+        "cpu_family",
+        "cpu_model_number",
+        "cpu_stepping",
+        "microcode",
+        "cpu_topology"
+      ],
+      "properties": {
+        "asset_alias": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Pseudonymous identifier; do not include serial numbers."
+        },
+        "vendor": {
+          "enum": [
+            "intel",
+            "amd"
+          ]
+        },
+        "cpu_model": {
+          "type": "string"
+        },
+        "cpu_family": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cpu_model_number": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cpu_stepping": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "microcode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "physical_confirmation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "verifier_role",
+            "independent_of_executor",
+            "evidence"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "confirmed",
+                "not_confirmed"
+              ]
+            },
+            "verifier_role": {
+              "type": "string"
+            },
+            "independent_of_executor": {
+              "type": "boolean"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/evidenceRef"
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "const": "pending"
+                    }
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "verifier_role": {
+                    "minLength": 1
+                  },
+                  "independent_of_executor": {
+                    "const": true
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "cpu_topology": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sockets",
+            "cores_per_socket",
+            "threads_per_core",
+            "logical_cpu_count"
+          ],
+          "properties": {
+            "sockets": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "cores_per_socket": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "threads_per_core": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "logical_cpu_count": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "independent_review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reviewer_role",
+        "independent_of_executor",
+        "evidence"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "complete"
+          ]
+        },
+        "reviewer_role": {
+          "type": "string"
+        },
+        "independent_of_executor": {
+          "type": "boolean"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "complete"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "reviewer_role": {
+                "minLength": 1
+              },
+              "independent_of_executor": {
+                "const": true
+              },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "host_profiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "before_artifact",
+        "at_native_boot"
+      ],
+      "properties": {
+        "before_artifact": {
+          "$ref": "#/$defs/profileCapture"
+        },
+        "at_native_boot": {
+          "$ref": "#/$defs/profileCapture"
+        }
+      }
+    },
+    "runtime_cpu_assignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "selected_logical_cpus",
+        "workers",
+        "evidence",
+        "independent_affinity_review"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "recorded"
+          ]
+        },
+        "selected_logical_cpus": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "workers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "worker",
+              "effective_affinity",
+              "evidence"
+            ],
+            "properties": {
+              "worker": {
+                "type": "string",
+                "minLength": 1
+              },
+              "effective_affinity": {
+                "type": "array",
+                "uniqueItems": true,
+                "minItems": 1,
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidenceRef"
+                }
+              }
+            }
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "independent_affinity_review": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "reviewer_role",
+            "independent_of_executor",
+            "selected_ids_match_profile",
+            "worker_affinities_match_selected",
+            "evidence"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "verified",
+                "mismatch"
+              ]
+            },
+            "reviewer_role": {
+              "type": "string"
+            },
+            "independent_of_executor": {
+              "type": "boolean"
+            },
+            "selected_ids_match_profile": {
+              "type": "boolean"
+            },
+            "worker_affinities_match_selected": {
+              "type": "boolean"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/evidenceRef"
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "const": "pending"
+                    }
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "reviewer_role": {
+                    "minLength": 1
+                  },
+                  "independent_of_executor": {
+                    "const": true
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "verified"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "selected_ids_match_profile": {
+                    "const": true
+                  },
+                  "worker_affinities_match_selected": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "recorded"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "selected_logical_cpus": {
+                "minItems": 1
+              },
+              "workers": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "evidence": {
+                      "minItems": 1
+                    }
+                  }
+                }
+              },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "linux_kernel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "distribution",
+        "release",
+        "build_string",
+        "source_revision",
+        "headers_release",
+        "headers_sha256",
+        "config_source",
+        "config_sha256",
+        "config_matches_running_kernel",
+        "page_size_bytes",
+        "compiler_identity",
+        "compiler_version",
+        "kbuild_version",
+        "build_manifest_evidence"
+      ],
+      "properties": {
+        "distribution": {
+          "type": "string"
+        },
+        "release": {
+          "type": "string"
+        },
+        "build_string": {
+          "type": "string"
+        },
+        "source_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headers_release": {
+          "type": "string"
+        },
+        "headers_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "config_source": {
+          "type": "string"
+        },
+        "config_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "config_matches_running_kernel": {
+          "enum": [
+            "yes",
+            "no",
+            "unknown"
+          ]
+        },
+        "page_size_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "compiler_identity": {
+          "type": "string"
+        },
+        "compiler_version": {
+          "type": "string"
+        },
+        "kbuild_version": {
+          "type": "string"
+        },
+        "build_manifest_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "tahoe_xnu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "macos_version",
+        "build",
+        "source_revision",
+        "source_uri",
+        "source_tree_sha256",
+        "source_evidence",
+        "kernel_artifact_name",
+        "kernel_artifact_uri",
+        "kernel_artifact_sha256",
+        "artifact_evidence",
+        "pair_provenance"
+      ],
+      "properties": {
+        "macos_version": {
+          "const": "26.7.3"
+        },
+        "build": {
+          "const": "25G342"
+        },
+        "source_revision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_uri": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_tree_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "source_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "kernel_artifact_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kernel_artifact_uri": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kernel_artifact_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "artifact_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "pair_provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "owner_supplied",
+            "supplier_role",
+            "source_version",
+            "source_build",
+            "kernel_artifact_version",
+            "kernel_artifact_build",
+            "kdk_version",
+            "kdk_build",
+            "kdk_uri",
+            "kdk_sha256",
+            "evidence"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "verified",
+                "mismatch"
+              ]
+            },
+            "owner_supplied": {
+              "type": "boolean",
+              "description": "Must be true for an acceptance pass; exact public 26.7.3/25G342 source/KDK provenance was not available in the source audit."
+            },
+            "supplier_role": {
+              "type": "string",
+              "description": "Role of the owner who supplied the exact pair; avoid personal identifiers."
+            },
+            "source_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source_build": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kernel_artifact_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kernel_artifact_build": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kdk_version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kdk_build": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kdk_uri": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "kdk_sha256": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[a-fA-F0-9]{64}$"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/evidenceRef"
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "const": "pending"
+                    }
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "verified"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "owner_supplied": {
+                    "const": true
+                  },
+                  "supplier_role": {
+                    "minLength": 1
+                  },
+                  "source_version": {
+                    "const": "26.7.3"
+                  },
+                  "source_build": {
+                    "const": "25G342"
+                  },
+                  "kernel_artifact_version": {
+                    "const": "26.7.3"
+                  },
+                  "kernel_artifact_build": {
+                    "const": "25G342"
+                  },
+                  "kdk_version": {
+                    "const": "26.7.3"
+                  },
+                  "kdk_build": {
+                    "const": "25G342"
+                  },
+                  "kdk_uri": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kdk_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "build_artifacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fki",
+        "xnu_module",
+        "machine_layer"
+      ],
+      "properties": {
+        "fki": {
+          "$ref": "#/$defs/buildArtifact"
+        },
+        "xnu_module": {
+          "$ref": "#/$defs/buildArtifact"
+        },
+        "machine_layer": {
+          "$ref": "#/$defs/buildArtifact"
+        }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "installed_ram_bytes",
+        "installed_ram_evidence",
+        "before_artifact",
+        "at_native_boot",
+        "memory_limit_boot_arguments",
+        "firmware_reservations_bytes",
+        "firmware_reservation_evidence",
+        "fki_carveout",
+        "xnu_managed_memory_bytes",
+        "evidence",
+        "xnu_memory_evidence"
+      ],
+      "properties": {
+        "installed_ram_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "installed_ram_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "before_artifact": {
+          "$ref": "#/$defs/linuxMemorySnapshot"
+        },
+        "at_native_boot": {
+          "$ref": "#/$defs/linuxMemorySnapshot"
+        },
+        "memory_limit_boot_arguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "firmware_reservations_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "firmware_reservation_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "fki_carveout": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "base_physical_address",
+            "size_bytes",
+            "ownership_description",
+            "evidence"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "pending",
+                "measured"
+              ]
+            },
+            "base_physical_address": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "size_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "ownership_description": {
+              "type": "string"
+            },
+            "evidence": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/evidenceRef"
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "measured"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "base_physical_address": {
+                    "type": "integer"
+                  },
+                  "size_bytes": {
+                    "type": "integer"
+                  },
+                  "ownership_description": {
+                    "minLength": 1
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "xnu_managed_memory_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "xnu_memory_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "stages": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "preflight",
+        "hosted_xnu_boot_marker",
+        "guest_initiated_shutdown",
+        "module_unload",
+        "post_run_linux_host_integrity"
+      ],
+      "properties": {
+        "preflight": {
+          "$ref": "#/$defs/stage"
+        },
+        "hosted_xnu_boot_marker": {
+          "$ref": "#/$defs/stage"
+        },
+        "guest_initiated_shutdown": {
+          "$ref": "#/$defs/stage"
+        },
+        "module_unload": {
+          "$ref": "#/$defs/stage"
+        },
+        "post_run_linux_host_integrity": {
+          "$ref": "#/$defs/stage"
+        }
+      }
+    },
+    "overall_status": {
+      "enum": [
+        "pending",
+        "pass",
+        "fail",
+        "blocked"
+      ]
+    },
+    "overall_evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidenceRef"
+      }
+    },
+    "floor_assessments": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cpu",
+        "ram",
+        "linux_kernel"
+      ],
+      "properties": {
+        "cpu": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/floorAssessment"
+            },
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "established"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "comparison": {
+                    "properties": {
+                      "resource_dimension": {
+                        "const": "cpu"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "ram": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/floorAssessment"
+            },
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "established"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "comparison": {
+                    "properties": {
+                      "resource_dimension": {
+                        "const": "ram"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "linux_kernel": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/floorAssessment"
+            },
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "const": "established"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "comparison": {
+                    "properties": {
+                      "resource_dimension": {
+                        "const": "linux_kernel"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "overall_status": {
+            "not": {
+              "const": "pending"
+            }
+          }
+        },
+        "required": [
+          "overall_status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "overall_evidence": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "overall_status": {
+            "const": "pass"
+          }
+        },
+        "required": [
+          "overall_status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "machine": {
+            "properties": {
+              "physical_confirmation": {
+                "properties": {
+                  "status": {
+                    "const": "confirmed"
+                  }
+                }
+              },
+              "asset_alias": {
+                "type": "string",
+                "minLength": 1
+              },
+              "cpu_model": {
+                "type": "string",
+                "minLength": 1
+              },
+              "cpu_family": {
+                "type": "string",
+                "minLength": 1
+              },
+              "cpu_model_number": {
+                "type": "string",
+                "minLength": 1
+              },
+              "cpu_stepping": {
+                "type": "string",
+                "minLength": 1
+              },
+              "microcode": {
+                "type": "string",
+                "minLength": 1
+              },
+              "cpu_topology": {
+                "properties": {
+                  "sockets": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "cores_per_socket": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "threads_per_core": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "logical_cpu_count": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          },
+          "independent_review": {
+            "properties": {
+              "status": {
+                "const": "complete"
+              },
+              "independent_of_executor": {
+                "const": true
+              }
+            }
+          },
+          "host_profiles": {
+            "properties": {
+              "before_artifact": {
+                "properties": {
+                  "status": {
+                    "const": "captured"
+                  }
+                }
+              },
+              "at_native_boot": {
+                "properties": {
+                  "status": {
+                    "const": "captured"
+                  }
+                }
+              }
+            }
+          },
+          "runtime_cpu_assignment": {
+            "properties": {
+              "status": {
+                "const": "recorded"
+              },
+              "independent_affinity_review": {
+                "properties": {
+                  "status": {
+                    "const": "verified"
+                  }
+                }
+              }
+            }
+          },
+          "linux_kernel": {
+            "properties": {
+              "distribution": {
+                "type": "string",
+                "minLength": 1
+              },
+              "release": {
+                "type": "string",
+                "minLength": 1
+              },
+              "build_string": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_revision": {
+                "type": "string",
+                "minLength": 1
+              },
+              "headers_release": {
+                "type": "string",
+                "minLength": 1
+              },
+              "headers_sha256": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "config_source": {
+                "type": "string",
+                "minLength": 1
+              },
+              "config_sha256": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "config_matches_running_kernel": {
+                "const": "yes"
+              },
+              "page_size_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "compiler_identity": {
+                "type": "string",
+                "minLength": 1
+              },
+              "compiler_version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kbuild_version": {
+                "type": "string",
+                "minLength": 1
+              },
+              "build_manifest_evidence": {
+                "minItems": 1
+              }
+            }
+          },
+          "tahoe_xnu": {
+            "properties": {
+              "kernel_artifact_sha256": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "pair_provenance": {
+                "properties": {
+                  "status": {
+                    "const": "verified"
+                  },
+                  "owner_supplied": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          },
+          "memory": {
+            "properties": {
+              "installed_ram_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "installed_ram_evidence": {
+                "minItems": 1
+              },
+              "before_artifact": {
+                "properties": {
+                  "mem_total_kib": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "mem_available_kib": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "captured_at_utc": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "Z$",
+                    "minLength": 20
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "at_native_boot": {
+                "properties": {
+                  "mem_total_kib": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "mem_available_kib": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "captured_at_utc": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "Z$",
+                    "minLength": 20
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "firmware_reservations_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "firmware_reservation_evidence": {
+                "minItems": 1
+              },
+              "fki_carveout": {
+                "properties": {
+                  "status": {
+                    "const": "measured"
+                  },
+                  "base_physical_address": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "size_bytes": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "ownership_description": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "xnu_managed_memory_bytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "xnu_memory_evidence": {
+                "minItems": 1
+              },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          },
+          "stages": {
+            "properties": {
+              "preflight": {
+                "properties": {
+                  "status": {
+                    "const": "pass"
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "hosted_xnu_boot_marker": {
+                "properties": {
+                  "status": {
+                    "const": "pass"
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "guest_initiated_shutdown": {
+                "properties": {
+                  "status": {
+                    "const": "pass"
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "module_unload": {
+                "properties": {
+                  "status": {
+                    "const": "pass"
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "post_run_linux_host_integrity": {
+                "properties": {
+                  "status": {
+                    "const": "pass"
+                  },
+                  "evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          },
+          "build_artifacts": {
+            "properties": {
+              "fki": {
+                "properties": {
+                  "source_commit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_uri": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  },
+                  "build_manifest_evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "xnu_module": {
+                "properties": {
+                  "source_commit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_uri": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  },
+                  "build_manifest_evidence": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "machine_layer": {
+                "properties": {
+                  "source_commit": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_uri": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "artifact_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-fA-F0-9]{64}$"
+                  },
+                  "build_manifest_evidence": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          },
+          "overall_evidence": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "overall_evidence"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "tahoe_xnu": {
+            "properties": {
+              "pair_provenance": {
+                "properties": {
+                  "status": {
+                    "const": "verified"
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              }
+            }
+          }
+        },
+        "required": [
+          "tahoe_xnu"
+        ]
+      },
+      "then": {
+        "properties": {
+          "tahoe_xnu": {
+            "properties": {
+              "source_revision": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_uri": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_tree_sha256": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "source_evidence": {
+                "minItems": 1
+              },
+              "kernel_artifact_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kernel_artifact_uri": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kernel_artifact_sha256": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "artifact_evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "machine": {
+            "properties": {
+              "vendor": {
+                "const": "intel"
+              }
+            },
+            "required": [
+              "vendor"
+            ]
+          }
+        },
+        "required": [
+          "machine"
+        ]
+      },
+      "then": {
+        "properties": {
+          "floor_assessments": {
+            "properties": {
+              "cpu": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      },
+                      "upper_measurement": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      },
+                      "lower_measurement": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "ram": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "linux_kernel": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "machine": {
+            "properties": {
+              "vendor": {
+                "const": "amd"
+              }
+            },
+            "required": [
+              "vendor"
+            ]
+          }
+        },
+        "required": [
+          "machine"
+        ]
+      },
+      "then": {
+        "properties": {
+          "floor_assessments": {
+            "properties": {
+              "cpu": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      },
+                      "upper_measurement": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      },
+                      "lower_measurement": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "ram": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "linux_kernel": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "evidenceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "uri",
+        "sha256",
+        "description"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "host_profile",
+            "hardware_confirmation",
+            "kernel_config",
+            "kernel_build",
+            "build_manifest",
+            "xnu_source",
+            "xnu_artifact",
+            "stage_log",
+            "host_integrity",
+            "independent_review",
+            "floor_comparison",
+            "other"
+          ]
+        },
+        "uri": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative path within a private evidence bundle or an access-controlled URI; do not commit proprietary images."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "evidence",
+        "notes"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "pass",
+            "fail",
+            "blocked"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "not": {
+                  "const": "pending"
+                }
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "profileCapture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "captured_at_utc",
+        "uri",
+        "sha256",
+        "evidence"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "captured"
+          ]
+        },
+        "captured_at_utc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "uri": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "captured"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "uri": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "evidence": {
+                "minItems": 1
+              },
+              "captured_at_utc": {
+                "type": "string",
+                "minLength": 20,
+                "format": "date-time",
+                "pattern": "Z$",
+                "description": "ISO-8601 UTC capture time; must end in Z."
+              }
+            }
+          }
+        }
+      ]
+    },
+    "recordReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "record_id",
+        "status",
+        "vendor",
+        "machine_alias",
+        "physical_confirmation_status",
+        "uri",
+        "sha256",
+        "expected_gate",
+        "observed_gate",
+        "result_evidence",
+        "runtime_gate_evidence"
+      ],
+      "properties": {
+        "record_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "pass",
+            "runtime_gate_rejected",
+            "build_failure",
+            "crash_or_hang",
+            "unrelated_failure"
+          ]
+        },
+        "vendor": {
+          "enum": [
+            "intel",
+            "amd"
+          ]
+        },
+        "machine_alias": {
+          "type": "string",
+          "minLength": 1
+        },
+        "physical_confirmation_status": {
+          "enum": [
+            "pending",
+            "confirmed",
+            "not_confirmed"
+          ]
+        },
+        "uri": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "expected_gate": {
+          "type": "string"
+        },
+        "observed_gate": {
+          "type": "string"
+        },
+        "result_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "runtime_gate_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "not": {
+                  "const": "pending"
+                }
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "physical_confirmation_status": {
+                "const": "confirmed"
+              },
+              "uri": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{64}$"
+              },
+              "expected_gate": {
+                "minLength": 1
+              },
+              "observed_gate": {
+                "minLength": 1
+              },
+              "result_evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "runtime_gate_rejected"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "runtime_gate_evidence": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/runtimeGateEvidence"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "floorAssessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "upper_passing_record",
+        "lower_rejected_record",
+        "comparison",
+        "evidence",
+        "rationale"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "established",
+            "not_established"
+          ]
+        },
+        "upper_passing_record": {
+          "$ref": "#/$defs/recordReference"
+        },
+        "lower_rejected_record": {
+          "$ref": "#/$defs/recordReference"
+        },
+        "comparison": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/floorComparison"
+            }
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "rationale": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "established"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "upper_passing_record": {
+                "properties": {
+                  "status": {
+                    "const": "pass"
+                  },
+                  "physical_confirmation_status": {
+                    "const": "confirmed"
+                  }
+                }
+              },
+              "lower_rejected_record": {
+                "properties": {
+                  "status": {
+                    "const": "runtime_gate_rejected"
+                  },
+                  "physical_confirmation_status": {
+                    "const": "confirmed"
+                  }
+                }
+              },
+              "comparison": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/floorComparison"
+                  },
+                  {
+                    "required": [
+                      "resource_dimension",
+                      "upper_measurement",
+                      "lower_measurement",
+                      "pair_review"
+                    ],
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "status": {
+                            "const": "confirmed"
+                          },
+                          "only_declared_dimension_varied": {
+                            "const": true
+                          },
+                          "expected_gate_matches_observed": {
+                            "const": true
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "evidence": {
+                "minItems": 1
+              },
+              "rationale": {
+                "minLength": 1
+              }
+            },
+            "oneOf": [
+              {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "upper_passing_record",
+                  "lower_rejected_record",
+                  "comparison"
+                ],
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "comparison": {
+                          "properties": {
+                            "resource_dimension": {
+                              "const": "cpu"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "comparison": {
+                          "properties": {
+                            "upper_measurement": {
+                              "properties": {
+                                "vendor": {
+                                  "const": "intel"
+                                }
+                              }
+                            },
+                            "lower_measurement": {
+                              "properties": {
+                                "vendor": {
+                                  "const": "intel"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "required": [
+                  "upper_passing_record",
+                  "lower_rejected_record",
+                  "comparison"
+                ],
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "comparison": {
+                          "properties": {
+                            "resource_dimension": {
+                              "const": "cpu"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "comparison": {
+                          "properties": {
+                            "upper_measurement": {
+                              "properties": {
+                                "vendor": {
+                                  "const": "amd"
+                                }
+                              }
+                            },
+                            "lower_measurement": {
+                              "properties": {
+                                "vendor": {
+                                  "const": "amd"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "not_established"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "evidence": {
+                "minItems": 1
+              },
+              "rationale": {
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "buildArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_commit",
+        "artifact_name",
+        "artifact_uri",
+        "artifact_sha256",
+        "build_manifest_evidence"
+      ],
+      "properties": {
+        "source_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "artifact_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "artifact_uri": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "artifact_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "build_manifest_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "linuxMemorySnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mem_total_kib",
+        "mem_available_kib",
+        "captured_at_utc",
+        "evidence"
+      ],
+      "properties": {
+        "mem_total_kib": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "mem_available_kib": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "captured_at_utc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "cpuFloorMeasurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "vendor",
+        "cpu_model",
+        "cpu_family",
+        "cpu_model_number",
+        "cpu_stepping",
+        "microcode",
+        "socket_count",
+        "physical_core_count",
+        "threads_per_core",
+        "logical_cpu_count",
+        "per_cpu_feature_matrix",
+        "selected_logical_cpus",
+        "worker_affinity_evidence",
+        "evidence"
+      ],
+      "properties": {
+        "vendor": {
+          "enum": [
+            "intel",
+            "amd"
+          ]
+        },
+        "cpu_model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cpu_family": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cpu_model_number": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cpu_stepping": {
+          "type": "string",
+          "minLength": 1
+        },
+        "microcode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "socket_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "physical_core_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "logical_cpu_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "per_cpu_feature_matrix": {
+          "$ref": "#/$defs/evidenceRef"
+        },
+        "selected_logical_cpus": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "worker_affinity_evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "threads_per_core": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Measured hardware threads per physical CPU core."
+        }
+      }
+    },
+    "ramFloorMeasurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "installed_ram_bytes",
+        "boot_mem_total_kib",
+        "boot_mem_available_kib",
+        "firmware_reservations_bytes",
+        "fki_carveout_bytes",
+        "xnu_managed_memory_bytes",
+        "evidence"
+      ],
+      "properties": {
+        "installed_ram_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "boot_mem_total_kib": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "boot_mem_available_kib": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "firmware_reservations_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fki_carveout_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "xnu_managed_memory_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "linuxKernelFloorMeasurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "distribution",
+        "release",
+        "build_string",
+        "source_revision",
+        "headers_release",
+        "headers_sha256",
+        "config_sha256",
+        "config_matches_running_kernel",
+        "page_size_bytes",
+        "compiler_identity",
+        "compiler_version",
+        "kbuild_version",
+        "evidence"
+      ],
+      "properties": {
+        "distribution": {
+          "type": "string",
+          "minLength": 1
+        },
+        "release": {
+          "type": "string",
+          "minLength": 1
+        },
+        "build_string": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "headers_release": {
+          "type": "string",
+          "minLength": 1
+        },
+        "headers_sha256": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "config_sha256": {
+          "type": "string",
+          "pattern": "^[a-fA-F0-9]{64}$"
+        },
+        "config_matches_running_kernel": {
+          "const": "yes"
+        },
+        "page_size_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "compiler_identity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "compiler_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kbuild_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        }
+      }
+    },
+    "floorComparisonReview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "reviewer_role",
+        "independent_of_executor",
+        "only_declared_dimension_varied",
+        "expected_gate_matches_observed",
+        "evidence",
+        "vendor"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "confirmed",
+            "not_confirmed"
+          ]
+        },
+        "reviewer_role": {
+          "type": "string"
+        },
+        "independent_of_executor": {
+          "type": "boolean"
+        },
+        "only_declared_dimension_varied": {
+          "type": "boolean"
+        },
+        "expected_gate_matches_observed": {
+          "type": "boolean"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceRef"
+          }
+        },
+        "vendor": {
+          "enum": [
+            "intel",
+            "amd"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "not": {
+                  "const": "pending"
+                }
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "reviewer_role": {
+                "minLength": 1
+              },
+              "independent_of_executor": {
+                "const": true
+              },
+              "evidence": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "confirmed"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "only_declared_dimension_varied": {
+                "const": true
+              },
+              "expected_gate_matches_observed": {
+                "const": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    "floorComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource_dimension"
+      ],
+      "properties": {
+        "resource_dimension": {
+          "enum": [
+            "cpu",
+            "ram",
+            "linux_kernel"
+          ]
+        },
+        "upper_measurement": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/cpuFloorMeasurement"
+            },
+            {
+              "$ref": "#/$defs/ramFloorMeasurement"
+            },
+            {
+              "$ref": "#/$defs/linuxKernelFloorMeasurement"
+            }
+          ]
+        },
+        "lower_measurement": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/cpuFloorMeasurement"
+            },
+            {
+              "$ref": "#/$defs/ramFloorMeasurement"
+            },
+            {
+              "$ref": "#/$defs/linuxKernelFloorMeasurement"
+            }
+          ]
+        },
+        "pair_review": {
+          "$ref": "#/$defs/floorComparisonReview"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "resource_dimension": {
+                "const": "cpu"
+              }
+            },
+            "required": [
+              "resource_dimension"
+            ]
+          },
+          "then": {
+            "properties": {
+              "upper_measurement": {
+                "$ref": "#/$defs/cpuFloorMeasurement"
+              },
+              "lower_measurement": {
+                "$ref": "#/$defs/cpuFloorMeasurement"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "resource_dimension": {
+                "const": "ram"
+              }
+            },
+            "required": [
+              "resource_dimension"
+            ]
+          },
+          "then": {
+            "properties": {
+              "upper_measurement": {
+                "$ref": "#/$defs/ramFloorMeasurement"
+              },
+              "lower_measurement": {
+                "$ref": "#/$defs/ramFloorMeasurement"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "resource_dimension": {
+                "const": "linux_kernel"
+              }
+            },
+            "required": [
+              "resource_dimension"
+            ]
+          },
+          "then": {
+            "properties": {
+              "upper_measurement": {
+                "$ref": "#/$defs/linuxKernelFloorMeasurement"
+              },
+              "lower_measurement": {
+                "$ref": "#/$defs/linuxKernelFloorMeasurement"
+              }
+            }
+          }
+        }
+      ],
+      "description": "A pending or not_established floor may include one or both available measurements. An established floor requires both measurements and a pair review.",
+      "anyOf": [
+        {
+          "required": [
+            "upper_measurement"
+          ]
+        },
+        {
+          "required": [
+            "lower_measurement"
+          ]
+        }
+      ]
+    },
+    "runtimeGateEvidence": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/evidenceRef"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "stage_log"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

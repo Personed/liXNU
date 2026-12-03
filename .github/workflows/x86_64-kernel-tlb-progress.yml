@@ -33,10 +33,12 @@ jobs:
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/linux-6.12.tar.gz" https://github.com/torvalds/linux/archive/refs/tags/v6.12.tar.gz
           echo 'c148131ddf77ec5252eb1067cad8ed62b498c4bee79cc46b44659f2348cbd494  '"$RUNNER_TEMP/linux-6.12.tar.gz" | sha256sum --check --strict
+          source_sha256=$(sha256sum "$RUNNER_TEMP/linux-6.12.tar.gz" | awk '{print $1}')
+          printf 'LIXNU_TEST_KERNEL_SOURCE_SHA256=%s\n' "$source_sha256"
           tar -xzf "$RUNNER_TEMP/linux-6.12.tar.gz" -C "$RUNNER_TEMP"
       - name: Build disposable Linux test kernel with TLB progress markers
         env:
-          LIXNU_TEST_KERNEL_ENABLE_CONFIG: DEBUG_KERNEL DEBUG_PAGEALLOC FUTEX ADVISE_SYSCALLS
+          LIXNU_TEST_KERNEL_ENABLE_CONFIG: DEBUG_KERNEL DEBUG_PAGEALLOC DEBUG_ENTRY CPU_MITIGATIONS MITIGATION_PAGE_TABLE_ISOLATION PROVE_LOCKING TRACE_IRQFLAGS FUTEX ADVISE_SYSCALLS
         run: |
           bash tests/x86_64/build-boot-reserve-test-kernel.sh \
             "$RUNNER_TEMP/linux-6.12" "$RUNNER_TEMP/linux-build" \

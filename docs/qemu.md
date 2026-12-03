@@ -7,8 +7,9 @@ and keeps its system disk and UEFI settings across launches. Software emulation 
 performance dependent on the host.
 
 The launcher needs Python 3, `qemu-system-aarch64`, and a matching pair of AArch64 UEFI code and
-variable-store images. Use one writable copy of the variables image per VM. The defaults are 4
-guest CPUs and 16 GiB of guest RAM. Allow additional RAM for the physical host.
+variable-store images. `--serial-log` also needs `qemu-img` to check the complete disk backing
+chain before opening the log destination. Use one writable copy of the variables image per VM. The
+defaults are 4 guest CPUs and 16 GiB of guest RAM. Allow additional RAM for the physical host.
 
 The 16 GiB default above is for the persistent UEFI VM. For the tested 6 GiB PureDarwin
 profile, follow the direct TCG boot instructions below.

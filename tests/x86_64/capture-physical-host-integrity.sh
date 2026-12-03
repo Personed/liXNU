@@ -27,7 +27,7 @@ if (( EUID != 0 )); then
   exit 1
 fi
 
-for required in awk date diff find realpath sha256sum sort xargs; do
+for required in awk date diff find realpath sha256sum sort stat xargs; do
   if ! command -v "$required" >/dev/null 2>&1; then
     echo "required command is missing: $required" >&2
     exit 1
@@ -45,8 +45,26 @@ case "$bundle_dir/" in
 esac
 
 umask 077
-mkdir -p -- "$bundle_dir"
-chmod 700 -- "$bundle_dir"
+mkdir -m 700 -p -- "$bundle_dir"
+bundle_mode=$(stat -c '%a' -- "$bundle_dir")
+if (( (8#$bundle_mode & 077) != 0 )); then
+  echo "bundle directory must not be accessible by group or other users" >&2
+  exit 2
+fi
+
+if [[ $phase == before ]]; then
+  if [[ -n $(find "$bundle_dir" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+    echo "before capture requires an empty bundle directory" >&2
+    exit 2
+  fi
+else
+  for existing in "$bundle_dir/after" "$bundle_dir/comparison" "$bundle_dir/manifest.sha256"; do
+    if [[ -e $existing ]]; then
+      echo "after capture would overwrite existing evidence: $existing" >&2
+      exit 2
+    fi
+  done
+fi
 
 if [[ $phase == after && ! -d "$bundle_dir/before" ]]; then
   echo "capture the before snapshot first; no after snapshot was written" >&2

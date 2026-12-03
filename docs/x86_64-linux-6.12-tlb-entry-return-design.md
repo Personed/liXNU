@@ -240,17 +240,20 @@ stub then loads the pointer from `32(%rsp)` into RAX. Keep `%rsp` fixed at
 the token is at `40(%rsp)`. Preserve all other GPRs directly to their
 generated control-record slots through the pointer, without extra pushes or
 calls, so those header offsets remain stable. Save the original RAX from the
-first scratch slot and copy the hardware frame into the record before reusing
-those saved GPRs as temporaries. The vector-specific stub checks its own bit
-in `allowed_vector_mask` and compares the generation from the reserved header
-with the record's active generation before recording its fixed delivered
-constant using generated offsets. Only after every interrupted GPR and frame
-field is preserved may the entry use saved registers as scratch for the
-locked compare-exchange that transitions the target-local latch from `ARMED`
-to `SERVICING`. This transition must succeed before any root switch. A
-mismatch in generation, vector mask, or state is terminal; the wrapper is not
-called unless the transition succeeds. The bridge does not read GS/per-CPU
-data or call C while the synthetic root is active.
+first scratch slot into its control-record field using a GPR already saved in
+the record. Once all interrupted GPRs are preserved, reuse a saved GPR as a
+temporary to copy the hardware frame from its fixed stack offsets into the
+record; keep `%rsp` unchanged throughout so the header offsets stay stable.
+Then the vector-specific stub checks its own bit in `allowed_vector_mask`
+and compares the generation from the reserved header with the record's active
+generation before recording its fixed delivered constant through generated
+offsets. Only after every interrupted GPR and frame field is preserved may
+the entry use saved registers as scratch for the locked compare-exchange that
+transitions the target-local latch from `ARMED` to `SERVICING`. This
+transition must succeed before any root switch. A mismatch in generation,
+vector mask, or state is terminal; the wrapper is not called unless the
+transition succeeds. The bridge does not read GS/per-CPU data or call C while
+the synthetic root is active.
 
 In this design, `record->shim_rsp` means the parked RSP/slot base. The
 hardware frame starts at `frame_rsp = shim_rsp - 24`; after the first scratch
@@ -333,8 +336,8 @@ and exact v6.12 `pt_regs` layout before the design can be accepted.
 
 | Step | Operation | Required state and checks |
 | --- | --- | --- |
-| 1. Deliver | The APIC delivers vector `0xfb` or `0xfc` through its distinct shadow-IDT stub while shim IF is 1. The interrupt gate clears active IF. With CPL0 and IST=0, hardware leaves the three-word RIP/CS/RFLAGS frame on the shim RSP; it does not load Linux RSP or switch CR3/GS. | Require the vector-specific stub, kernel CS, PGE=0, and frame inside the pinned shim stack. After the prevalidated first scratch save, obtain the record pointer and generation from the reserved slots while RSP is fixed. Check the stub's bit in `allowed_vector_mask`, record its fixed constant as `delivered_vector`, and require the active generation and latch state before any root switch. Do not claim actual CPU identity yet. A wrong vector/generation or any other latch state is terminal before the wrapper. |
-| 2. Save foreign state | The vector-specific stub saves its first scratch GPR in the prevalidated shim-stack headroom and obtains the record pointer from the reserved slot. The common assembly path preserves every remaining GPR and the hardware frame before reusing saved GPRs, records the fixed vector in `delivered_vector`, and saves the parked `shim_rsp`, CR3, CR4, GS/KERNEL_GS bases, selectors, and bridge generation into the pinned control record. It does not read GS/per-CPU data or call C. | The first bridge instructions and all stores must work in the synthetic root and stay within the prevalidated shim-stack/control-record mappings. No Linux callback or Linux per-CPU access is allowed. |
+| 1. Deliver | The APIC delivers vector `0xfb` or `0xfc` through its distinct shadow-IDT stub while shim IF is 1. The interrupt gate clears active IF. With CPL0 and IST=0, hardware leaves the three-word RIP/CS/RFLAGS frame on the shim RSP; it does not load Linux RSP or switch CR3/GS. | Require the vector-specific stub, kernel CS, PGE=0, and frame inside the pinned shim stack. After the prevalidated first scratch save, hold RSP fixed while consuming the reserved header. Do not claim actual CPU identity yet. |
+| 2. Save and validate foreign state | The vector-specific stub saves its first scratch GPR in prevalidated shim-stack headroom and obtains the record pointer and generation from the reserved slots. The common assembly path preserves every remaining GPR and copies the hardware frame using a GPR already saved in the record, then records the parked `shim_rsp`. The Linux CR3/CR4/GS/KERNEL_GS bases and selectors captured by the handoff remain the saved return state in the pinned record. The stub checks its bit in `allowed_vector_mask`, compares the generation, records the fixed constant as `delivered_vector`, and performs the locked `ARMED -> SERVICING` latch transition before any root switch. | Keep RSP fixed until both header words are consumed. All stores must use prevalidated shim-stack/control-record mappings. Any vector, generation, or latch mismatch is terminal; switch roots only after the atomic transition succeeds. No Linux callback or Linux per-CPU access is allowed. |
 | 3. Normalize translations | With IF still clear and PGE=0, load the saved Linux CR3 with PCIDE=0. The bridge island remains mapped at the same virtual addresses. | Verify CR3 root and `CR4.PCIDE=0`; no PCID/no-flush interpretation is permitted. The initial Linux-to-synthetic switch cleared PGE, so no global translation from the Linux root remains. |
 | 4. Restore Linux entry state | Restore the saved Linux CR4 after Linux CR3 is active, then restore Linux GS and KERNEL_GS bases, selectors, and the recorded Linux task RSP. Load the original Linux IDTR before the sysvec wrapper so normal nested Linux IRQs remain valid. Execute the v6.12 entry prologue operations applicable to the pinned `.config`, including `ASM_CLAC` and `cld`; the exact fence/call-depth/entry mitigations must be pinned or reproduced. | In assembly, verify Linux CR3/CR4/GS/IDTR/RSP, DF=0, AC=0, GDTR/TR, and IST state before C. Then a leaf `noinstr` Linux-side verification helper (or equivalent audited inline sequence) compares actual CPU and `current` with the record and checks RCU watching, preemption/lockdep baseline, task-stack bounds, and that the target is outside hardirq/softirq/NMI context. It must not trace, instrument, lock, allocate, print, schedule, invoke callbacks, or dispatch work; failure returns to assembly fail-stop before the wrapper. |
 | 5. Build wrapper frame | On the Linux task stack, construct the full v6.12 `struct pt_regs` expected by the sysvec wrapper. `r15`, `r14`, `r13`, `r12`, `bp`, `bx`, `r11`, `r10`, `r9`, `r8`, `ax`, `cx`, `dx`, `si`, and `di` contain the saved Linux GPRs; `orig_ax=-1`; `ip` records the saved Linux worker continuation RIP (`worker_ip`); `cs=__KERNEL_CS`; `flags` derive from the complete Linux RFLAGS snapshot captured with IRQs disabled and are sanitized for the v6.12 wrapper ABI (IF=0, DF=0, AC=0, fixed/reserved bits validated); `sp` records the saved Linux task-stack continuation RSP (`saved_task_rsp`); `ss=__KERNEL_DS`. Do not pass any shim GPR, RSP, or flags as Linux state. This is a synthetic `pt_regs` description of the saved Linux worker continuation, not the direct C-wrapper callsite or the hardware frame captured by the shadow IDT. Keep the actual shim frame and its IF=1 in the pinned control record; the SysV call returns to its separate assembly label through the call stack. The wrapper's `irqentry_exit()` consults `regs->flags`; IF=0 keeps Linux hardirq tracing disabled, matching the worker's saved IRQ-disabled state. The bridge must not imply that this `pt_regs` image describes the hardware interruption. | Place the struct in the task stack with verified bounds and alignment. Align the wrapper call stack so `%rsp` is 16-byte aligned immediately before `call`. Keep the target pinned and preemption disabled; `current` cannot change. The frame's IF=0 must agree with real disabled hardware IF and Linux's saved IRQ state. Source/disassembly review must prove that every field consumed by the wrapper, IRQ-stack path, handler, and enabled instrumentation is valid for this synthetic image. |

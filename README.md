@@ -1,13 +1,13 @@
 # liXNU
 
-Port xnulinux's hosted-XNU runtime to native x86_64 Linux PCs while preserving its working direct ARM64 path. The x86_64 runtime target is macOS Tahoe 26.7.3, the latest macOS release compatible with Intel. The native port remains under development; QEMU/KVM guest launching and ARM64 TCG tests are complementary experiments, not proof of the native port.
+Port xnulinux's hosted-XNU runtime to physical x86_64 Intel and AMD Linux PCs, targeting macOS Tahoe 26.7.3 build 25G342 while preserving the existing direct ARM64 path. Native x86_64 remains experimental and fail-closed until the exact target XNU/KDK source is verified and separate physical Intel and AMD acceptance is documented. QEMU/KVM guest launching and ARM64 TCG tests are complementary paths, not evidence of native x86 support or universal PC compatibility.
 
 On ARM64, xnulinux builds XNU, the open-source kernel of macOS, from Apple's published sources and runs it as a loadable kernel
 module (`xnu.ko`) inside an unmodified arm64 Linux kernel. The hosted XNU drives the CPU and MMU directly, so macOS
 processes run natively next to Linux processes on the same CPUs. Linux lends XNU its memory, timers, files, network and
 GPU through a small interface module (`fki.ko`).
 
-On x86_64 Linux PCs, the target is to build and run architecture-matched `fki.ko` and `xnu.ko` directly in Linux, hosting macOS Tahoe 26 x86_64. No native x86_64 hosted-XNU desktop boot has been validated yet.
+On x86_64 Linux PCs, the target is to build and run architecture-matched `fki.ko` and `xnu.ko` directly in Linux, hosting macOS Tahoe 26.7.3 build 25G342. XNU execution remains fail-closed; no native x86_64 hosted-XNU boot has been validated yet.
 
 The repository also contains a QEMU/KVM macOS guest launcher and QEMU TCG ARM64 tests. These are complementary experiments and do not satisfy the native x86_64 hosted-XNU target. Firmware, Linux userspace, module builds, the XNU
 module probe, the PureDarwin console, and a macOS desktop are separate validation stages; see
@@ -100,8 +100,8 @@ Working on two arm64 Linux setups:
 | Linux host | Guest target | Status |
 |---|---|---|
 | ARM64 Linux at EL1 with PAC and 4 KiB pages | macOS 27 ARM64 (direct hosted XNU) | Existing supported path; tested on Apple Silicon Linux VMs and NVIDIA DGX Spark as described above. |
-| Intel x86_64 Linux | macOS Tahoe 26.7.3 through native hosted XNU | Project target. The x86_64 FKI backend builds, but XNU execution remains fail-closed; native runtime and physical Intel acceptance remain pending. |
-| AMD x86_64 Linux | macOS Tahoe 26.7.3 through native hosted XNU | Project target. The current source-pinned XNU CPU path rejects AMD; vendor-specific handling and physical AMD acceptance remain pending. |
+| Intel x86_64 Linux | macOS Tahoe 26.7.3 / 25G342 through native hosted XNU | Project target. The x86_64 FKI backend builds, but XNU execution remains fail-closed until target-source provenance and both physical vendor gates pass; native runtime and physical Intel acceptance remain pending. |
+| AMD x86_64 Linux | macOS Tahoe 26.7.3 / 25G342 through native hosted XNU | Project target. The current source-pinned XNU CPU path rejects AMD; vendor-specific handling and physical AMD acceptance remain pending. XNU execution remains fail-closed. |
 | x86-64 Linux under QEMU TCG (hosted CI VM) | ARM64 Linux → PureDarwin console | Complementary test profile: PR #98 run [#158](https://github.com/Personed/xnulinux/actions/runs/45911026412) passed the complete 6 GiB route on tested head `589c40e` with `cortex-a710`; Ubuntu 24.04/QEMU 8.2.2, Windows Server 2025/QEMU 11.1.0, and Intel macOS 15/QEMU 11.1.0 all reached Darwin userland and guest shutdown using the same artifacts. This records one hosted-runner pass per profile; it is not evidence for representative physical PCs or a physical RAM floor. `-cpu max`/PIE remains a separate compatibility profile. |
 | Physical Intel x86-64 Linux under QEMU TCG | ARM64 Linux → PureDarwin console | Not validated; no bare-metal Intel PC is attached to the available executor. |
 | Physical AMD x86-64 Linux under QEMU TCG | ARM64 Linux → PureDarwin console | Not validated; AMD EPYC virtual CPUs in CI do not establish bare-metal AMD support. |
@@ -110,7 +110,7 @@ Working on two arm64 Linux setups:
 | Intel/AMD x86-64 with QEMU/KVM | User-prepared macOS guest | Separate launcher experiment; it does not use the hosted-XNU modules or validate the TCG route. |
 
 The native x86_64 port remains incomplete: the FKI host backend exposes no XNU execution capabilities, and
-its architecture-specific XNU execution path plus physical Intel and AMD desktop boots remain pending. QEMU TCG
+its architecture-specific XNU execution path plus physical Intel and AMD hosted-XNU boots remain pending. QEMU TCG
 validates ARM64 guest integration; it does not establish native x86_64 hosted-XNU support. See
 [`tests/x86_64/README.md`](tests/x86_64/README.md) and [`docs/portability-validation.md`](docs/portability-validation.md)
 for complementary launcher/tests and stage-specific evidence.
@@ -170,8 +170,8 @@ for FKI carve-out setup; booting XNU also depends on the FKI backend and its mem
 
 ### Native x86_64 hosted-XNU port
 
-- Linux on an Intel or AMD x86_64 PC. Kernel versions, CPU features, RAM, and page-size requirements are being established by the port.
-- User-provided macOS Tahoe 26 x86_64 artifacts that match the selected XNU build. No Apple system image or binary is provided here.
+- Linux on a physical Intel or AMD x86_64 PC. Minimum CPU features, RAM, and kernel versions remain unknown until measured separately during native acceptance on both vendors.
+- User-provided macOS Tahoe 26.7.3 / 25G342 x86_64 artifacts that match the selected XNU build and verified source. No Apple system image or binary is provided here; the exact public XNU/KDK mapping for this build remains unverified.
 - The x86_64 FKI host-backend build merged in [#48](https://github.com/Personed/xnulinux/pull/48), and the fail-closed x86_64 XNU stub merged in [#47](https://github.com/Personed/xnulinux/pull/47). Neither milestone provides native XNU execution. The QEMU/KVM launcher below is a separate optional guest experiment.
 
 To record a Linux test machine's CPU vendor and model, kernel release, page size, memory, and reported x86 flags, run

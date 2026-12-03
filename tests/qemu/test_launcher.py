@@ -304,6 +304,15 @@ class QemuLauncherTest(unittest.TestCase):
         image = Path(self.temp.name) / "linux-2026-12-03T03:23.qcow2"
         self.assertEqual(qemu_vm.qemu_image_path(str(image), image.parent), image)
 
+    @unittest.skipIf(sys.platform == "win32", "Windows does not allow colons in file names")
+    def test_qemu_image_path_allows_file_protocol_local_colon_before_path_separator(self):
+        working_directory = Path(self.temp.name)
+        relative_to = working_directory / "images"
+        image_name = "base-03:23.raw"
+        with mock.patch.object(qemu_vm.Path, "cwd", return_value=working_directory):
+            image = qemu_vm.qemu_image_path(f"file:{image_name}", relative_to)
+        self.assertEqual(image, working_directory / image_name)
+
     def test_qemu_image_path_rejects_protocol_prefix(self):
         with self.assertRaisesRegex(ValueError, "non-file image path"):
             qemu_vm.qemu_image_path("nbd:host/export", Path(self.temp.name))

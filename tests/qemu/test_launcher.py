@@ -4,6 +4,7 @@
 
 import importlib.util
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -186,6 +187,60 @@ class QemuLauncherTest(unittest.TestCase):
         self.assertIn("--serial-log must not refer", stderr.getvalue())
         run.assert_not_called()
         self.assertEqual(self.disk.read_bytes(), original)
+
+    def test_serial_log_cannot_overwrite_qcow2_backing_image(self):
+        base = Path(self.temp.name) / "linux base.raw"
+        original = b"preserve the qcow2 backing image"
+        base.write_bytes(original)
+        chain = json.dumps([
+            {
+                "filename": str(self.disk),
+                "format": "qcow2",
+                "backing-filename": base.name,
+            },
+            {"filename": base.name, "format": "raw"},
+        ])
+        argv = [
+            "qemu-vm.py", str(self.disk),
+            "--firmware-code", str(self.firmware_code),
+            "--firmware-vars", str(self.firmware_vars),
+            "--serial-log", str(base),
+        ]
+        stderr = io.StringIO()
+        info = subprocess.CompletedProcess(["qemu-img"], 0, stdout=chain, stderr="")
+        with (
+            mock.patch.object(qemu_vm.sys, "argv", argv),
+            mock.patch.object(qemu_vm.sys, "stderr", stderr),
+            mock.patch.object(qemu_vm.shutil, "which", return_value="qemu-img"),
+            mock.patch.object(qemu_vm.subprocess, "run", return_value=info) as run,
+            self.assertRaises(SystemExit) as result,
+        ):
+            qemu_vm.main()
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("--serial-log must not refer to a VM disk backing image", stderr.getvalue())
+        run.assert_called_once()
+        self.assertEqual(base.read_bytes(), original)
+
+    def test_serial_log_requires_qemu_img_for_backing_chain_check(self):
+        serial_log = Path(self.temp.name) / "guest.log"
+        argv = [
+            "qemu-vm.py", str(self.disk),
+            "--firmware-code", str(self.firmware_code),
+            "--firmware-vars", str(self.firmware_vars),
+            "--serial-log", str(serial_log),
+        ]
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(qemu_vm.sys, "argv", argv),
+            mock.patch.object(qemu_vm.sys, "stderr", stderr),
+            mock.patch.object(qemu_vm.shutil, "which", return_value=None),
+            mock.patch.object(qemu_vm.subprocess, "run") as run,
+            self.assertRaises(SystemExit) as result,
+        ):
+            qemu_vm.main()
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("--serial-log requires qemu-img", stderr.getvalue())
+        run.assert_not_called()
 
     def test_escapes_qemu_name_option_separators(self):
         self.args.window_title = "Linux, ARM64=Test"

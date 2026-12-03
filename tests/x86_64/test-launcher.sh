@@ -63,9 +63,18 @@ if [[ "${1-}" == "--version" ]]; then
   exit 0
 fi
 if [[ "${1-}" == info ]]; then
-  if [[ "${QEMU_IMG_BACKED_DISK:-}" == "${@: -1}" ]]; then
-    printf 'image: %s\nfile format: qcow2\nbacking file: original-base.raw\n' "${@: -1}"
+  image="${@: -1}"
+  image_format=raw
+  backing_filename=null
+  if [[ "${QEMU_IMG_BACKED_DISK:-}" == "$image" ]]; then
+    image_format=qcow2
+    backing_filename='"original-base.raw"'
+  elif [[ -n "${INSTALL_DISK:-}" && "$INSTALL_DISK" == "$image" ]]; then
+    image_format="${INSTALL_DISK_FORMAT:-qcow2}"
+  elif [[ "$image" == *.qcow2 ]]; then
+    image_format=qcow2
   fi
+  printf '{"format":"%s","backing-filename":%s}\n' "$image_format" "$backing_filename"
   exit 0
 fi
 count=0

@@ -34,7 +34,7 @@ if [[ ! -d "$output_dir" ]]; then
   printf 'ERROR: output directory does not exist: %s\n' "$output_dir" >&2
   exit 1
 fi
-output_dir=$(cd -- "$output_dir" && pwd -P)
+output_dir=$(CDPATH= cd -- "$output_dir" && pwd -P)
 
 # Normalize the final component so a trailing slash cannot redirect the
 # temporary name or turn a directory into an apparent destination file.

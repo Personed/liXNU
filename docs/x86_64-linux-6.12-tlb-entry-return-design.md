@@ -281,11 +281,18 @@ Before a root switch, the stub may validate only the record pointer, the
 stub's vector bit against `allowed_vector_mask`, the active generation, and
 the target-local latch, using the prevalidated mapping. `record->cpu` is an
 expected token, not proof of the
-currently executing hardware CPU. Actual CPU identity must be compared with
-that token after the Linux CR3, GS, IDTR, and task RSP have been restored and
-before either sysvec wrapper is called. After assembly validates and restores
-Linux architectural state, the first bounded Linux-side verification helper
-may inspect CPU and task ownership, RCU/preemption baselines, and stack bounds.
+currently executing hardware CPU. Actual CPU identity must be established independently of restored
+GS/per-CPU state. Capture the target hardware APIC identity before entering
+the shim; after Linux CR3, GS, IDTR, and task RSP are restored, read the
+executing hardware identity through an audited source that does not depend on
+GS or Linux per-CPU data and compare it with the captured identity before
+reading any per-CPU or task state or calling either sysvec wrapper. A
+`record->cpu` token or `smp_processor_id()` alone does not prove which
+hardware CPU is executing. If the hardware-identity-to-Linux-CPU mapping
+cannot be proven for this profile, fail closed. After assembly validates and
+restores Linux architectural state and the hardware identity matches, the
+first bounded Linux-side verification helper may inspect CPU and task
+ownership, RCU/preemption baselines, and stack bounds.
 It must be a leaf `noinstr` helper (or equivalent audited inline sequence): no
 tracing or instrumentation, locks, allocations, `printk`, scheduling,
 callbacks, or hidden out-of-line helpers. Its only permitted purpose is
@@ -319,9 +326,14 @@ synthetic shim through a separate assembly-only handoff:
    GDT, and any TSS/IST state needed by a fail-stop gate must be valid in the
    synthetic root.
 5. Switch RSP to the mapped shim stack, build a same-CPL `iretq` frame with
-   kernel CS and IF=1, and execute `iretq`. The shim starts with the synthetic
-   IDTR, root, GS, and stack active. No Linux C is called while those values
-   are active.
+   kernel CS and exactly RFLAGS `0x202` (fixed bit 1 plus IF; every other bit
+   clear), then execute `iretq`. Construct this field from that constant,
+   not saved Linux flags. Before the instruction, verify the complete frame
+   and reject any set TF, DF, AC, NT, VM, IOPL, or reserved bits. The
+   `pt_regs.flags` sanitizer does not cover this separate hardware frame. If
+   the exact mask cannot be enforced, fail closed. The shim starts with the
+   synthetic IDTR, root, GS, and stack active. No Linux C is called while
+   those values are active.
 
 The implementation must prove the GDT descriptor and any TSS state touched
 by the processor are mapped before using this transition. A failed check

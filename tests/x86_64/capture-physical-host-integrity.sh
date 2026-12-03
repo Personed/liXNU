@@ -18,6 +18,22 @@ case "$phase" in
   *) usage ;;
 esac
 
+for required in awk cat date diff dirname find mkdir mktemp mv ps realpath rm sha256sum sort stat tr uname xargs; do
+  if ! command -v "$required" >/dev/null 2>&1; then
+    echo "required command is missing: $required" >&2
+    exit 1
+  fi
+done
+
+if ! realpath -m -- . >/dev/null 2>&1 ||
+   ! stat -c '%a' . >/dev/null 2>&1 ||
+   ! sort -z </dev/null >/dev/null 2>&1 ||
+   ! mktemp --version >/dev/null 2>&1 ||
+   ! LC_ALL=C mv --help 2>&1 | awk '/--no-target-directory/ { found = 1 } END { exit !found }'; then
+  echo "this collector requires GNU-compatible realpath -m, stat -c, sort -z, mktemp, and mv -T" >&2
+  exit 1
+fi
+
 if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
   echo "this collector requires an x86_64 Linux host" >&2
   exit 1
@@ -26,13 +42,6 @@ if (( EUID != 0 )); then
   echo "run this collector with sudo so kernel logs and module state are captured" >&2
   exit 1
 fi
-
-for required in awk cat date diff dirname find mkdir mktemp mv ps realpath rm sha256sum sort stat tr uname xargs; do
-  if ! command -v "$required" >/dev/null 2>&1; then
-    echo "required command is missing: $required" >&2
-    exit 1
-  fi
-done
 
 script_dir=$(cd -- "$(dirname -- "$BASH_SOURCE")" && pwd -P)
 repo_root=$(cd -- "$script_dir/../.." && pwd -P)

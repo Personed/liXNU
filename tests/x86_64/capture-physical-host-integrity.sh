@@ -43,7 +43,8 @@ if (( EUID != 0 )); then
   exit 1
 fi
 
-script_dir=$(cd -- "$(dirname -- "$BASH_SOURCE")" && pwd -P)
+script_path=$(realpath -- "$BASH_SOURCE")
+script_dir=$(cd -- "$(dirname -- "$script_path")" && pwd -P)
 repo_root=$(cd -- "$script_dir/../.." && pwd -P)
 bundle_dir=$(realpath -m -- "$2")
 case "$bundle_dir/" in

@@ -11,15 +11,39 @@ The validator is read-only and checks structure and declared formats only; it
 does not verify that evidence exists, that a machine is physical, or that an
 event occurred.
 
-On Debian or Ubuntu, install `python3-jsonschema`, then run:
+The validator requires a `jsonschema` version that exports
+`Draft202012Validator` (the package must support Draft 2020-12). Debian or
+Ubuntu's `python3-jsonschema` package works when it provides that API; Ubuntu
+22.04 ships version 3.2.0, which is too old. The command distinguishes an
+absent package from an installed version that lacks Draft 2020-12 support.
+
+On a system with a compatible package, run:
 
 ```sh
 python3 scripts/x86_64/validate_native_acceptance_record.py \
   /path/to/private-evidence-bundle/native-acceptance-record.json
 ```
 
+For an older distribution package, use a virtual environment so the validator
+does not replace system Python packages. Install `python3-venv` if needed, then
+install a compatible `jsonschema` release in a separate environment:
+
+```sh
+python3 -m venv "$HOME/.local/share/venvs/lixnu-native-record"
+"$HOME/.local/share/venvs/lixnu-native-record/bin/python" -m pip install \
+  'jsonschema>=4.18,<5'
+"$HOME/.local/share/venvs/lixnu-native-record/bin/python" \
+  scripts/x86_64/validate_native_acceptance_record.py \
+  /path/to/private-evidence-bundle/native-acceptance-record.json
+```
+
 The schema also requires UTC timestamps ending in `Z`. Keep the record and
-evidence bundle outside the repository.
+evidence bundle outside the repository. The fallback `date-time` checker
+accepts RFC 3339 numeric offsets where the schema permits them; fields named
+`captured_at_utc` have a separate schema rule requiring `Z`. The fallback
+recognizes positive leap seconds announced through `2016-12-31`; update its
+date table if a later leap second is announced. It rejects `:60` on other
+dates or outside the UTC day-end instant.
 
 ## Evidence handling
 

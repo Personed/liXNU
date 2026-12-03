@@ -241,7 +241,7 @@ capture_snapshot() {
   else
     proc_modules_status=unavailable
   fi
-  current_process=$(ps -p "$" -o stat=,comm= 2>/dev/null || true)
+  current_process=$(ps -p "$BASHPID" -o stat=,comm= 2>/dev/null || true)
   if [[ -n $current_process ]]; then
     current_process_status=ok
   else

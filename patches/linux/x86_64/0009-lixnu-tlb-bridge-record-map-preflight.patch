@@ -1,36 +1,18 @@
 diff --git a/arch/x86/kernel/lixnu_tlb_map_audit.c b/arch/x86/kernel/lixnu_tlb_map_audit.c
 --- a/arch/x86/kernel/lixnu_tlb_map_audit.c
 +++ b/arch/x86/kernel/lixnu_tlb_map_audit.c
-@@ -10,18 +10,25 @@
- #include <linux/gfp.h>
- #include <linux/kernel.h>
- #include <linux/highmem.h>
+@@ -12,0 +13,1 @@
 +#include <linux/limits.h>
- #include <linux/mm.h>
- #include <linux/printk.h>
- #include <linux/string.h>
- #include <linux/types.h>
+@@ -16,0 +18,1 @@
 +#include <linux/vmalloc.h>
- #include <asm/cpu_entry_area.h>
- #include <asm/cpufeature.h>
+@@ -18,0 +21,1 @@
 +#include <asm/lixnu_tlb_bridge_candidate.h>
- #include <asm/page.h>
- #include <asm/pgtable.h>
- #include <asm/pgtable_64_types.h>
- 
- #define LIXNU_MAP_AUDIT_LEVELS	4
- #define LIXNU_MAP_AUDIT_MAX_PAGES	32
+@@ -24,0 +28,4 @@
 +#define LIXNU_RECORD_MAP_STACK_COUNT	4
 +#define LIXNU_RECORD_MAP_STACK_PAGES	4
 +#define LIXNU_RECORD_MAP_STACK_SIZE	(LIXNU_RECORD_MAP_STACK_PAGES * PAGE_SIZE)
 +#define LIXNU_RECORD_MAP_GENERATION	7
- 
- struct lixnu_map_audit_translation {
- 	phys_addr_t pa;
-@@ -37,6 +44,23 @@
- 	pgd_t *pgd;
- 	struct page *pages[LIXNU_MAP_AUDIT_MAX_PAGES];
- 	unsigned int nr_pages;
+@@ -39,0 +47,17 @@
 +};
 +
 +struct lixnu_record_map_stack {
@@ -48,13 +30,7 @@ diff --git a/arch/x86/kernel/lixnu_tlb_map_audit.c b/arch/x86/kernel/lixnu_tlb_m
 +struct lixnu_record_map_payload {
 +	u64 csd_cookie;
 +	u64 request_info_cookie;
- };
- 
- static noinline __used void lixnu_tlb_map_audit_anchor(void)
-@@ -274,11 +298,365 @@
- 	return still_matches ? -EINVAL : 0;
- }
- 
+@@ -276,0 +301,353 @@
 +static bool lixnu_record_map_kernel_address(unsigned long address)
 +{
 +	unsigned long upper = address >> 48;
@@ -408,36 +384,18 @@ diff --git a/arch/x86/kernel/lixnu_tlb_map_audit.c b/arch/x86/kernel/lixnu_tlb_m
 +	return 0;
 +}
 +
- void lixnu_tlb_map_audit_run(void);
- 
- void lixnu_tlb_map_audit_run(void)
- {
- 	struct lixnu_map_audit_root synthetic = {};
+@@ -281,0 +659,1 @@
 +	struct lixnu_record_map_fixture record_fixture = {};
- 	struct lixnu_map_audit_translation text_map, data_map, guard_map;
- 	struct cpu_entry_area *cea;
- 	struct page *data_page = NULL;
-@@ -286,6 +664,7 @@
- 	unsigned long text_va, data_va, guard_va;
- 	bool cpus_locked = false;
- 	const char *failure = "profile";
+@@ -288,0 +667,1 @@
 +	unsigned int i;
- 	int error = -EOPNOTSUPP;
- 
- 	if (pgtable_l5_enabled())
-@@ -448,14 +827,26 @@
- 		goto out;
- 	}
- 
+@@ -450,0 +830,6 @@
 +	error = lixnu_tlb_record_map_preflight(&synthetic, &record_fixture);
 +	if (error) {
 +		failure = "record_map_preflight";
 +		goto out;
 +	}
 +
- 	error = 0;
- 	failure = NULL;
- out:
+@@ -453,0 +839,9 @@
 +	lixnu_map_audit_free_root(&synthetic);
 +	for (i = 0; i < LIXNU_RECORD_MAP_STACK_COUNT; i++) {
 +		if (record_fixture.stacks[i].base)
@@ -447,11 +405,7 @@ diff --git a/arch/x86/kernel/lixnu_tlb_map_audit.c b/arch/x86/kernel/lixnu_tlb_m
 +		__free_page(record_fixture.record_page);
 +	if (data_page)
 +		__free_page(data_page);
- 	if (cpus_locked)
- 		cpus_read_unlock();
+@@ -456,3 +849,0 @@
 -	if (data_page)
 -		__free_page(data_page);
 -	lixnu_map_audit_free_root(&synthetic);
- 	if (error) {
- 		pr_emerg("LIXNU_TLB_MAP_AUDIT_FAIL stage=%s error=%d\n",
- 			 failure ?: "unknown", error);

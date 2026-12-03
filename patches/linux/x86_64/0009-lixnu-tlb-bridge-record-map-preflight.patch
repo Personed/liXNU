@@ -1,0 +1,411 @@
+diff --git a/arch/x86/kernel/lixnu_tlb_map_audit.c b/arch/x86/kernel/lixnu_tlb_map_audit.c
+--- a/arch/x86/kernel/lixnu_tlb_map_audit.c
++++ b/arch/x86/kernel/lixnu_tlb_map_audit.c
+@@ -12,0 +13,1 @@
++#include <linux/limits.h>
+@@ -16,0 +18,1 @@
++#include <linux/vmalloc.h>
+@@ -18,0 +21,1 @@
++#include <asm/lixnu_tlb_bridge_candidate.h>
+@@ -24,0 +28,4 @@
++#define LIXNU_RECORD_MAP_STACK_COUNT	4
++#define LIXNU_RECORD_MAP_STACK_PAGES	4
++#define LIXNU_RECORD_MAP_STACK_SIZE	(LIXNU_RECORD_MAP_STACK_PAGES * PAGE_SIZE)
++#define LIXNU_RECORD_MAP_GENERATION	7
+@@ -39,0 +47,17 @@
++};
++
++struct lixnu_record_map_stack {
++	void *base;
++	unsigned long low;
++	unsigned long high;
++};
++
++struct lixnu_record_map_fixture {
++	struct page *record_page;
++	struct lixnu_tlb_bridge_candidate_record *record;
++	struct lixnu_record_map_stack stacks[LIXNU_RECORD_MAP_STACK_COUNT];
++};
++
++struct lixnu_record_map_payload {
++	u64 csd_cookie;
++	u64 request_info_cookie;
+@@ -276,0 +301,353 @@
++static bool lixnu_record_map_kernel_address(unsigned long address)
++{
++	unsigned long upper = address >> 48;
++	bool sign = !!(address & (1UL << 47));
++
++	return address >= PAGE_OFFSET && upper == (sign ? 0xffffUL : 0);
++}
++
++static bool lixnu_record_map_range_valid(unsigned long low,
++					 unsigned long high,
++					 unsigned long expected_size)
++{
++	return low < high && PAGE_ALIGNED(low) && PAGE_ALIGNED(high) &&
++	       high - low == expected_size &&
++	       lixnu_record_map_kernel_address(low) &&
++	       lixnu_record_map_kernel_address(high - 1) &&
++	       lixnu_record_map_kernel_address(high);
++}
++
++static bool lixnu_record_map_range_contains(unsigned long low,
++					    unsigned long high,
++					    unsigned long address,
++					    unsigned long size)
++{
++	return address >= low && address < high && size <= high - address;
++}
++
++static bool lixnu_record_map_ranges_overlap(unsigned long a_low,
++					    unsigned long a_high,
++					    unsigned long b_low,
++					    unsigned long b_high)
++{
++	return a_low < b_high && b_low < a_high;
++}
++
++static bool lixnu_record_map_record_valid(
++		const struct lixnu_tlb_bridge_candidate_record *record,
++		unsigned long record_addr, unsigned long header_addr,
++		const u64 header_words[2])
++{
++	unsigned long payload_low, payload_high;
++	unsigned int i, j;
++
++	if (!record || !header_words ||
++	    !lixnu_record_map_kernel_address(record_addr) ||
++	    !PAGE_ALIGNED(record_addr) || !IS_ALIGNED(record_addr, 16) ||
++	    record_addr > ULONG_MAX - PAGE_SIZE)
++		return false;
++	if (record->generation != LIXNU_RECORD_MAP_GENERATION ||
++	    record->allowed_vector_mask !=
++		((1ULL << LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FB) |
++		 (1ULL << LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FC)) ||
++	    record->delivered_vector ||
++	    record->state != LIXNU_TLB_BRIDGE_CANDIDATE_STATE_ARMED ||
++	    record->expected_cpu != 0 || !cpu_possible(0))
++		return false;
++	if (!lixnu_record_map_range_valid(record->task_stack_low,
++					  record->task_stack_high,
++					  LIXNU_RECORD_MAP_STACK_SIZE) ||
++	    !lixnu_record_map_range_valid(record->hardirq_stack_low,
++					  record->hardirq_stack_high,
++					  LIXNU_RECORD_MAP_STACK_SIZE) ||
++	    !lixnu_record_map_range_valid(record->bridge_stack_low,
++					  record->bridge_stack_high,
++					  LIXNU_RECORD_MAP_STACK_SIZE) ||
++	    !lixnu_record_map_range_valid(record->shim_stack_low,
++					  record->shim_stack_high,
++					  LIXNU_RECORD_MAP_STACK_SIZE))
++		return false;
++	for (i = 0; i < LIXNU_RECORD_MAP_STACK_COUNT; i++) {
++		const unsigned long lows[] = {
++			record->task_stack_low, record->hardirq_stack_low,
++			record->bridge_stack_low, record->shim_stack_low,
++		};
++		const unsigned long highs[] = {
++			record->task_stack_high, record->hardirq_stack_high,
++			record->bridge_stack_high, record->shim_stack_high,
++		};
++
++		for (j = i + 1; j < LIXNU_RECORD_MAP_STACK_COUNT; j++) {
++			if (lixnu_record_map_ranges_overlap(lows[i], highs[i],
++							    lows[j], highs[j]))
++				return false;
++		}
++	}
++	if (!IS_ALIGNED(record->linux_task_rsp, 16) ||
++	    !lixnu_record_map_range_contains(record->task_stack_low,
++					     record->task_stack_high,
++					     record->linux_task_rsp,
++					     sizeof(unsigned long)) ||
++	    !IS_ALIGNED(record->linux_regs_addr,
++			__alignof__(struct pt_regs)) ||
++	    !lixnu_record_map_range_contains(record->task_stack_low,
++					     record->task_stack_high,
++					     record->linux_regs_addr,
++					     sizeof(struct pt_regs)))
++		return false;
++	payload_low = record_addr +
++		      ALIGN(sizeof(struct lixnu_tlb_bridge_candidate_record), 16);
++	payload_high = record_addr + PAGE_SIZE;
++	if (!lixnu_record_map_range_contains(payload_low, payload_high,
++					     record->csd_addr,
++					     sizeof(unsigned long)) ||
++	    !lixnu_record_map_range_contains(payload_low, payload_high,
++					     record->request_info_addr,
++					     sizeof(unsigned long)) ||
++	    !lixnu_record_map_kernel_address(record->callback_addr) ||
++	    !lixnu_record_map_kernel_address(record->linux_worker_ip))
++		return false;
++	if (!IS_ALIGNED(record->shim_rsp, 16) ||
++	    !IS_ALIGNED(record->scratch_rsp, 16) ||
++	    !IS_ALIGNED(record->frame_rsp, sizeof(unsigned long)) ||
++	    record->scratch_rsp > ULONG_MAX - 48 ||
++	    record->scratch_rsp + 8 != record->frame_rsp ||
++	    record->frame_rsp + 24 != record->shim_rsp ||
++	    record->shim_rsp + 16 != record->shim_stack_high ||
++	    !lixnu_record_map_range_contains(record->shim_stack_low,
++					     record->shim_stack_high,
++					     record->scratch_rsp, 48))
++		return false;
++	return header_addr == record->shim_rsp &&
++	       header_words[0] == record_addr &&
++	       header_words[1] == record->generation;
++}
++
++static int lixnu_record_map_map_page(struct lixnu_map_audit_root *synthetic,
++				     unsigned long address)
++{
++	struct lixnu_map_audit_translation linux_map;
++	int error;
++
++	error = lixnu_map_audit_walk(init_mm.pgd, address, &linux_map);
++	if (error)
++		return error;
++	if (!linux_map.rw || linux_map.user || linux_map.exec)
++		return -EACCES;
++	error = lixnu_map_audit_map_page(synthetic, address & PAGE_MASK,
++					 linux_map.pa & PAGE_MASK,
++					 linux_map.rw, linux_map.user,
++					 linux_map.exec);
++	if (error)
++		return error;
++	return lixnu_map_audit_pair_matches(init_mm.pgd, synthetic->pgd,
++					    address, true, false) ? 0 : -EINVAL;
++}
++
++static int lixnu_tlb_record_map_preflight(
++		struct lixnu_map_audit_root *synthetic,
++		struct lixnu_record_map_fixture *fixture)
++{
++	struct lixnu_map_audit_translation record_map, callback_map;
++	struct lixnu_tlb_bridge_candidate_record invalid;
++	struct lixnu_record_map_payload *payload;
++	struct vm_struct *area;
++	unsigned long record_addr, callback_addr, address;
++	unsigned long shim_header_addr;
++	u64 *header, bad_header[2];
++	unsigned int i, negative_checks = 0;
++	int error;
++
++	if (!synthetic || !synthetic->pgd || !fixture)
++		return -EINVAL;
++	fixture->record_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
++	if (!fixture->record_page)
++		return -ENOMEM;
++	fixture->record = page_address(fixture->record_page);
++	if (!fixture->record)
++		return -EFAULT;
++	record_addr = (unsigned long)fixture->record;
++	if (!PAGE_ALIGNED(record_addr) || !IS_ALIGNED(record_addr, 16))
++		return -EINVAL;
++	payload = (void *)((char *)fixture->record +
++			   ALIGN(sizeof(*fixture->record), 16));
++	if ((char *)payload + sizeof(*payload) >
++	    (char *)fixture->record + PAGE_SIZE)
++		return -E2BIG;
++	payload->csd_cookie = 0x4353445f54455354ULL;
++	payload->request_info_cookie = 0x5245515f54455354ULL;
++
++	for (i = 0; i < LIXNU_RECORD_MAP_STACK_COUNT; i++) {
++		fixture->stacks[i].base = vzalloc(LIXNU_RECORD_MAP_STACK_SIZE);
++		if (!fixture->stacks[i].base)
++			return -ENOMEM;
++		fixture->stacks[i].low =
++			(unsigned long)fixture->stacks[i].base;
++		fixture->stacks[i].high =
++			fixture->stacks[i].low + LIXNU_RECORD_MAP_STACK_SIZE;
++		if (!lixnu_record_map_range_valid(fixture->stacks[i].low,
++						  fixture->stacks[i].high,
++						  LIXNU_RECORD_MAP_STACK_SIZE))
++			return -EINVAL;
++		area = find_vm_area(fixture->stacks[i].base);
++		if (!area || (area->flags & VM_NO_GUARD) ||
++		    get_vm_area_size(area) != LIXNU_RECORD_MAP_STACK_SIZE ||
++		    !lixnu_map_audit_unmapped(init_mm.pgd,
++					      fixture->stacks[i].high))
++			return -EINVAL;
++	}
++
++	for (i = 0; i < LIXNU_RECORD_MAP_STACK_COUNT; i++) {
++		unsigned int j;
++
++		for (j = i + 1; j < LIXNU_RECORD_MAP_STACK_COUNT; j++) {
++			if (lixnu_record_map_ranges_overlap(
++				    fixture->stacks[i].low,
++				    fixture->stacks[i].high,
++				    fixture->stacks[j].low,
++				    fixture->stacks[j].high))
++				return -EEXIST;
++		}
++	}
++
++	fixture->record->generation = LIXNU_RECORD_MAP_GENERATION;
++	fixture->record->allowed_vector_mask =
++		(1ULL << LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FB) |
++		(1ULL << LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FC);
++	fixture->record->state = LIXNU_TLB_BRIDGE_CANDIDATE_STATE_ARMED;
++	fixture->record->expected_cpu = 0;
++	fixture->record->linux_worker_ip =
++		(unsigned long)lixnu_tlb_map_audit_anchor;
++	fixture->record->linux_task_rsp =
++		fixture->stacks[0].high - 256;
++	fixture->record->linux_regs_addr =
++		fixture->stacks[0].high - sizeof(struct pt_regs);
++	fixture->record->csd_addr = (unsigned long)&payload->csd_cookie;
++	fixture->record->request_info_addr =
++		(unsigned long)&payload->request_info_cookie;
++	fixture->record->callback_addr =
++		(unsigned long)lixnu_tlb_map_audit_anchor;
++	fixture->record->task_stack_low = fixture->stacks[0].low;
++	fixture->record->task_stack_high = fixture->stacks[0].high;
++	fixture->record->hardirq_stack_low = fixture->stacks[1].low;
++	fixture->record->hardirq_stack_high = fixture->stacks[1].high;
++	fixture->record->bridge_stack_low = fixture->stacks[2].low;
++	fixture->record->bridge_stack_high = fixture->stacks[2].high;
++	fixture->record->shim_stack_low = fixture->stacks[3].low;
++	fixture->record->shim_stack_high = fixture->stacks[3].high;
++	fixture->record->shim_rsp = fixture->stacks[3].high - 16;
++	fixture->record->frame_rsp = fixture->record->shim_rsp - 24;
++	fixture->record->scratch_rsp = fixture->record->frame_rsp - 8;
++	shim_header_addr = fixture->record->shim_rsp;
++	header = (u64 *)shim_header_addr;
++	WRITE_ONCE(header[0], record_addr);
++	WRITE_ONCE(header[1], fixture->record->generation);
++
++	if (!lixnu_record_map_record_valid(fixture->record, record_addr,
++					   shim_header_addr, header))
++		return -EINVAL;
++	error = lixnu_map_audit_walk(init_mm.pgd, record_addr, &record_map);
++	if (error || !record_map.rw || record_map.user || record_map.exec)
++		return error ?: -EACCES;
++	error = lixnu_map_audit_map_page(synthetic, record_addr,
++					 record_map.pa & PAGE_MASK,
++					 record_map.rw, record_map.user,
++					 record_map.exec);
++	if (error ||
++	    !lixnu_map_audit_pair_matches(init_mm.pgd, synthetic->pgd,
++					  record_addr, true, false) ||
++	    !lixnu_map_audit_pair_matches(init_mm.pgd, synthetic->pgd,
++					  fixture->record->csd_addr,
++					  true, false) ||
++	    !lixnu_map_audit_pair_matches(init_mm.pgd, synthetic->pgd,
++					  fixture->record->request_info_addr,
++					  true, false))
++		return error ?: -EINVAL;
++
++	for (i = 0; i < LIXNU_RECORD_MAP_STACK_COUNT; i++) {
++		for (address = fixture->stacks[i].low;
++		     address < fixture->stacks[i].high;
++		     address += PAGE_SIZE) {
++			error = lixnu_record_map_map_page(synthetic, address);
++			if (error)
++				return error;
++		}
++		if (!lixnu_map_audit_guard_policy_matches(
++			    init_mm.pgd, synthetic->pgd,
++			    fixture->stacks[i].high))
++			return -EFAULT;
++	}
++	callback_addr = fixture->record->callback_addr;
++	error = lixnu_map_audit_walk(init_mm.pgd, callback_addr,
++				     &callback_map);
++	if (error || callback_map.rw || callback_map.user ||
++	    !callback_map.exec ||
++	    !lixnu_map_audit_pair_matches(init_mm.pgd, synthetic->pgd,
++					  callback_addr, false, true))
++		return error ?: -EACCES;
++
++	invalid = *fixture->record;
++	invalid.generation = 0;
++	if (lixnu_record_map_record_valid(&invalid, record_addr,
++					  shim_header_addr, header))
++		return -EINVAL;
++	negative_checks++;
++	invalid = *fixture->record;
++	bad_header[0] = record_addr;
++	bad_header[1] = invalid.generation + 1;
++	if (lixnu_record_map_record_valid(&invalid, record_addr,
++					  shim_header_addr, bad_header))
++		return -EINVAL;
++	negative_checks++;
++	invalid = *fixture->record;
++	invalid.state = LIXNU_TLB_BRIDGE_CANDIDATE_STATE_SERVICING;
++	if (lixnu_record_map_record_valid(&invalid, record_addr,
++					  shim_header_addr, header))
++		return -EINVAL;
++	negative_checks++;
++	invalid = *fixture->record;
++	invalid.task_stack_high = invalid.task_stack_low;
++	if (lixnu_record_map_record_valid(&invalid, record_addr,
++					  shim_header_addr, header))
++		return -EINVAL;
++	negative_checks++;
++	invalid = *fixture->record;
++	invalid.linux_regs_addr = invalid.task_stack_high;
++	if (lixnu_record_map_record_valid(&invalid, record_addr,
++					  shim_header_addr, header))
++		return -EINVAL;
++	negative_checks++;
++	invalid = *fixture->record;
++	invalid.shim_rsp = invalid.shim_stack_high - 8;
++	if (lixnu_record_map_record_valid(&invalid, record_addr,
++					  shim_header_addr, header))
++		return -EINVAL;
++	negative_checks++;
++	invalid = *fixture->record;
++	invalid.callback_addr = 0x0000800000000000UL;
++	if (lixnu_record_map_record_valid(&invalid, record_addr,
++					  shim_header_addr, header))
++		return -EINVAL;
++	negative_checks++;
++	invalid = *fixture->record;
++	invalid.delivered_vector = LIXNU_TLB_BRIDGE_CANDIDATE_VECTOR_FB;
++	if (lixnu_record_map_record_valid(&invalid, record_addr,
++					  shim_header_addr, header))
++		return -EINVAL;
++	negative_checks++;
++	if (lixnu_record_map_record_valid(fixture->record, record_addr + 1,
++					  shim_header_addr, header))
++		return -EINVAL;
++	negative_checks++;
++
++	pr_info("LIXNU_TLB_RECORD_MAP_PASS record_bytes=%zu record_align=%u "
++		"stacks=4 pages_per_stack=4 mapped_stack_pages=16 "
++		"vmalloc_guards=4 synthetic=never_loaded entry=not_called "
++		"record_lifetime=fixture_scope actual_linux_stack_bounds=not_checked "
++		"stack_headroom=not_measured negative_checks=%u\n",
++		sizeof(*fixture->record),
++		(unsigned int)__alignof__(*fixture->record),
++		negative_checks);
++	return 0;
++}
++
+@@ -281,0 +659,1 @@
++	struct lixnu_record_map_fixture record_fixture = {};
+@@ -288,0 +667,1 @@
++	unsigned int i;
+@@ -450,0 +830,6 @@
++	error = lixnu_tlb_record_map_preflight(&synthetic, &record_fixture);
++	if (error) {
++		failure = "record_map_preflight";
++		goto out;
++	}
++
+@@ -453,0 +839,9 @@
++	lixnu_map_audit_free_root(&synthetic);
++	for (i = 0; i < LIXNU_RECORD_MAP_STACK_COUNT; i++) {
++		if (record_fixture.stacks[i].base)
++			vfree(record_fixture.stacks[i].base);
++	}
++	if (record_fixture.record_page)
++		__free_page(record_fixture.record_page);
++	if (data_page)
++		__free_page(data_page);
+@@ -456,3 +849,0 @@
+-	if (data_page)
+-		__free_page(data_page);
+-	lixnu_map_audit_free_root(&synthetic);

@@ -200,12 +200,48 @@ fi
 QEMU_IMG="${QEMU_IMG:-qemu-img}"
 QEMU_IMG_PATH="$(command -v -- "$QEMU_IMG" 2>/dev/null || true)"
 [[ -n "$QEMU_IMG_PATH" && -x "$QEMU_IMG_PATH" ]] || fail "qemu-img executable not found: $QEMU_IMG"
-if ! QEMU_IMG_INFO="$("$QEMU_IMG_PATH" info -f "$DISK_FORMAT" "$DISK_PATH" 2>&1)"; then
-  fail "qemu-img could not read DISK as $DISK_FORMAT"
+PYTHON3_PATH="$(command -v -- python3 2>/dev/null || true)"
+[[ -n "$PYTHON3_PATH" && -x "$PYTHON3_PATH" ]] || fail 'python3 is required to inspect QEMU disk formats'
+
+qemu_img_metadata() {
+  local image="$1" json
+  json="$("$QEMU_IMG_PATH" info --output=json "$image" 2>/dev/null)" || return 1
+  printf '%s\n' "$json" | "$PYTHON3_PATH" -c '
+import json
+import sys
+
+try:
+    image = json.load(sys.stdin)
+except (json.JSONDecodeError, TypeError):
+    raise SystemExit(1)
+if not isinstance(image, dict):
+    raise SystemExit(1)
+image_format = image.get("format")
+if not isinstance(image_format, str):
+    raise SystemExit(1)
+backing = image.get("backing-filename")
+print(image_format)
+print("yes" if isinstance(backing, str) and backing else "no")
+'
+}
+
+if ! DISK_METADATA="$(qemu_img_metadata "$DISK_PATH")"; then
+  fail 'qemu-img could not identify DISK format and backing metadata'
 fi
-if [[ -n "$INSTALL_DISK_PATH" ]] \
-    && ! "$QEMU_IMG_PATH" info -f "$INSTALL_DISK_FORMAT" "$INSTALL_DISK_PATH" >/dev/null 2>&1; then
-  fail "qemu-img could not read INSTALL_DISK as $INSTALL_DISK_FORMAT"
+DISK_ACTUAL_FORMAT="${DISK_METADATA%%$'\n'*}"
+DISK_HAS_BACKING_FILE="${DISK_METADATA#*$'\n'}"
+[[ "$DISK_ACTUAL_FORMAT" == "$DISK_FORMAT" ]] \
+  || fail "DISK_FORMAT=$DISK_FORMAT does not match detected disk format $DISK_ACTUAL_FORMAT"
+
+INSTALL_DISK_HAS_BACKING_FILE=no
+if [[ -n "$INSTALL_DISK_PATH" ]]; then
+  if ! INSTALL_DISK_METADATA="$(qemu_img_metadata "$INSTALL_DISK_PATH")"; then
+    fail 'qemu-img could not identify INSTALL_DISK format and backing metadata'
+  fi
+  INSTALL_DISK_ACTUAL_FORMAT="${INSTALL_DISK_METADATA%%$'\n'*}"
+  INSTALL_DISK_HAS_BACKING_FILE="${INSTALL_DISK_METADATA#*$'\n'}"
+  [[ "$INSTALL_DISK_ACTUAL_FORMAT" == "$INSTALL_DISK_FORMAT" ]] \
+    || fail "INSTALL_DISK_FORMAT=$INSTALL_DISK_FORMAT does not match detected disk format $INSTALL_DISK_ACTUAL_FORMAT"
 fi
 FLOCK="${FLOCK:-flock}"
 FLOCK_PATH="$(command -v -- "$FLOCK" 2>/dev/null || true)"
@@ -290,7 +326,7 @@ if [[ -n "$INSTALL_DISK_PATH" ]]; then
   INSTALL_DISK_NAME="${INSTALL_DISK_PATH##*/}"
   if [[ "$INSTALL_DISK_NAME" =~ ^disk-[a-f0-9]{20}\.qcow2$ ]] \
       && [[ -f "${INSTALL_DISK_PATH%.qcow2}.base" && ! -L "${INSTALL_DISK_PATH%.qcow2}.base" ]] \
-      && grep -Eq '^backing file:[[:space:]]+' < <("$QEMU_IMG_PATH" info -f "$INSTALL_DISK_FORMAT" "$INSTALL_DISK_PATH" 2>/dev/null); then
+      && [[ "$INSTALL_DISK_HAS_BACKING_FILE" == yes ]]; then
     fail 'INSTALL_DISK points to an xnulinux-managed boot-disk overlay'
   fi
 fi
@@ -319,7 +355,7 @@ if [[ "$DISK_FORMAT" == qcow2 && "$(dirname -- "$DISK_PATH")" == "$STATE_DIR_REA
     && "$DISK_FILENAME" =~ ^disk-[a-f0-9]{20}\.qcow2$ ]]; then
   SOURCE_OVERLAY_META="${DISK_PATH%.qcow2}.base"
   if [[ -f "$SOURCE_OVERLAY_META" && ! -L "$SOURCE_OVERLAY_META" ]] \
-      && grep -Eq '^backing file:[[:space:]]+' <<<"$QEMU_IMG_INFO"; then
+      && [[ "$DISK_HAS_BACKING_FILE" == yes ]]; then
     fail "DISK points to an xnulinux-managed overlay in STATE_DIR: $DISK_PATH (use the original base image with this state directory, or choose a separate STATE_DIR to fork the image)"
   fi
 fi
@@ -335,7 +371,7 @@ for existing_overlay in "$STATE_DIR"/disk-*.qcow2; do
   if [[ "$EXISTING_OVERLAY_REALPATH" == "$DISK_PATH" ]]; then
     EXISTING_OVERLAY_META="${existing_overlay%.qcow2}.base"
     if [[ "$DISK_FORMAT" == qcow2 && -f "$EXISTING_OVERLAY_META" && ! -L "$EXISTING_OVERLAY_META" ]] \
-        && grep -Eq '^backing file:[[:space:]]+' <<<"$QEMU_IMG_INFO"; then
+        && [[ "$DISK_HAS_BACKING_FILE" == yes ]]; then
       fail "DISK points to an xnulinux-managed overlay in STATE_DIR: $existing_overlay (use the original base image with this state directory, or choose a separate STATE_DIR to fork the image)"
     fi
     [[ "$existing_overlay" != "$DISK_OVERLAY" ]] \

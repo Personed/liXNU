@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.2",
   "campaign_id": "REPLACE-WITH-PAIRED-INTEL-AMD-CAMPAIGN-ID",
   "record_id": "REPLACE-WITH-UNIQUE-MACHINE-RUN-ID",
   "machine": {
@@ -15,6 +15,12 @@
       "verifier_role": "",
       "independent_of_executor": false,
       "evidence": []
+    },
+    "cpu_topology": {
+      "sockets": null,
+      "cores_per_socket": null,
+      "threads_per_core": null,
+      "logical_cpu_count": null
     }
   },
   "independent_review": {
@@ -43,7 +49,15 @@
     "status": "pending",
     "selected_logical_cpus": [],
     "workers": [],
-    "evidence": []
+    "evidence": [],
+    "independent_affinity_review": {
+      "status": "pending",
+      "reviewer_role": "",
+      "independent_of_executor": false,
+      "selected_ids_match_profile": false,
+      "worker_affinities_match_selected": false,
+      "evidence": []
+    }
   },
   "linux_kernel": {
     "distribution": "",
@@ -174,66 +188,96 @@
       "upper_passing_record": {
         "record_id": "REPLACE-WITH-UPPER-PASS-RECORD-ID",
         "status": "pending",
+        "vendor": "intel",
+        "machine_alias": "REPLACE-WITH-PSEUDONYMOUS-HOST-ID",
+        "physical_confirmation_status": "pending",
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
       "lower_rejected_record": {
         "record_id": "REPLACE-WITH-LOWER-REJECTION-RECORD-ID",
         "status": "pending",
+        "vendor": "intel",
+        "machine_alias": "REPLACE-WITH-PSEUDONYMOUS-HOST-ID",
+        "physical_confirmation_status": "pending",
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
-      "one_resource_varied": false,
       "evidence": [],
-      "rationale": ""
+      "rationale": "",
+      "comparison": null
     },
     "ram": {
       "status": "pending",
       "upper_passing_record": {
         "record_id": "REPLACE-WITH-UPPER-PASS-RECORD-ID",
         "status": "pending",
+        "vendor": "intel",
+        "machine_alias": "REPLACE-WITH-PSEUDONYMOUS-HOST-ID",
+        "physical_confirmation_status": "pending",
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
       "lower_rejected_record": {
         "record_id": "REPLACE-WITH-LOWER-REJECTION-RECORD-ID",
         "status": "pending",
+        "vendor": "intel",
+        "machine_alias": "REPLACE-WITH-PSEUDONYMOUS-HOST-ID",
+        "physical_confirmation_status": "pending",
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
-      "one_resource_varied": false,
       "evidence": [],
-      "rationale": ""
+      "rationale": "",
+      "comparison": null
     },
     "linux_kernel": {
       "status": "pending",
       "upper_passing_record": {
         "record_id": "REPLACE-WITH-UPPER-PASS-RECORD-ID",
         "status": "pending",
+        "vendor": "intel",
+        "machine_alias": "REPLACE-WITH-PSEUDONYMOUS-HOST-ID",
+        "physical_confirmation_status": "pending",
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
       "lower_rejected_record": {
         "record_id": "REPLACE-WITH-LOWER-REJECTION-RECORD-ID",
         "status": "pending",
+        "vendor": "intel",
+        "machine_alias": "REPLACE-WITH-PSEUDONYMOUS-HOST-ID",
+        "physical_confirmation_status": "pending",
         "uri": null,
         "sha256": null,
         "expected_gate": "",
-        "observed_gate": ""
+        "observed_gate": "",
+        "result_evidence": [],
+        "runtime_gate_evidence": []
       },
-      "one_resource_varied": false,
       "evidence": [],
-      "rationale": ""
+      "rationale": "",
+      "comparison": null
     }
   },
   "limitations": [

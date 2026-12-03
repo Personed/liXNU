@@ -50,7 +50,42 @@ fi
 objdump -d --disassemble=lixnu_tlb_bridge_preflight_gates "$vmlinux" > "$artifact_dir/gates.disasm"
 objdump -D -j .altinstr_replacement "$vmlinux" > "$artifact_dir/alternatives.disasm"
 objdump -s -j .altinstructions "$vmlinux" > "$artifact_dir/alternative-sites.hex"
-nm -n "$vmlinux" > "$artifact_dir/vmlinux.symbols"
+nm -n -S --defined-only "$vmlinux" > "$artifact_dir/vmlinux.symbols"
+
+sysvec_symbols=(
+	asm_sysvec_call_function
+	asm_sysvec_call_function_single
+	sysvec_call_function
+	sysvec_call_function_single
+)
+for symbol in "${sysvec_symbols[@]}"; do
+	if ! awk -v symbol="$symbol" \
+		'$4 == symbol && $3 ~ /^[Tt]$/ && $2 ~ /[1-9a-fA-F]/ { found = 1 } END { exit !found }' \
+		"$artifact_dir/vmlinux.symbols"; then
+		echo "linked Linux v6.12 sysvec text function is missing or empty: $symbol" >&2
+		exit 1
+	fi
+	objdump -d --disassemble="$symbol" "$vmlinux" \
+		> "$artifact_dir/$symbol.disasm"
+	if ! awk -v symbol="$symbol" '
+		index($0, "<" symbol ">:") { in_symbol = 1; next }
+		in_symbol && /^[[:space:]]*[[:xdigit:]]+:/ { found = 1; exit }
+		END { exit !found }
+	' "$artifact_dir/$symbol.disasm"; then
+		echo "disassembly for linked sysvec symbol has no instruction body: $symbol" >&2
+		exit 1
+	fi
+done
+
+{
+	printf 'vmlinux_sha256=%s\n' "$(sha256sum "$vmlinux" | cut -d ' ' -f 1)"
+	printf 'kernel_config_sha256=%s\n' \
+		"$(sha256sum "$build_dir/.config" | cut -d ' ' -f 1)"
+	for symbol in "${sysvec_symbols[@]}"; do
+		printf '%s_sha256=%s\n' "$symbol" \
+			"$(sha256sum "$artifact_dir/$symbol.disasm" | cut -d ' ' -f 1)"
+	done
+} > "$artifact_dir/sysvec-disassembly.sha256"
 
 if ! grep -Fq 'lixnu_tlb_bridge_preflight_gates' "$artifact_dir/gates.disasm"; then
 	echo "linked preflight gate fixture is missing" >&2

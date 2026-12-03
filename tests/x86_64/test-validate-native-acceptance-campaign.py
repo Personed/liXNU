@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CAMPAIGN_VALIDATOR = REPO_ROOT / "scripts/x86_64/validate_native_acceptance_campaign.py"
+RECORD_VALIDATOR = REPO_ROOT / "scripts/x86_64/validate_native_acceptance_record.py"
 TEMPLATE = REPO_ROOT / "docs/x86_64-native-acceptance-record-v1.template.json"
 SPEC = importlib.util.spec_from_file_location("native_campaign_validator", CAMPAIGN_VALIDATOR)
 assert SPEC is not None and SPEC.loader is not None

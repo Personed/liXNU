@@ -192,12 +192,36 @@ def paths_refer_to_same_file(path, other):
 def qemu_image_path(filename, relative_to):
     if filename.startswith("file:"):
         filename = filename[5:]
-    elif ":" in filename and not (
-        len(filename) >= 3 and filename[1] == ":" and filename[2] in "/\\"
-    ):
+
+    colon = filename.find(":")
+    separators = [
+        index for index in (filename.find("/"), filename.find("\\")) if index >= 0
+    ]
+    first_separator = min(separators, default=len(filename))
+    windows_drive = (
+        os.name == "nt"
+        and len(filename) >= 2
+        and filename[0].isalpha()
+        and filename[1] == ":"
+    )
+    # QEMU treats a colon as a protocol separator only before the first path separator.
+    if colon >= 0 and colon < first_separator and not windows_drive:
         raise ValueError(f"qemu-img reported a non-file image path: {filename}")
 
     path = Path(filename)
+    if os.name == "nt":
+        if path.root and not path.drive:
+            # A rooted path without a drive inherits QEMU's process working drive.
+            cwd_drive = Path.cwd().drive
+            if (
+                len(cwd_drive) != 2
+                or cwd_drive[1] != ":"
+                or not cwd_drive[0].isalpha()
+            ):
+                raise ValueError("cannot safely resolve a root-relative Windows image path")
+            path = Path(cwd_drive + str(path))
+        elif path.drive and not path.root:
+            path = Path(os.path.abspath(str(path)))
     if not path.is_absolute():
         path = relative_to / path
     return path

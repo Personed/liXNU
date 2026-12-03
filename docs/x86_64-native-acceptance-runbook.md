@@ -110,3 +110,29 @@ For RAM measurements, record installed bytes, Linux `MemTotal` and `MemAvailable
 Do not establish a floor from build failure, crash, hang, unrelated failure, the fail-closed stub's refusal, or any VM/QEMU result. A lower run must reach the declared native runtime gate and include a `stage_log` evidence reference for that rejection; its expected and observed gates must match. The schema rejects a build-failure, crash/hang, or unrelated-failure status as a lower runtime-gate rejection. If any pairing check or measurement is missing, set the assessment to `not_established` or leave it `pending`; do not infer a threshold. If only some measurements are available, keep the assessment `pending` or set it to `not_established` and retain the available structured data in `comparison`: include `resource_dimension` and each available upper/lower measurement. Every included measurement still needs its evidence. An `established` assessment requires both measurements and a confirmed pair review. Do not infer a threshold from partial data.
 
 This template contains no hardware run. It does not enable x86_64 execution or make a support claim.
+
+## Validate the paired Intel/AMD campaign
+
+After creating and reviewing one record for each physical vendor, run the
+campaign validator with both JSON files. The argument order does not matter:
+
+    python3 scripts/x86_64/validate_native_acceptance_campaign.py \
+      /private-bundle/intel/native-acceptance-record.json \
+      /private-bundle/amd/native-acceptance-record.json
+
+The command first runs the schema validator on each record. It then requires
+the same non-empty campaign ID, distinct record IDs and machine aliases, one
+Intel and one AMD machine, independent physical confirmation and record review,
+owner-supplied verified Tahoe 26.7.3 (25G342) source/KDK provenance, all five
+acceptance stages marked pass, and established CPU, RAM, and Linux-kernel
+floors with confirmed vendor-matched independent pair reviews. Any incomplete
+or mismatched condition blocks the campaign.
+
+An exit code of zero means only that the declared fields form a structurally
+complete pair for independent review. The command does not dereference evidence
+URIs, verify evidence hashes against the referenced bytes, prove that hardware
+is physical, or authenticate that an event occurred. The independent reviewer
+must still compare the referenced source, run, floor-measurement, and shutdown
+artifacts. This check never enables the x86 runtime or approves a support
+claim; the runtime remains experimental and fail-closed until source
+provenance and both physical acceptance gates are independently accepted.

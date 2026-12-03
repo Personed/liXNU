@@ -93,6 +93,38 @@ class UefiLaunchTest(unittest.TestCase):
 
             run.assert_not_called()
 
+    def test_windows_firmware_discovery_uses_msys2_data_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix_dir = Path(directory) / "mingw64"
+            binary_dir = prefix_dir / "bin"
+            data_dir = prefix_dir / "share" / "qemu"
+            binary_dir.mkdir(parents=True)
+            data_dir.mkdir(parents=True)
+            qemu = binary_dir / "qemu-system-aarch64.exe"
+            qemu.touch()
+            code = data_dir / "edk2-aarch64-code.fd"
+            variables = data_dir / "edk2-arm-vars.fd"
+            code.touch()
+            variables.touch()
+
+            path_type = type(binary_dir)
+            with mock.patch.object(sys.modules[__name__], "Path", path_type):
+                with mock.patch("os.name", "nt"):
+                    with mock.patch.dict(
+                        os.environ,
+                        {"QEMU_FIRMWARE_CODE": "", "QEMU_FIRMWARE_VARS": ""},
+                    ):
+                        with mock.patch("shutil.which", return_value=str(qemu)):
+                            with mock.patch(
+                                "subprocess.run",
+                                side_effect=AssertionError(
+                                    "Windows discovery must not run qemu -L help"
+                                ),
+                            ) as run:
+                                self.assertEqual(self.firmware_pair(), (code, variables))
+
+            run.assert_not_called()
+
     def test_firmware_discovery_timeout_is_reported(self):
         path_type = type(Path())
         with mock.patch.object(sys.modules[__name__], "Path", path_type):
@@ -137,6 +169,7 @@ class UefiLaunchTest(unittest.TestCase):
                 qemu_directory,
                 qemu_directory / "share",
                 qemu_directory / "share" / "qemu",
+                qemu_directory.parent / "share" / "qemu",
             ))
             if os.name != "nt":
                 try:

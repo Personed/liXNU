@@ -48,6 +48,10 @@ run_case() {
 	fi
 	cat "$log"
 	grep -Eq 'LIXNU_TLB_MAP_AUDIT_PASS source=init_mm.pgd synthetic=never_loaded levels=4 guards=1 linux_global_text=[01] linux_global_data=[01] negative_checks=7' "$log"
+	grep -Fq 'LIXNU_TLB_RECORD_MAP_PASS record_bytes=432 record_align=16' "$log"
+	grep -Fq 'negative_checks=9' "$log"
+	grep -Fq 'synthetic=never_loaded entry=not_called' "$log"
+	grep -Fq 'actual_linux_stack_bounds=not_checked stack_headroom=not_measured' "$log"
 	grep -Fq 'LIXNU_TLB_MAP_AUDIT_VM_PASS' "$log"
 	grep -Fq 'reboot: Power down' "$log"
 	if grep -Eq 'LIXNU_TLB_MAP_AUDIT_FAIL|Kernel panic|Oops:|BUG:' "$log"; then

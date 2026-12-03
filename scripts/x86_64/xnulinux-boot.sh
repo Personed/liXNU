@@ -20,6 +20,8 @@ Required environment:
 
 Common overrides:
   DISK_FORMAT=qcow2    Disk source format (raw or qcow2)
+  INSTALL_DISK         Optional writable install-target disk
+  INSTALL_DISK_FORMAT=qcow2  Install-target format (raw or qcow2)
   OVMF_CODE            OVMF code firmware path (auto-detected when possible)
   OVMF_VARS_TEMPLATE   OVMF variables template path (auto-detected when possible)
   OVMF_DIR             Extra firmware directory searched before system paths
@@ -29,7 +31,7 @@ Common overrides:
   QEMU_DISPLAY=gtk
 
 --check validates dependencies and host capabilities without creating VM state.
-Guest disk changes and OVMF variables are persisted separately from source files.
+The boot source uses a managed overlay; QEMU writes directly to INSTALL_DISK when set.
 USAGE
 }
 
@@ -67,6 +69,20 @@ case "$DISK_FORMAT" in
   *) fail 'DISK_FORMAT must be raw or qcow2' ;;
 esac
 DISK_PATH="$(realpath -e -- "$DISK")" || fail 'could not resolve DISK path'
+
+INSTALL_DISK="${INSTALL_DISK:-}"
+INSTALL_DISK_FORMAT="${INSTALL_DISK_FORMAT:-qcow2}"
+INSTALL_DISK_PATH=''
+if [[ -n "$INSTALL_DISK" ]]; then
+  [[ -f "$INSTALL_DISK" && -r "$INSTALL_DISK" && -w "$INSTALL_DISK" ]] \
+    || fail 'INSTALL_DISK is not a readable and writable file'
+  case "$INSTALL_DISK_FORMAT" in
+    raw|qcow2) ;;
+    *) fail 'INSTALL_DISK_FORMAT must be raw or qcow2' ;;
+  esac
+  INSTALL_DISK_PATH="$(realpath -e -- "$INSTALL_DISK")" || fail 'could not resolve INSTALL_DISK path'
+  [[ ! "$INSTALL_DISK_PATH" -ef "$DISK_PATH" ]] || fail 'INSTALL_DISK must be a separate file from DISK'
+fi
 
 OVMF_PAIR_SPECS=(
   'OVMF_CODE_4M.fd|OVMF_VARS_4M.fd'
@@ -184,8 +200,48 @@ fi
 QEMU_IMG="${QEMU_IMG:-qemu-img}"
 QEMU_IMG_PATH="$(command -v -- "$QEMU_IMG" 2>/dev/null || true)"
 [[ -n "$QEMU_IMG_PATH" && -x "$QEMU_IMG_PATH" ]] || fail "qemu-img executable not found: $QEMU_IMG"
-if ! QEMU_IMG_INFO="$("$QEMU_IMG_PATH" info -f "$DISK_FORMAT" "$DISK_PATH" 2>&1)"; then
-  fail "qemu-img could not read DISK as $DISK_FORMAT"
+PYTHON3_PATH="$(command -v -- python3 2>/dev/null || true)"
+[[ -n "$PYTHON3_PATH" && -x "$PYTHON3_PATH" ]] || fail 'python3 is required to inspect QEMU disk formats'
+
+qemu_img_metadata() {
+  local image="$1" json
+  json="$("$QEMU_IMG_PATH" info --output=json "$image" 2>/dev/null)" || return 1
+  printf '%s\n' "$json" | "$PYTHON3_PATH" -c '
+import json
+import sys
+
+try:
+    image = json.load(sys.stdin)
+except (json.JSONDecodeError, TypeError):
+    raise SystemExit(1)
+if not isinstance(image, dict):
+    raise SystemExit(1)
+image_format = image.get("format")
+if not isinstance(image_format, str):
+    raise SystemExit(1)
+backing = image.get("backing-filename")
+print(image_format)
+print("yes" if isinstance(backing, str) and backing else "no")
+'
+}
+
+if ! DISK_METADATA="$(qemu_img_metadata "$DISK_PATH")"; then
+  fail 'qemu-img could not identify DISK format and backing metadata'
+fi
+DISK_ACTUAL_FORMAT="${DISK_METADATA%%$'\n'*}"
+DISK_HAS_BACKING_FILE="${DISK_METADATA#*$'\n'}"
+[[ "$DISK_ACTUAL_FORMAT" == "$DISK_FORMAT" ]] \
+  || fail "DISK_FORMAT=$DISK_FORMAT does not match detected disk format $DISK_ACTUAL_FORMAT"
+
+INSTALL_DISK_HAS_BACKING_FILE=no
+if [[ -n "$INSTALL_DISK_PATH" ]]; then
+  if ! INSTALL_DISK_METADATA="$(qemu_img_metadata "$INSTALL_DISK_PATH")"; then
+    fail 'qemu-img could not identify INSTALL_DISK format and backing metadata'
+  fi
+  INSTALL_DISK_ACTUAL_FORMAT="${INSTALL_DISK_METADATA%%$'\n'*}"
+  INSTALL_DISK_HAS_BACKING_FILE="${INSTALL_DISK_METADATA#*$'\n'}"
+  [[ "$INSTALL_DISK_ACTUAL_FORMAT" == "$INSTALL_DISK_FORMAT" ]] \
+    || fail "INSTALL_DISK_FORMAT=$INSTALL_DISK_FORMAT does not match detected disk format $INSTALL_DISK_ACTUAL_FORMAT"
 fi
 FLOCK="${FLOCK:-flock}"
 FLOCK_PATH="$(command -v -- "$FLOCK" 2>/dev/null || true)"
@@ -254,12 +310,31 @@ fi
 
 QEMU_DISPLAY="${QEMU_DISPLAY:-gtk}"
 VARS_FILE="$STATE_DIR/OVMF_VARS.fd"
+if [[ -n "$INSTALL_DISK_PATH" && -e "$VARS_FILE" ]]; then
+  [[ ! "$INSTALL_DISK_PATH" -ef "$VARS_FILE" ]] \
+    || fail 'INSTALL_DISK must be separate from the UEFI variables file'
+fi
 DISK_STAT="$(stat -Lc '%d:%i:%s:%y:%z' -- "$DISK_PATH")" || fail 'could not inspect DISK metadata'
 DISK_ID="$(printf '%s\0' "$DISK_PATH" | sha256sum | awk '{print substr($1, 1, 20)}')"
 DISK_OVERLAY="$STATE_DIR/disk-$DISK_ID.qcow2"
 DISK_BASE_META="$STATE_DIR/disk-$DISK_ID.base"
+if [[ -n "$INSTALL_DISK_PATH" ]]; then
+  [[ "$INSTALL_DISK_PATH" != "$DISK_OVERLAY" ]] || fail 'INSTALL_DISK collides with the managed boot-disk overlay'
+  if [[ -e "$DISK_OVERLAY" && "$INSTALL_DISK_PATH" -ef "$DISK_OVERLAY" ]]; then
+    fail 'INSTALL_DISK must be separate from the managed boot-disk overlay'
+  fi
+  INSTALL_DISK_NAME="${INSTALL_DISK_PATH##*/}"
+  if [[ "$INSTALL_DISK_NAME" =~ ^disk-[a-f0-9]{20}\.qcow2$ ]] \
+      && [[ -f "${INSTALL_DISK_PATH%.qcow2}.base" && ! -L "${INSTALL_DISK_PATH%.qcow2}.base" ]] \
+      && [[ "$INSTALL_DISK_HAS_BACKING_FILE" == yes ]]; then
+    fail 'INSTALL_DISK points to an xnulinux-managed boot-disk overlay'
+  fi
+fi
 
 printf 'xnulinux x86_64: Preflight OK (QEMU %s, accel=%s, cpu=%s).\n' "$QEMU_VERSION" "$ACCEL" "$CPU_MODEL"
+if [[ -n "$INSTALL_DISK_PATH" ]]; then
+  printf 'xnulinux x86_64: writable install target is configured: %s (%s).\n' "$INSTALL_DISK_PATH" "$INSTALL_DISK_FORMAT"
+fi
 if [[ "$ACCEL" == tcg ]]; then
   printf 'xnulinux x86_64: TCG is for development smoke tests; it is not a KVM support or performance result.\n'
 fi
@@ -280,7 +355,7 @@ if [[ "$DISK_FORMAT" == qcow2 && "$(dirname -- "$DISK_PATH")" == "$STATE_DIR_REA
     && "$DISK_FILENAME" =~ ^disk-[a-f0-9]{20}\.qcow2$ ]]; then
   SOURCE_OVERLAY_META="${DISK_PATH%.qcow2}.base"
   if [[ -f "$SOURCE_OVERLAY_META" && ! -L "$SOURCE_OVERLAY_META" ]] \
-      && grep -Eq '^backing file:[[:space:]]+' <<<"$QEMU_IMG_INFO"; then
+      && [[ "$DISK_HAS_BACKING_FILE" == yes ]]; then
     fail "DISK points to an xnulinux-managed overlay in STATE_DIR: $DISK_PATH (use the original base image with this state directory, or choose a separate STATE_DIR to fork the image)"
   fi
 fi
@@ -296,7 +371,7 @@ for existing_overlay in "$STATE_DIR"/disk-*.qcow2; do
   if [[ "$EXISTING_OVERLAY_REALPATH" == "$DISK_PATH" ]]; then
     EXISTING_OVERLAY_META="${existing_overlay%.qcow2}.base"
     if [[ "$DISK_FORMAT" == qcow2 && -f "$EXISTING_OVERLAY_META" && ! -L "$EXISTING_OVERLAY_META" ]] \
-        && grep -Eq '^backing file:[[:space:]]+' <<<"$QEMU_IMG_INFO"; then
+        && [[ "$DISK_HAS_BACKING_FILE" == yes ]]; then
       fail "DISK points to an xnulinux-managed overlay in STATE_DIR: $existing_overlay (use the original base image with this state directory, or choose a separate STATE_DIR to fork the image)"
     fi
     [[ "$existing_overlay" != "$DISK_OVERLAY" ]] \
@@ -429,6 +504,14 @@ QEMU_ARGS=(
   -device ich9-ahci,id=sata
   -drive "file=${DISK_OVERLAY//,/,,},format=qcow2,if=none,id=disk0"
   -device ide-hd,drive=disk0,bus=sata.2
+)
+if [[ -n "$INSTALL_DISK_PATH" ]]; then
+  QEMU_ARGS+=(
+    -drive "file=${INSTALL_DISK_PATH//,/,,},format=${INSTALL_DISK_FORMAT},if=none,id=disk1"
+    -device ide-hd,drive=disk1,bus=sata.3
+  )
+fi
+QEMU_ARGS+=(
   -netdev user,id=net0
   -device e1000-82545em,netdev=net0
   -device qemu-xhci,id=xhci

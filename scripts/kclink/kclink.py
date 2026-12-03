@@ -24,14 +24,13 @@ kernel or kept kext uses, first fit. Its symbols, as linked, are written to OUTP
 import argparse
 import base64
 import json
-import os
 import plistlib
 import struct
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from macho import (HEADER, LC_SEGMENT_64, LC_SYMTAB, LC_DYSYMTAB, LC_UNIXTHREAD, LC_UUID, LC_SEGMENT_SPLIT_INFO,  # noqa
+from macho import (HEADER, LC_SEGMENT_64, LC_SYMTAB, LC_DYSYMTAB, LC_UNIXTHREAD, LC_SEGMENT_SPLIT_INFO,
                    LC_FUNCTION_STARTS, LC_DATA_IN_CODE, LC_DYLD_CHAINED_FIXUPS, LC_FILESET_ENTRY, MH_FILESET,
                    N_STAB, N_TYPE, N_SECT, N_EXT, NLIST, KC_PAGE, Fixup, Image, Segment, align, kc_read_fixups,
                    kc_write_fixups, threaded_rebases)
@@ -305,12 +304,15 @@ def main():
 
     # native kexts: laid out, placed, then linked against the kernel, the kept kexts and each other
     specs = []
+    native_bundles = set()
     for path in args.native:
         spec = json.loads(Path(path).read_text())
-        if spec['bundle'] in keep or spec['bundle'] in (s['bundle'] for s, _ in specs):
-            fail(f'{path}: {spec["bundle"]} is in the collection already')
+        bundle = spec['bundle']
+        if bundle in keep or bundle in native_bundles:
+            fail(f'{path}: {bundle} is in the collection already')
         objects = json.loads(Path(spec['objects']).read_text())
         specs.append((spec, kextld.Kext(spec, objects)))
+        native_bundles.add(bundle)
     for spec, kx in specs:
         addrs = {}
         for seg, (size, al) in kx.layout().items():

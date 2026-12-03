@@ -1,0 +1,287 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Personed/liXNU/blob/main/docs/x86_64-amd-qemu-kvm-first-boot-record-v1.schema.json",
+  "title": "liXNU first AMD Tahoe QEMU/KVM guest boot record, version 1.0",
+  "description": "A stage-by-stage report for one macOS Tahoe guest run on an AMD Linux host. This record is separate from native hosted-XNU acceptance. Marking a run accepted requires physical AMD bare metal, KVM, Tahoe 26.7.3 build 25G342, and successful shutdown/host checks; the schema does not independently verify those claims.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "route",
+    "record_id",
+    "reported_at_utc",
+    "host",
+    "software",
+    "guest",
+    "stages",
+    "acceptance",
+    "limitations"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "route": { "const": "qemu-kvm-macos-guest" },
+    "record_id": { "type": "string", "minLength": 1 },
+    "reported_at_utc": { "type": ["string", "null"], "format": "date-time" },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "physical_status",
+        "physical_evidence_summary",
+        "physical_evidence",
+        "host_virtualized",
+        "cpu_vendor",
+        "cpu_family",
+        "cpu_model",
+        "cpu_features",
+        "amd_v_enabled",
+        "linux_distribution",
+        "kernel_release",
+        "available_ram_mib",
+        "kvm_device",
+        "qemu_version",
+        "qemu_version_major"
+      ],
+      "properties": {
+        "physical_status": { "enum": ["pending", "confirmed", "not_confirmed"] },
+        "physical_evidence_summary": { "type": "string" },
+        "physical_evidence": { "type": "array", "items": { "$ref": "#/$defs/evidenceRef" } },
+        "host_virtualized": { "type": ["boolean", "null"] },
+        "cpu_vendor": { "type": "string" },
+        "cpu_family": {
+          "type": ["string", "null"],
+          "description": "Linux lscpu decimal family number; the pinned AMD_Vanilla commit lists 15h/16h/17h/19h (21/22/23/25 decimal)."
+        },
+        "cpu_model": { "type": "string" },
+        "cpu_features": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+        "amd_v_enabled": { "type": ["boolean", "null"] },
+        "linux_distribution": { "type": "string" },
+        "kernel_release": { "type": "string" },
+        "available_ram_mib": { "type": ["integer", "null"], "minimum": 0 },
+        "kvm_device": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "readable", "writable"],
+          "properties": {
+            "path": { "const": "/dev/kvm" },
+            "readable": { "type": ["boolean", "null"] },
+            "writable": { "type": ["boolean", "null"] }
+          }
+        },
+        "qemu_version": { "type": "string" },
+        "qemu_version_major": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "software": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "opencore_version",
+        "amd_vanilla_commit",
+        "ocvalidate_status",
+        "provide_current_cpu_info",
+        "amd_darwin25_patches_present",
+        "core_count_patch_matches_vcpus",
+        "recovery_dmg_sha256",
+        "recovery_chunklist_sha256",
+        "recovery_disk_sha256",
+        "install_disk_size_gib"
+      ],
+      "properties": {
+        "opencore_version": { "type": "string" },
+        "amd_vanilla_commit": { "type": "string" },
+        "ocvalidate_status": { "enum": ["pending", "passed", "failed"] },
+        "provide_current_cpu_info": { "type": ["boolean", "null"] },
+        "amd_darwin25_patches_present": { "type": ["boolean", "null"] },
+        "core_count_patch_matches_vcpus": { "type": ["boolean", "null"] },
+        "recovery_dmg_sha256": { "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "recovery_chunklist_sha256": { "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "recovery_disk_sha256": { "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "install_disk_size_gib": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "guest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accelerator", "cpu_model", "vcpu_count", "ram_mib", "product_version", "build_version"],
+      "properties": {
+        "accelerator": { "enum": ["kvm", "tcg", null] },
+        "cpu_model": { "type": "string" },
+        "vcpu_count": { "type": ["integer", "null"], "minimum": 1 },
+        "ram_mib": { "type": ["integer", "null"], "minimum": 1 },
+        "product_version": { "type": ["string", "null"] },
+        "build_version": { "type": ["string", "null"] }
+      }
+    },
+    "stages": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "preflight",
+        "ovmf_opencore_picker",
+        "recovery_environment",
+        "separate_install_target",
+        "installer_completed",
+        "installed_macos_boot",
+        "desktop",
+        "version_build_verified",
+        "keyboard",
+        "display",
+        "storage",
+        "networking",
+        "guest_shutdown",
+        "qemu_exit",
+        "host_integrity"
+      ],
+      "properties": {
+        "preflight": { "$ref": "#/$defs/stage" },
+        "ovmf_opencore_picker": { "$ref": "#/$defs/stage" },
+        "recovery_environment": { "$ref": "#/$defs/stage" },
+        "separate_install_target": { "$ref": "#/$defs/stage" },
+        "installer_completed": { "$ref": "#/$defs/stage" },
+        "installed_macos_boot": { "$ref": "#/$defs/stage" },
+        "desktop": { "$ref": "#/$defs/stage" },
+        "version_build_verified": { "$ref": "#/$defs/stage" },
+        "keyboard": { "$ref": "#/$defs/stage" },
+        "display": { "$ref": "#/$defs/stage" },
+        "storage": { "$ref": "#/$defs/stage" },
+        "networking": { "$ref": "#/$defs/stage" },
+        "guest_shutdown": { "$ref": "#/$defs/stage" },
+        "qemu_exit": { "$ref": "#/$defs/stage" },
+        "host_integrity": { "$ref": "#/$defs/stage" }
+      }
+    },
+    "acceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "summary"],
+      "properties": {
+        "status": { "enum": ["pending", "not_accepted", "accepted"] },
+        "summary": { "type": "string" }
+      }
+    },
+    "limitations": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "evidenceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description", "uri", "sha256"],
+      "properties": {
+        "description": { "type": "string", "minLength": 1 },
+        "uri": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "summary", "evidence"],
+      "properties": {
+        "status": { "enum": ["pending", "passed", "failed", "blocked", "not_attempted"] },
+        "summary": { "type": "string" },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidenceRef" } }
+      }
+    },
+    "passedStage": {
+      "allOf": [
+        { "$ref": "#/$defs/stage" },
+        {
+          "properties": { "status": { "const": "passed" }, "evidence": { "minItems": 1 } },
+          "required": ["status", "evidence"]
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "acceptance": { "properties": { "status": { "const": "accepted" } }, "required": ["status"] } },
+        "required": ["acceptance"]
+      },
+      "then": {
+        "properties": {
+          "reported_at_utc": { "type": "string", "format": "date-time" },
+          "host": {
+            "properties": {
+              "physical_status": { "const": "confirmed" },
+              "physical_evidence_summary": { "minLength": 1 },
+              "physical_evidence": { "minItems": 1 },
+              "host_virtualized": { "const": false },
+              "cpu_vendor": { "const": "AuthenticAMD" },
+              "cpu_family": { "enum": ["21", "22", "23", "25"] },
+              "cpu_model": { "minLength": 1 },
+              "linux_distribution": { "minLength": 1 },
+              "kernel_release": { "minLength": 1 },
+              "available_ram_mib": { "type": "integer", "minimum": 1 },
+              "qemu_version": { "minLength": 1 },
+              "amd_v_enabled": { "const": true },
+              "kvm_device": { "properties": { "readable": { "const": true }, "writable": { "const": true } } },
+              "qemu_version_major": { "type": "integer", "minimum": 10 },
+              "cpu_features": {
+                "allOf": [
+                  { "contains": { "const": "sse4_2" }, "minContains": 1 },
+                  { "contains": { "const": "avx" }, "minContains": 1 },
+                  { "contains": { "const": "fma" }, "minContains": 1 },
+                  { "contains": { "const": "movbe" }, "minContains": 1 },
+                  { "contains": { "const": "popcnt" }, "minContains": 1 },
+                  { "contains": { "const": "bmi1" }, "minContains": 1 },
+                  { "contains": { "const": "avx2" }, "minContains": 1 },
+                  { "contains": { "const": "bmi2" }, "minContains": 1 },
+                  { "contains": { "enum": ["lzcnt", "abm"] }, "minContains": 1 },
+                  { "contains": { "const": "svm" }, "minContains": 1 }
+                ]
+              }
+            },
+            "required": ["physical_status", "host_virtualized", "cpu_vendor", "cpu_family", "cpu_model", "linux_distribution", "kernel_release", "available_ram_mib", "qemu_version", "amd_v_enabled", "kvm_device", "qemu_version_major", "cpu_features"]
+          },
+          "software": {
+            "properties": {
+              "opencore_version": { "const": "1.0.8" },
+              "amd_vanilla_commit": { "const": "eaf52ef292abf4ebec899df6d48626569ba50cc6" },
+              "ocvalidate_status": { "const": "passed" },
+              "provide_current_cpu_info": { "const": true },
+              "amd_darwin25_patches_present": { "const": true },
+              "core_count_patch_matches_vcpus": { "const": true },
+              "recovery_dmg_sha256": { "$ref": "#/$defs/sha256" },
+              "recovery_chunklist_sha256": { "$ref": "#/$defs/sha256" },
+              "recovery_disk_sha256": { "$ref": "#/$defs/sha256" },
+              "install_disk_size_gib": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["install_disk_size_gib"]
+          },
+          "guest": {
+            "properties": {
+              "accelerator": { "const": "kvm" },
+              "cpu_model": { "const": "host" },
+              "vcpu_count": { "type": "integer", "minimum": 1 },
+              "ram_mib": { "type": "integer", "minimum": 1 },
+              "product_version": { "const": "26.7.3" },
+              "build_version": { "const": "25G342" }
+            }
+          },
+          "stages": {
+            "properties": {
+              "preflight": { "$ref": "#/$defs/passedStage" },
+              "ovmf_opencore_picker": { "$ref": "#/$defs/passedStage" },
+              "recovery_environment": { "$ref": "#/$defs/passedStage" },
+              "separate_install_target": { "$ref": "#/$defs/passedStage" },
+              "installer_completed": { "$ref": "#/$defs/passedStage" },
+              "installed_macos_boot": { "$ref": "#/$defs/passedStage" },
+              "desktop": { "$ref": "#/$defs/passedStage" },
+              "version_build_verified": { "$ref": "#/$defs/passedStage" },
+              "keyboard": { "$ref": "#/$defs/passedStage" },
+              "display": { "$ref": "#/$defs/passedStage" },
+              "storage": { "$ref": "#/$defs/passedStage" },
+              "networking": { "$ref": "#/$defs/passedStage" },
+              "guest_shutdown": { "$ref": "#/$defs/passedStage" },
+              "qemu_exit": { "$ref": "#/$defs/passedStage" },
+              "host_integrity": { "$ref": "#/$defs/passedStage" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

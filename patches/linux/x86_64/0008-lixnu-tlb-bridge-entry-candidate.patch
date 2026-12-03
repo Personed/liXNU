@@ -1,0 +1,485 @@
+diff --git a/arch/x86/include/asm/lixnu_tlb_bridge_candidate.h b/arch/x86/include/asm/lixnu_tlb_bridge_candidate.h
+new file mode 100644
+index 0000000..19eadd7
+--- /dev/null
++++ b/arch/x86/include/asm/lixnu_tlb_bridge_candidate.h
+@@ -0,0 +1,178 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _ASM_X86_LIXNU_TLB_BRIDGE_CANDIDATE_H
++#define _ASM_X86_LIXNU_TLB_BRIDGE_CANDIDATE_H
++
++#include <linux/build_bug.h>
++#include <linux/stddef.h>
++#include <linux/types.h>
++#include <asm/processor-flags.h>
++#include <asm/ptrace.h>
++
++/* Test-kernel-only layout candidate; no Linux runtime producer or caller. */
++#define LIXNU_TLB_BRIDGE_CANDIDATE_VECTOR_FB		0xfb
++#define LIXNU_TLB_BRIDGE_CANDIDATE_VECTOR_FC		0xfc
++#define LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FB		0
++#define LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FC		1
++#define LIXNU_TLB_BRIDGE_CANDIDATE_STATE_ARMED		1
++#define LIXNU_TLB_BRIDGE_CANDIDATE_STATE_SERVICING	2
++#define LIXNU_TLB_BRIDGE_CANDIDATE_STATE_SERVED		3
++
++#define LIXNU_TLB_BRIDGE_CANDIDATE_RFLAGS_ALLOWED \
++	(X86_EFLAGS_CF | X86_EFLAGS_PF | X86_EFLAGS_AF | X86_EFLAGS_ZF | \
++	 X86_EFLAGS_SF | X86_EFLAGS_OF | X86_EFLAGS_FIXED)
++#define LIXNU_TLB_BRIDGE_CANDIDATE_RFLAGS_SANITIZE(flags) \
++	(((flags) & LIXNU_TLB_BRIDGE_CANDIDATE_RFLAGS_ALLOWED) | \
++	 X86_EFLAGS_FIXED)
++
++struct lixnu_tlb_bridge_candidate_record {
++	u64 generation;
++	u64 allowed_vector_mask;
++	u64 delivered_vector;
++	u32 state;
++	u32 expected_cpu;
++	u64 shim_rsp;
++	u64 frame_rsp;
++	u64 scratch_rsp;
++	u64 shim_rip;
++	u64 shim_cs;
++	u64 shim_rflags;
++	u64 shim_rax;
++	u64 shim_rbx;
++	u64 shim_rcx;
++	u64 shim_rdx;
++	u64 shim_rsi;
++	u64 shim_rdi;
++	u64 shim_rbp;
++	u64 shim_r8;
++	u64 shim_r9;
++	u64 shim_r10;
++	u64 shim_r11;
++	u64 shim_r12;
++	u64 shim_r13;
++	u64 shim_r14;
++	u64 shim_r15;
++	u64 linux_worker_ip;
++	u64 linux_task_rsp;
++	u64 linux_rflags;
++	u64 linux_cr3;
++	u64 synthetic_cr3;
++	u64 linux_cr4;
++	u64 synthetic_cr4;
++	u64 linux_gs_base;
++	u64 linux_kernel_gs_base;
++	u64 shim_gs_base;
++	u64 shim_kernel_gs_base;
++	u64 linux_gdtr_base;
++	u16 linux_gdtr_limit;
++	u16 tr;
++	u16 cs;
++	u16 ss;
++	u16 ds;
++	u16 es;
++	u16 fs;
++	u16 gs;
++	u64 linux_idtr_base;
++	u16 linux_idtr_limit;
++	u16 reserved;
++	u32 reserved2;
++	u64 csd_addr;
++	u64 request_info_addr;
++	u64 callback_addr;
++	u64 linux_regs_addr;
++	u64 task_stack_low;
++	u64 task_stack_high;
++	u64 hardirq_stack_low;
++	u64 hardirq_stack_high;
++	u64 bridge_stack_low;
++	u64 bridge_stack_high;
++	u64 shim_stack_low;
++	u64 shim_stack_high;
++} __aligned(16);
++
++static_assert(sizeof(unsigned long) == sizeof(u64),
++	      "bridge candidate requires the x86-64 ABI");
++static_assert(sizeof(struct pt_regs) == 168,
++	      "Linux v6.12 x86-64 pt_regs size changed");
++static_assert(offsetof(struct pt_regs, flags) == 144,
++	      "Linux v6.12 x86-64 pt_regs flags offset changed");
++
++#define LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(member, value) \
++	static_assert(offsetof(struct lixnu_tlb_bridge_candidate_record, \
++			       member) == (value), \
++		      "bridge candidate offset changed: " #member)
++
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(generation, 0);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(allowed_vector_mask, 8);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(delivered_vector, 16);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(state, 24);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(expected_cpu, 28);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_rsp, 32);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(frame_rsp, 40);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(scratch_rsp, 48);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_rip, 56);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_cs, 64);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_rflags, 72);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_rax, 80);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_rbx, 88);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_rcx, 96);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_rdx, 104);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_rsi, 112);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_rdi, 120);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_rbp, 128);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_r8, 136);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_r9, 144);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_r10, 152);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_r11, 160);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_r12, 168);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_r13, 176);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_r14, 184);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_r15, 192);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_worker_ip, 200);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_task_rsp, 208);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_rflags, 216);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_cr3, 224);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(synthetic_cr3, 232);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_cr4, 240);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(synthetic_cr4, 248);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_gs_base, 256);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_kernel_gs_base, 264);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_gs_base, 272);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_kernel_gs_base, 280);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_gdtr_base, 288);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_gdtr_limit, 296);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(tr, 298);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(cs, 300);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(ss, 302);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(ds, 304);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(es, 306);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(fs, 308);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(gs, 310);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_idtr_base, 312);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_idtr_limit, 320);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(csd_addr, 328);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(request_info_addr, 336);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(callback_addr, 344);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(linux_regs_addr, 352);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(task_stack_low, 360);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(task_stack_high, 368);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(hardirq_stack_low, 376);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(hardirq_stack_high, 384);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(bridge_stack_low, 392);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(bridge_stack_high, 400);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_stack_low, 408);
++LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET(shim_stack_high, 416);
++
++#undef LIXNU_TLB_BRIDGE_CANDIDATE_ASSERT_OFFSET
++
++static_assert(sizeof(struct lixnu_tlb_bridge_candidate_record) == 432,
++	      "bridge candidate record size changed");
++static_assert(__alignof__(struct lixnu_tlb_bridge_candidate_record) == 16,
++	      "bridge candidate record alignment changed");
++static_assert((LIXNU_TLB_BRIDGE_CANDIDATE_RFLAGS_SANITIZE(~0UL) &
++	       ~LIXNU_TLB_BRIDGE_CANDIDATE_RFLAGS_ALLOWED) == 0,
++	      "bridge candidate RFLAGS sanitizer retained forbidden flags");
++static_assert((LIXNU_TLB_BRIDGE_CANDIDATE_RFLAGS_SANITIZE(~0UL) &
++	       X86_EFLAGS_FIXED) != 0,
++	      "bridge candidate RFLAGS sanitizer omitted the fixed bit");
++
++#endif /* _ASM_X86_LIXNU_TLB_BRIDGE_CANDIDATE_H */
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+index 3cc82f6..450c4f9 100644
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -3,0 +4,3 @@ CFLAGS_lixnu_tlb_bridge_preflight_layout.o += -fstack-usage
++obj-$(CONFIG_X86_64)	+= lixnu_tlb_bridge_candidate_layout.o
++obj-$(CONFIG_X86_64)	+= lixnu_tlb_bridge_candidate_entry.o
++CFLAGS_lixnu_tlb_bridge_candidate_layout.o += -fstack-usage
+diff --git a/arch/x86/kernel/asm-offsets.c b/arch/x86/kernel/asm-offsets.c
+index 34515a3..9ca8322 100644
+--- a/arch/x86/kernel/asm-offsets.c
++++ b/arch/x86/kernel/asm-offsets.c
+@@ -1,0 +2,3 @@
++#ifdef CONFIG_X86_64
++#include <asm/lixnu_tlb_bridge_candidate.h>
++#endif
+@@ -4,0 +8,145 @@
++
++#ifdef CONFIG_X86_64
++	BLANK();
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SIZE,
++	       sizeof(struct lixnu_tlb_bridge_candidate_record));
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_ALIGN,
++	       __alignof__(struct lixnu_tlb_bridge_candidate_record));
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_VECTOR_FB,
++	       LIXNU_TLB_BRIDGE_CANDIDATE_VECTOR_FB);
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_VECTOR_FC,
++	       LIXNU_TLB_BRIDGE_CANDIDATE_VECTOR_FC);
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FB,
++	       LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FB);
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FC,
++	       LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FC);
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_STATE_ARMED,
++	       LIXNU_TLB_BRIDGE_CANDIDATE_STATE_ARMED);
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_STATE_SERVICING,
++	       LIXNU_TLB_BRIDGE_CANDIDATE_STATE_SERVICING);
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_STATE_SERVED,
++	       LIXNU_TLB_BRIDGE_CANDIDATE_STATE_SERVED);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_GENERATION,
++	       lixnu_tlb_bridge_candidate_record, generation);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_ALLOWED_VECTOR_MASK,
++	       lixnu_tlb_bridge_candidate_record, allowed_vector_mask);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_DELIVERED_VECTOR,
++	       lixnu_tlb_bridge_candidate_record, delivered_vector);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_STATE,
++	       lixnu_tlb_bridge_candidate_record, state);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_EXPECTED_CPU,
++	       lixnu_tlb_bridge_candidate_record, expected_cpu);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RSP,
++	       lixnu_tlb_bridge_candidate_record, shim_rsp);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_FRAME_RSP,
++	       lixnu_tlb_bridge_candidate_record, frame_rsp);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SCRATCH_RSP,
++	       lixnu_tlb_bridge_candidate_record, scratch_rsp);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RIP,
++	       lixnu_tlb_bridge_candidate_record, shim_rip);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_CS,
++	       lixnu_tlb_bridge_candidate_record, shim_cs);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RFLAGS,
++	       lixnu_tlb_bridge_candidate_record, shim_rflags);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RAX,
++	       lixnu_tlb_bridge_candidate_record, shim_rax);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RBX,
++	       lixnu_tlb_bridge_candidate_record, shim_rbx);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RCX,
++	       lixnu_tlb_bridge_candidate_record, shim_rcx);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RDX,
++	       lixnu_tlb_bridge_candidate_record, shim_rdx);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RSI,
++	       lixnu_tlb_bridge_candidate_record, shim_rsi);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RDI,
++	       lixnu_tlb_bridge_candidate_record, shim_rdi);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RBP,
++	       lixnu_tlb_bridge_candidate_record, shim_rbp);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R8,
++	       lixnu_tlb_bridge_candidate_record, shim_r8);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R9,
++	       lixnu_tlb_bridge_candidate_record, shim_r9);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R10,
++	       lixnu_tlb_bridge_candidate_record, shim_r10);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R11,
++	       lixnu_tlb_bridge_candidate_record, shim_r11);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R12,
++	       lixnu_tlb_bridge_candidate_record, shim_r12);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R13,
++	       lixnu_tlb_bridge_candidate_record, shim_r13);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R14,
++	       lixnu_tlb_bridge_candidate_record, shim_r14);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R15,
++	       lixnu_tlb_bridge_candidate_record, shim_r15);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_WORKER_IP,
++	       lixnu_tlb_bridge_candidate_record, linux_worker_ip);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_TASK_RSP,
++	       lixnu_tlb_bridge_candidate_record, linux_task_rsp);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_RFLAGS,
++	       lixnu_tlb_bridge_candidate_record, linux_rflags);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_CR3,
++	       lixnu_tlb_bridge_candidate_record, linux_cr3);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SYNTHETIC_CR3,
++	       lixnu_tlb_bridge_candidate_record, synthetic_cr3);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_CR4,
++	       lixnu_tlb_bridge_candidate_record, linux_cr4);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SYNTHETIC_CR4,
++	       lixnu_tlb_bridge_candidate_record, synthetic_cr4);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_GS_BASE,
++	       lixnu_tlb_bridge_candidate_record, linux_gs_base);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_KERNEL_GS_BASE,
++	       lixnu_tlb_bridge_candidate_record, linux_kernel_gs_base);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_GS_BASE,
++	       lixnu_tlb_bridge_candidate_record, shim_gs_base);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_KERNEL_GS_BASE,
++	       lixnu_tlb_bridge_candidate_record, shim_kernel_gs_base);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_GDTR_BASE,
++	       lixnu_tlb_bridge_candidate_record, linux_gdtr_base);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_GDTR_LIMIT,
++	       lixnu_tlb_bridge_candidate_record, linux_gdtr_limit);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_TR,
++	       lixnu_tlb_bridge_candidate_record, tr);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_CS,
++	       lixnu_tlb_bridge_candidate_record, cs);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SS,
++	       lixnu_tlb_bridge_candidate_record, ss);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_DS,
++	       lixnu_tlb_bridge_candidate_record, ds);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_ES,
++	       lixnu_tlb_bridge_candidate_record, es);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_FS,
++	       lixnu_tlb_bridge_candidate_record, fs);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_GS,
++	       lixnu_tlb_bridge_candidate_record, gs);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_IDTR_BASE,
++	       lixnu_tlb_bridge_candidate_record, linux_idtr_base);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_IDTR_LIMIT,
++	       lixnu_tlb_bridge_candidate_record, linux_idtr_limit);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_CSD_ADDR,
++	       lixnu_tlb_bridge_candidate_record, csd_addr);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_REQUEST_INFO_ADDR,
++	       lixnu_tlb_bridge_candidate_record, request_info_addr);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_CALLBACK_ADDR,
++	       lixnu_tlb_bridge_candidate_record, callback_addr);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_LINUX_REGS_ADDR,
++	       lixnu_tlb_bridge_candidate_record, linux_regs_addr);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_TASK_STACK_LOW,
++	       lixnu_tlb_bridge_candidate_record, task_stack_low);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_TASK_STACK_HIGH,
++	       lixnu_tlb_bridge_candidate_record, task_stack_high);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_HARDIRQ_STACK_LOW,
++	       lixnu_tlb_bridge_candidate_record, hardirq_stack_low);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_HARDIRQ_STACK_HIGH,
++	       lixnu_tlb_bridge_candidate_record, hardirq_stack_high);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_BRIDGE_STACK_LOW,
++	       lixnu_tlb_bridge_candidate_record, bridge_stack_low);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_BRIDGE_STACK_HIGH,
++	       lixnu_tlb_bridge_candidate_record, bridge_stack_high);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_STACK_LOW,
++	       lixnu_tlb_bridge_candidate_record, shim_stack_low);
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_STACK_HIGH,
++	       lixnu_tlb_bridge_candidate_record, shim_stack_high);
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_PTREGS_SIZE, sizeof(struct pt_regs));
++	OFFSET(LIXNU_TLB_BRIDGE_CANDIDATE_PTREGS_FLAGS, pt_regs, flags);
++	DEFINE(LIXNU_TLB_BRIDGE_CANDIDATE_THREAD_SIZE, THREAD_SIZE);
++#endif
+diff --git a/arch/x86/kernel/lixnu_tlb_bridge_candidate_entry.S b/arch/x86/kernel/lixnu_tlb_bridge_candidate_entry.S
+new file mode 100644
+index 0000000..c4f2c5c
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_tlb_bridge_candidate_entry.S
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#include <linux/linkage.h>
++#include <asm/asm-offsets.h>
++#include <asm/ibt.h>
++#include <asm/smap.h>
++
++/*
++ * Compile-only entry bootstrap candidate. Both symbols are local and
++ * unreferenced. They preserve the shim frame, validate the parked record
++ * header/vector/generation and attempt the one-shot latch, then stop at ud2.
++ * No root switch, wrapper call, IDT registration, initcall, or XNU entry exists.
++ */
++
++.macro LIXNU_TLB_BRIDGE_CANDIDATE_SAVE_GPRS
++	movq %rbx, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RBX(%rax)
++	movq %rcx, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RCX(%rax)
++	movq %rdx, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RDX(%rax)
++	movq %rsi, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RSI(%rax)
++	movq %rdi, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RDI(%rax)
++	movq %rbp, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RBP(%rax)
++	movq %r8, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R8(%rax)
++	movq %r9, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R9(%rax)
++	movq %r10, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R10(%rax)
++	movq %r11, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R11(%rax)
++	movq %r12, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R12(%rax)
++	movq %r13, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R13(%rax)
++	movq %r14, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R14(%rax)
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_R15(%rax)
++	movq 0(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RAX(%rax)
++.endm
++
++SYM_FUNC_START_LOCAL(lixnu_tlb_bridge_candidate_vector_fb)
++	ENDBR
++	cld
++	pushq %rax
++	movq 32(%rsp), %rax
++	testq %rax, %rax
++	jz .Lcandidate_fb_fail
++	testq $15, %rax
++	jnz .Lcandidate_fb_fail
++	LIXNU_TLB_BRIDGE_CANDIDATE_SAVE_GPRS
++	movq %rax, %r12
++	leaq 32(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RSP(%r12)
++	leaq 8(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_FRAME_RSP(%r12)
++	movq %rsp, %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SCRATCH_RSP(%r12)
++	movq 8(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RIP(%r12)
++	movq 16(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_CS(%r12)
++	movq 24(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RFLAGS(%r12)
++	movq 40(%rsp), %r13
++	cmpq LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_GENERATION(%r12), %r13
++	jne .Lcandidate_fb_fail
++	btq $LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FB, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_ALLOWED_VECTOR_MASK(%r12)
++	jnc .Lcandidate_fb_fail
++	movq $LIXNU_TLB_BRIDGE_CANDIDATE_VECTOR_FB, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_DELIVERED_VECTOR(%r12)
++	movl $LIXNU_TLB_BRIDGE_CANDIDATE_STATE_ARMED, %eax
++	movl $LIXNU_TLB_BRIDGE_CANDIDATE_STATE_SERVICING, %edx
++	lock cmpxchgl %edx, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_STATE(%r12)
++	jne .Lcandidate_fb_fail
++	ud2
++.Lcandidate_fb_fail:
++	ud2
++	jmp .Lcandidate_fb_fail
++SYM_FUNC_END(lixnu_tlb_bridge_candidate_vector_fb)
++
++SYM_FUNC_START_LOCAL(lixnu_tlb_bridge_candidate_vector_fc)
++	ENDBR
++	cld
++	pushq %rax
++	movq 32(%rsp), %rax
++	testq %rax, %rax
++	jz .Lcandidate_fc_fail
++	testq $15, %rax
++	jnz .Lcandidate_fc_fail
++	LIXNU_TLB_BRIDGE_CANDIDATE_SAVE_GPRS
++	movq %rax, %r12
++	leaq 32(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RSP(%r12)
++	leaq 8(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_FRAME_RSP(%r12)
++	movq %rsp, %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SCRATCH_RSP(%r12)
++	movq 8(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RIP(%r12)
++	movq 16(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_CS(%r12)
++	movq 24(%rsp), %r15
++	movq %r15, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_SHIM_RFLAGS(%r12)
++	movq 40(%rsp), %r13
++	cmpq LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_GENERATION(%r12), %r13
++	jne .Lcandidate_fc_fail
++	btq $LIXNU_TLB_BRIDGE_CANDIDATE_MASK_BIT_FC, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_ALLOWED_VECTOR_MASK(%r12)
++	jnc .Lcandidate_fc_fail
++	movq $LIXNU_TLB_BRIDGE_CANDIDATE_VECTOR_FC, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_DELIVERED_VECTOR(%r12)
++	movl $LIXNU_TLB_BRIDGE_CANDIDATE_STATE_ARMED, %eax
++	movl $LIXNU_TLB_BRIDGE_CANDIDATE_STATE_SERVICING, %edx
++	lock cmpxchgl %edx, LIXNU_TLB_BRIDGE_CANDIDATE_CONTROL_STATE(%r12)
++	jne .Lcandidate_fc_fail
++	ud2
++.Lcandidate_fc_fail:
++	ud2
++	jmp .Lcandidate_fc_fail
++SYM_FUNC_END(lixnu_tlb_bridge_candidate_vector_fc)
+diff --git a/arch/x86/kernel/lixnu_tlb_bridge_candidate_layout.c b/arch/x86/kernel/lixnu_tlb_bridge_candidate_layout.c
+new file mode 100644
+index 0000000..7679e86
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_tlb_bridge_candidate_layout.c
+@@ -0,0 +1,18 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Compile-only C stack witness for the candidate record. It has no caller.
++ */
++#include <linux/compiler.h>
++#include <asm/lixnu_tlb_bridge_candidate.h>
++
++static noinline __used unsigned long
++lixnu_tlb_bridge_candidate_stack_witness(unsigned long saved_flags)
++{
++	struct pt_regs regs;
++
++	barrier_data(&regs);
++	regs.flags = LIXNU_TLB_BRIDGE_CANDIDATE_RFLAGS_SANITIZE(saved_flags);
++	barrier_data(&regs);
++
++	return regs.flags;
++}

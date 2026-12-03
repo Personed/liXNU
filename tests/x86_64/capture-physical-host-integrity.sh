@@ -170,6 +170,10 @@ capture_snapshot() {
       kernel_log_status=available
     fi
   fi
+  if [[ $kernel_log_status == available && ! -s $log_tmp ]]; then
+    kernel_log_status=unavailable
+    kernel_log_source=empty_log
+  fi
   if [[ $kernel_log_status == available ]]; then
     mv -- "$log_tmp" "$directory/kernel.log"
     rm -f -- "$log_stderr"

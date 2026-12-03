@@ -416,18 +416,18 @@ jobs:
         uses: msys2/setup-msys2@v2
         id: msys2_qemu
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-qemu
-            mingw-w64-x86_64-qemu-image-util
+            mingw-w64-ucrt-x86_64-qemu
+            mingw-w64-ucrt-x86_64-qemu-image-util
       - name: Add MSYS2 QEMU to PATH on Windows
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           MSYS2_LOCATION: ${{ steps.msys2_qemu.outputs.msys2-location }}
         run: |
-          $qemuDirectory = Join-Path $env:MSYS2_LOCATION 'mingw64\bin'
+          $qemuDirectory = Join-Path $env:MSYS2_LOCATION 'ucrt64\bin'
           $requiredExecutables = @(
             (Join-Path $qemuDirectory 'qemu-system-aarch64.exe'),
             (Join-Path $qemuDirectory 'qemu-img.exe')

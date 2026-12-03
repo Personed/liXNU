@@ -95,7 +95,7 @@ class UefiLaunchTest(unittest.TestCase):
 
     def test_windows_firmware_discovery_uses_msys2_data_dir(self):
         with tempfile.TemporaryDirectory() as directory:
-            prefix_dir = Path(directory) / "mingw64"
+            prefix_dir = Path(directory) / "ucrt64"
             binary_dir = prefix_dir / "bin"
             data_dir = prefix_dir / "share" / "qemu"
             binary_dir.mkdir(parents=True)

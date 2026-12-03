@@ -27,7 +27,7 @@ if (( EUID != 0 )); then
   exit 1
 fi
 
-for required in awk date diff find realpath sha256sum sort stat xargs; do
+for required in awk cat date diff dirname find mkdir mktemp mv ps realpath rm sha256sum sort stat tr uname xargs; do
   if ! command -v "$required" >/dev/null 2>&1; then
     echo "required command is missing: $required" >&2
     exit 1
@@ -43,14 +43,27 @@ case "$bundle_dir/" in
     exit 2
     ;;
 esac
+bundle_path=$bundle_dir
 
 umask 077
 mkdir -m 700 -p -- "$bundle_dir"
-bundle_mode=$(stat -c '%a' -- "$bundle_dir")
+cd -- "$bundle_dir"
+bundle_actual_path=$(pwd -P)
+if [[ $bundle_actual_path != "$bundle_path" ]]; then
+  echo "bundle path changed during setup; choose a fresh private path" >&2
+  exit 2
+fi
+bundle_owner=$(stat -c '%u' .)
+if [[ $bundle_owner != 0 ]]; then
+  echo "bundle directory must be root-owned; choose a path that does not already exist" >&2
+  exit 2
+fi
+bundle_mode=$(stat -c '%a' .)
 if (( (8#$bundle_mode & 077) != 0 )); then
   echo "bundle directory must not be accessible by group or other users" >&2
   exit 2
 fi
+bundle_dir=.
 
 if [[ $phase == before ]]; then
   if [[ -n $(find "$bundle_dir" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
@@ -59,20 +72,20 @@ if [[ $phase == before ]]; then
   fi
 else
   for existing in "$bundle_dir/after" "$bundle_dir/comparison" "$bundle_dir/manifest.sha256"; do
-    if [[ -e $existing ]]; then
+    if [[ -e $existing || -L $existing ]]; then
       echo "after capture would overwrite existing evidence: $existing" >&2
       exit 2
     fi
   done
 fi
 
-if [[ $phase == after && ! -d "$bundle_dir/before" ]]; then
+if [[ $phase == after && ( ! -d "$bundle_dir/before" || -L "$bundle_dir/before" ) ]]; then
   echo "capture the before snapshot first; no after snapshot was written" >&2
   exit 2
 fi
 
 snapshot_dir="$bundle_dir/$phase"
-if [[ -e $snapshot_dir ]]; then
+if [[ -e $snapshot_dir || -L $snapshot_dir ]]; then
   echo "snapshot already exists; use a fresh private bundle: $snapshot_dir" >&2
   exit 2
 fi
@@ -101,7 +114,9 @@ capture_snapshot() {
   local boot_id_sha256=unavailable
   local boot_id_status=unavailable
   local uptime_seconds=unavailable
+  local uptime_capture_status=unavailable
   local kernel_tainted=unavailable
+  local kernel_tainted_status=unavailable
   local modules_status=unavailable
   local kernel_log_status=unavailable
   local kernel_log_source=unavailable
@@ -150,11 +165,20 @@ capture_snapshot() {
     fi
   fi
   if [[ -r /proc/uptime ]]; then
-    uptime_seconds=$(awk 'NR == 1 { print $1; exit }' /proc/uptime)
-    [[ -n $uptime_seconds ]] || uptime_seconds=unavailable
+    if uptime_seconds=$(awk 'NR == 1 { print $1; exit }' /proc/uptime) &&
+       [[ $uptime_seconds =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+      uptime_capture_status=available
+    else
+      uptime_seconds=unavailable
+    fi
   fi
   if [[ -r /proc/sys/kernel/tainted ]]; then
-    kernel_tainted=$(cat /proc/sys/kernel/tainted)
+    if kernel_tainted=$(cat /proc/sys/kernel/tainted) &&
+       [[ $kernel_tainted =~ ^[0-9]+$ ]]; then
+      kernel_tainted_status=available
+    else
+      kernel_tainted=unavailable
+    fi
   fi
 
   if [[ -r /proc/modules ]]; then
@@ -183,14 +207,17 @@ capture_snapshot() {
     fi
   fi
   if [[ $kernel_log_status != available ]] && command -v journalctl >/dev/null 2>&1; then
-    if journalctl -k -b -o short-iso --no-pager > "$log_tmp" 2> "$log_stderr"; then
+    if journalctl --quiet -k -b -o short-iso --no-pager > "$log_tmp" 2> "$log_stderr"; then
       kernel_log_source=journalctl_current_boot
       kernel_log_status=available
     fi
   fi
-  if [[ $kernel_log_status == available && ! -s $log_tmp ]]; then
-    kernel_log_status=unavailable
-    kernel_log_source=empty_log
+  if [[ $kernel_log_status == available ]]; then
+    if [[ ! -s $log_tmp ]] ||
+       awk '/^-- No entries --$/ { found = 1 } END { exit !found }' "$log_tmp"; then
+      kernel_log_status=unavailable
+      kernel_log_source=empty_log
+    fi
   fi
   if [[ $kernel_log_status == available ]]; then
     mv -- "$log_tmp" "$directory/kernel.log"
@@ -199,26 +226,26 @@ capture_snapshot() {
     rm -f -- "$log_tmp"
   fi
 
-  if [[ -r /proc/uptime ]] && cat /proc/uptime >/dev/null 2>&1; then
+  if [[ $uptime_capture_status == available ]] && cat /proc/uptime >/dev/null 2>&1; then
     proc_uptime_status=ok
   else
-    proc_uptime_status=failed
+    proc_uptime_status=unavailable
   fi
   if [[ -r /proc/meminfo ]] && cat /proc/meminfo >/dev/null 2>&1; then
     proc_meminfo_status=ok
   else
-    proc_meminfo_status=failed
+    proc_meminfo_status=unavailable
   fi
   if [[ -r /proc/modules ]] && cat /proc/modules >/dev/null 2>&1; then
     proc_modules_status=ok
   else
-    proc_modules_status=failed
+    proc_modules_status=unavailable
   fi
-  current_process=$(ps -p "$$" -o stat=,comm= 2>/dev/null || true)
+  current_process=$(ps -p "$" -o stat=,comm= 2>/dev/null || true)
   if [[ -n $current_process ]]; then
     current_process_status=ok
   else
-    current_process_status=failed
+    current_process_status=unavailable
   fi
   if command -v systemctl >/dev/null 2>&1; then
     systemd_status=observed
@@ -232,6 +259,8 @@ capture_snapshot() {
 
   if [[ $kernel_config_status != available ||
         $boot_id_status != available ||
+        $uptime_capture_status != available ||
+        $kernel_tainted_status != available ||
         $modules_status != available ||
         $kernel_log_status != available ||
         $proc_uptime_status != ok ||
@@ -252,10 +281,12 @@ capture_snapshot() {
     emit_value boot_id_sha256 "$boot_id_sha256"
     emit_value boot_id_status "$boot_id_status"
     emit_value uptime_seconds "$uptime_seconds"
+    emit_value uptime_capture_status "$uptime_capture_status"
     emit_value kernel_config_source "$kernel_config_source"
     emit_value kernel_config_sha256 "$kernel_config_sha256"
     emit_value kernel_config_status "$kernel_config_status"
     emit_value kernel_tainted "$kernel_tainted"
+    emit_value kernel_tainted_status "$kernel_tainted_status"
     emit_value modules_status "$modules_status"
     emit_value kernel_log_source "$kernel_log_source"
     emit_value kernel_log_status "$kernel_log_status"
@@ -303,7 +334,6 @@ compare_snapshots() {
   local identity_missing=0
   local uptime_status=blocked
   local liveness_status=ok
-  local liveness_failed=0
   local liveness_missing=0
   local modules_status=available
   local kernel_log_status=available
@@ -351,16 +381,11 @@ compare_snapshots() {
   for check in proc_uptime proc_meminfo proc_modules current_process; do
     before_value=$(check_status "$before_dir/liveness.tsv" "$check")
     after_value=$(check_status "$after_dir/liveness.tsv" "$check")
-    if [[ $after_value != ok ]]; then
-      liveness_failed=1
-    fi
-    if [[ $before_value != ok ]]; then
+    if [[ $before_value != ok || $after_value != ok ]]; then
       liveness_missing=1
     fi
   done
-  if (( liveness_failed )); then
-    liveness_status=failed
-  elif (( liveness_missing )); then
+  if (( liveness_missing )); then
     liveness_status=blocked
   fi
 
@@ -413,8 +438,7 @@ compare_snapshots() {
   fi
 
   if [[ $identity_status == changed ||
-        $uptime_status == not_increased ||
-        $liveness_status == failed ]]; then
+        $uptime_status == not_increased ]]; then
     automated_result=fail
   elif [[ $identity_status == blocked ||
           $uptime_status == blocked ||
@@ -441,17 +465,26 @@ compare_snapshots() {
     emit_value reviewer_required yes
   } > "$comparison_dir/comparison.tsv"
 
-  (
+  local manifest_tmp
+  manifest_tmp=$(mktemp -- "$bundle_dir/.manifest.sha256.tmp.XXXXXX")
+  if ! (
     cd -- "$bundle_dir"
     find before after comparison -type f -print0 |
       LC_ALL=C sort -z |
       xargs -0 sha256sum
-  ) > "$bundle_dir/manifest.sha256"
+  ) > "$manifest_tmp"; then
+    rm -f -- "$manifest_tmp"
+    return 2
+  fi
+  if ! mv -fT -- "$manifest_tmp" "$bundle_dir/manifest.sha256"; then
+    rm -f -- "$manifest_tmp"
+    return 2
+  fi
 
   local manifest_sha256
   manifest_sha256=$(sha256sum "$bundle_dir/manifest.sha256" | awk '{print $1}')
   printf 'automated_result\t%s\n' "$automated_result"
-  printf 'bundle_manifest\t%s\n' "$bundle_dir/manifest.sha256"
+  printf 'bundle_manifest\t%s\n' "$bundle_path/manifest.sha256"
   printf 'bundle_manifest_sha256\t%s\n' "$manifest_sha256"
 
   case "$automated_result" in

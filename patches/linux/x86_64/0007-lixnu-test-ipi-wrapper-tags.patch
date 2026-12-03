@@ -1,0 +1,63 @@
+From: liXNU disposable test fixture
+Subject: [PATCH] test: correlate tagged IPI callbacks with Linux wrappers
+
+--- a/arch/x86/kernel/lixnu_test_ipi_wrapper_audit.c
++++ b/arch/x86/kernel/lixnu_test_ipi_wrapper_audit.c
+@@ -4,0 +5 @@
++#include <linux/compiler.h>
+@@ -29,0 +31 @@
++	u32 active_tag;
+@@ -86,0 +89 @@
++	WRITE_ONCE(audit->active_tag, LIXNU_TEST_IPI_WRAPPER_TAG_NONE);
+@@ -118,0 +122 @@
++	WRITE_ONCE(audit->active_tag, LIXNU_TEST_IPI_WRAPPER_TAG_NONE);
+@@ -138,0 +143 @@
++	WRITE_ONCE(audit->active_tag, LIXNU_TEST_IPI_WRAPPER_TAG_NONE);
+@@ -147,0 +153 @@
++	event->tag = LIXNU_TEST_IPI_WRAPPER_TAG_NONE;
+@@ -151,0 +158,27 @@
++int lixnu_test_ipi_wrapper_audit_tag_current(unsigned int vector, u32 tag)
++{
++	struct lixnu_test_ipi_wrapper_cpu *audit =
++		this_cpu_ptr(&lixnu_test_ipi_wrapper_cpu);
++	struct lixnu_test_ipi_wrapper_event *event;
++	u32 index;
++
++	if (tag == LIXNU_TEST_IPI_WRAPPER_TAG_NONE)
++		return -EINVAL;
++	if (atomic_read_acquire(&audit->state) !=
++	    LIXNU_TEST_IPI_WRAPPER_ACTIVE)
++		return -ENOENT;
++
++	index = READ_ONCE(audit->active_index);
++	if (index >= LIXNU_TEST_IPI_WRAPPER_AUDIT_MAX_EVENTS)
++		return -EOVERFLOW;
++	event = &audit->report.events[index];
++	if (READ_ONCE(event->vector) != vector)
++		return -EXDEV;
++	if (READ_ONCE(audit->active_tag) != LIXNU_TEST_IPI_WRAPPER_TAG_NONE)
++		return -EALREADY;
++
++	WRITE_ONCE(audit->active_tag, tag);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(lixnu_test_ipi_wrapper_audit_tag_current);
++
+@@ -165,0 +199 @@
++		WRITE_ONCE(audit->active_tag, LIXNU_TEST_IPI_WRAPPER_TAG_NONE);
+@@ -172,0 +207 @@
++		WRITE_ONCE(audit->active_tag, LIXNU_TEST_IPI_WRAPPER_TAG_NONE);
+@@ -176,0 +212,2 @@
++	event->tag = READ_ONCE(audit->active_tag);
++	WRITE_ONCE(audit->active_tag, LIXNU_TEST_IPI_WRAPPER_TAG_NONE);
+--- a/include/linux/lixnu_test_ipi_wrapper_audit.h
++++ b/include/linux/lixnu_test_ipi_wrapper_audit.h
+@@ -8,0 +9,4 @@
++#define LIXNU_TEST_IPI_WRAPPER_TAG_NONE 0U
++#define LIXNU_TEST_IPI_WRAPPER_TAG_SINGLE_CALLBACK 1U
++#define LIXNU_TEST_IPI_WRAPPER_TAG_MANY_CALLBACK 2U
++
+@@ -33,0 +38 @@
++	u32 tag;
+@@ -51,0 +57 @@
++int lixnu_test_ipi_wrapper_audit_tag_current(unsigned int vector, u32 tag);

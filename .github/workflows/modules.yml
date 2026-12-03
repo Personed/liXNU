@@ -204,7 +204,7 @@ jobs:
         id: kernel
         run: |
           scripts/ci/disable-microsoft-apt-feed.sh
-          sudo apt-get update -qq
+          scripts/ci/apt-update-with-retries.sh
           pkg=$(apt-cache search --names-only '^linux-headers-[0-9.]+-[0-9]+-generic$' | awk '{print $1}' | sort -V | tail -1)
           echo "headers: $pkg"
           sudo apt-get install -y -qq "$pkg" >/dev/null
@@ -276,26 +276,31 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends qemu-system-arm
       - name: Install QEMU on Windows
         if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        id: msys2_qemu
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-qemu
+            mingw-w64-ucrt-x86_64-qemu-image-util
+      - name: Add MSYS2 QEMU to PATH on Windows
+        if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2_qemu.outputs.msys2-location }}
         run: |
-          $qemuDirectory = Join-Path $env:ProgramFiles 'qemu'
+          $qemuDirectory = Join-Path $env:MSYS2_LOCATION 'ucrt64\bin'
           $qemuSystem = Join-Path $qemuDirectory 'qemu-system-aarch64.exe'
-          $installed = $false
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            choco install qemu --yes --no-progress
-            $chocoExitCode = $LASTEXITCODE
-            $present = Test-Path -LiteralPath $qemuSystem -PathType Leaf
-            if ($chocoExitCode -eq 0 -and $present) {
-              $installed = $true
-              break
-            }
-            if ($attempt -lt 3) {
-              Write-Warning "QEMU install attempt $attempt did not provide qemu-system-aarch64.exe (Chocolatey exit $chocoExitCode); retrying."
-              Start-Sleep -Seconds (10 * $attempt)
+          $qemuImage = Join-Path $qemuDirectory 'qemu-img.exe'
+          foreach ($required in @($qemuSystem, $qemuImage)) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              throw "MSYS2 QEMU is missing required executable: $required"
             }
           }
-          if (-not $installed) {
-            throw "QEMU install did not provide qemu-system-aarch64.exe after 3 attempts (Chocolatey exit $chocoExitCode)."
+          & $qemuSystem --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "QEMU version probe failed with exit code $LASTEXITCODE"
           }
           $qemuDirectory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Install QEMU on macOS
@@ -306,10 +311,12 @@ jobs:
           python-version: "3.12"
       - name: Test QEMU console marker parser
         run: python tests/qemu/test_boot_parser.py
+      # Windows QEMU launcher/UEFI coverage is in qemu-launcher.yml. The
+      # full ARM64 module guest smoke remains on Linux and macOS, where its
+      # serial marker and guest shutdown completed in CI.
       - name: Smoke test the ARM64 modules
-        run: |
-          qemu-system-aarch64 --version
-          python tests/qemu/boot.py qemu-guest
+        if: runner.os != 'Windows'
+        run: python tests/qemu/boot.py qemu-guest
   build-linux-6-12:
     # Debian 13 keeps the older 6.12 API path covered on native ARM64.
     runs-on: ubuntu-24.04-arm

@@ -174,7 +174,7 @@ fi
 
 AMD_LOG="$STAGE/qemu-serial-amd-vendor.log"
 run_stub_vm tcg 'max,vendor=AuthenticAMD' "$AMD_LOG"
-grep -F 'xnu: pinned XNU source requires GenuineIntel; this CPU vendor is unsupported' "$AMD_LOG" >/dev/null || {
+grep -F 'xnu: pinned XNU source requires GenuineIntel; observed CPU vendor AuthenticAMD is unsupported' "$AMD_LOG" >/dev/null || {
   echo "AMD-vendor disposable VM did not report the pinned-source vendor refusal" >&2
   exit 1
 }

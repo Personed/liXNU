@@ -8,9 +8,8 @@ goes to, `link()` resolves and returns the bytes of each segment, its load comma
 import struct
 import uuid
 
-from macho import (HEADER, MH_MAGIC_64, MH_OBJECT, MH_KEXT_BUNDLE, CPU_TYPE_ARM64, LC_SEGMENT_64, LC_SYMTAB, LC_UUID,
-                   N_STAB, N_PEXT, N_TYPE, N_EXT, N_UNDF, N_ABS, N_SECT, NLIST, Fixup, Image, Section, Segment,
-                   align, name16)
+from macho import (HEADER, MH_MAGIC_64, MH_OBJECT, MH_KEXT_BUNDLE, CPU_TYPE_ARM64, LC_SYMTAB, LC_UUID,
+                   N_STAB, N_PEXT, N_TYPE, N_EXT, N_UNDF, N_ABS, N_SECT, Fixup, Image, Section, Segment, align)
 
 # where each section of an object goes in the kext: (segment, section)
 PLACEMENT = {

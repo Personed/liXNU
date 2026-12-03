@@ -62,7 +62,7 @@ The exact XNU/KDK pair for Tahoe 26.7.3 (25G342) must be supplied by the owner a
    and
    `sudo tests/x86_64/capture-physical-host-profile.sh at-boot > <bundle>/host-at-boot.tsv`.
    This helper is optional; the record schema has no dependency on it. If it is unavailable, attach equivalent raw reports and mark their source.
-   For a pre/post shutdown integrity sidecar, choose a fresh path outside the repository whose final directory does not yet exist. The sudo collector creates it as a root-owned directory with mode `0700`, verifies ownership and privacy, then pins it before writing. Use a new path for each attempt; pre-existing bundles must be root-owned and inaccessible by group/other users. The collector requires GNU-compatible `realpath -m`, `stat -c`, `sort -z`, `mktemp`, and `mv -T` options and checks these capabilities before capture:
+   For a pre/post shutdown integrity sidecar, choose a fresh path outside the repository whose final directory does not yet exist. The sudo collector creates it as a root-owned directory with mode `0700`, verifies ownership and privacy, then pins it before writing. Use a new path for each attempt; pre-existing bundles must be root-owned and inaccessible by group/other users. The collector requires GNU-compatible `realpath -m`, `stat -c`, `sort -z`, and `mv -T` options; it checks those capabilities and tests the exact `mktemp` template inside the private bundle, removing the probe before capture:
    ```sh
    BUNDLE=/path/to/private-evidence-bundle/host-integrity
    sudo bash tests/x86_64/capture-physical-host-integrity.sh before "$BUNDLE"

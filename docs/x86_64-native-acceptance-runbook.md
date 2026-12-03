@@ -47,7 +47,7 @@ dates or outside the UTC day-end instant.
 
 ## Evidence handling
 
-Keep OS images, firmware, Apple artifacts, secrets, and raw machine-unique identifiers out of Git and public logs. Store evidence in an access-controlled bundle outside the source tree. The JSON record should contain only pseudonymous machine aliases, evidence URIs or bundle-relative paths, and SHA-256 values. Hash every profile, log, build manifest, source/artifact reference, and independent confirmation before attaching it.
+Keep OS images, firmware, Apple artifacts, secrets, and raw machine-unique identifiers out of Git and public logs. Store evidence in an access-controlled bundle outside the source tree. The JSON record should contain only pseudonymous machine aliases, evidence URIs or bundle-relative paths, and SHA-256 values. Hash every profile, log, build manifest, source/artifact reference, and independent confirmation before attaching it. The host-integrity collector writes only to this private bundle, but its kernel log and capture errors may include device details; keep raw output access-controlled and never commit it.
 
 A status stays `pending` until its required evidence exists and its SHA-256 reference is recorded. The schema rejects non-pending stage/profile/review results without evidence. An overall run `pass` additionally requires a non-empty machine alias/model/family/model-number/stepping/microcode; measured socket/core/thread/logical-CPU topology; external physical confirmation and independent review; both timestamped host profiles and recorded CPU assignment, including per-worker affinity evidence plus an independent cross-check that worker affinities match selected CPUs and the per-CPU feature profile; complete Linux distribution, running release/build, source/header/config, compiler, Kbuild, and page-size provenance with matching config and hashed build evidence; named and hashed FKI, XNU-module, and machine-layer artifacts with manifests; measured installed RAM, before/boot `MemTotal` and `MemAvailable`, firmware reservations, FKI carve-out ownership, and XNU-managed memory, each with evidence; the owner-supplied verified Tahoe 26.7.3 (25G342) XNU/KDK pair; and all five acceptance stages passing with evidence. A hash proves byte identity only; it does not prove that a host is physical or that a claimed event occurred.
 
@@ -62,6 +62,14 @@ The exact XNU/KDK pair for Tahoe 26.7.3 (25G342) must be supplied by the owner a
    and
    `sudo tests/x86_64/capture-physical-host-profile.sh at-boot > <bundle>/host-at-boot.tsv`.
    This helper is optional; the record schema has no dependency on it. If it is unavailable, attach equivalent raw reports and mark their source.
+   For a pre/post shutdown integrity sidecar, choose a fresh path outside the repository whose final directory does not yet exist. The sudo collector creates it as a root-owned directory with mode `0700`, verifies ownership and privacy, then pins it before writing. Use a new path for each attempt; pre-existing bundles must be root-owned and inaccessible by group/other users. The collector requires GNU-compatible `realpath -m`, `stat -c`, `sort -z`, and `mv -T` options; it checks those capabilities and tests the exact `mktemp` template inside the private bundle, removing the probe before capture:
+   ```sh
+   BUNDLE=/path/to/private-evidence-bundle/host-integrity
+   sudo bash tests/x86_64/capture-physical-host-integrity.sh before "$BUNDLE"
+   # Run one native hosted-XNU attempt and preserve its console output separately.
+   sudo bash tests/x86_64/capture-physical-host-integrity.sh after "$BUNDLE"
+   ```
+   The collector snapshots kernel identity/config hash, boot-ID hash, validated numeric uptime, taint state, module inventory, kernel log, and basic Linux liveness. It writes `before/`, `after/`, `comparison/`, and a top-level `manifest.sha256`; save the printed hash of that manifest as a private evidence reference. It writes only to the supplied bundle, refuses paths inside the repository, and rejects a non-empty bundle for `before` so existing files are never overwritten. Run `before` only once per bundle; if its `capture_status` is not `complete`, do not start the guest and use a fresh path for another attempt. `after` emits `automated_result=fail` for changed kernel/config/boot identity or non-increasing measured uptime, `blocked` for unavailable required captures (including liveness probes), an empty kernel journal, or invalid uptime, and `review_required` for complete captures; `review_required` and a zero exit status are not an acceptance pass.
 4. Record the exact Linux distribution, running release/build string, kernel source and headers revisions/hashes, running `.config` source/hash, page size, compiler identity/version, Kbuild version, and build manifest. A release string alone does not identify the kernel build used for FKI/XNU.
 5. Record the Tahoe target as **26.7.3 (25G342)** and identify the exact XNU source revision/tree plus the user-supplied kernel artifact by SHA-256. Record FKI, XNU module, and machine-layer source commits, artifact hashes, and build manifests. Keep the artifact bytes out of this repository.
 6. Record installed RAM with its evidence source; `MemTotal` and `MemAvailable` before preparation and at the native boot boundary; memory-limit boot arguments and firmware reservations; and the FKI carve-out's physical range, size, ownership, and XNU-managed memory. Do not infer installed RAM from Linux-visible memory.
@@ -77,6 +85,10 @@ Mark these stages separately, with timestamped evidence for each:
 3. `guest_initiated_shutdown`: evidence that the hosted macOS/XNU guest initiated shutdown, and the observed request/result.
 4. `module_unload`: XNU unloaded before FKI, with both outcomes recorded.
 5. `post_run_linux_host_integrity`: Linux remained usable after shutdown; compare pre/post kernel identity and host-state checks, record unexpected kernel messages or failures, and retain the evidence.
+
+For `post_run_linux_host_integrity`, require the `after` sidecar. An independent reviewer must inspect `kernel-log.diff` and `modules.diff`, confirm stable kernel/boot identity, increasing uptime, and passing liveness probes, then correlate module changes with the `module_unload` stage. Review systemd-state or taint changes and every new kernel-log error; unexplained changes keep the stage from passing. If the host becomes unreachable, mark `fail` only with independent evidence of that event; otherwise leave the stage pending or blocked. Reference the top-level `manifest.sha256` and its printed SHA-256 with `kind: host_integrity`. The collector never emits `pass`.
+
+The sidecar compares point-in-time snapshots; it does not prove continuous kernel-log coverage or detect transient module changes. The reviewer must confirm the selected log source spans the full before/after interval and check for truncation, ring-buffer overflow, journal retention gaps, or other coverage loss. If log coverage is uncertain, leave the stage `blocked` or `pending` until independent continuous log evidence covers the attempt; missing coverage is not evidence of no errors. The collector also does not prove a hosted-XNU attempt occurred between captures. Correlate bundle timestamps with separate `hosted_xnu_boot_marker`, `guest_initiated_shutdown`, and `module_unload` evidence from the same run; without those artifacts, those stages remain pending even when the sidecar reports `review_required`.
 
 Do not mark the overall record `pass` unless all five stages pass, a separate reviewer verifies the evidence, and external physical confirmation is attached. A failed, blocked, or missing stage is not an acceptance pass. GitHub Actions, QEMU TCG, QEMU/KVM, and other virtualized or emulated runs may validate build/tooling paths, but they cannot satisfy physical acceptance stages, independent physical confirmation, or CPU/RAM/Linux-kernel floor comparisons.
 
@@ -98,3 +110,29 @@ For RAM measurements, record installed bytes, Linux `MemTotal` and `MemAvailable
 Do not establish a floor from build failure, crash, hang, unrelated failure, the fail-closed stub's refusal, or any VM/QEMU result. A lower run must reach the declared native runtime gate and include a `stage_log` evidence reference for that rejection; its expected and observed gates must match. The schema rejects a build-failure, crash/hang, or unrelated-failure status as a lower runtime-gate rejection. If any pairing check or measurement is missing, set the assessment to `not_established` or leave it `pending`; do not infer a threshold. If only some measurements are available, keep the assessment `pending` or set it to `not_established` and retain the available structured data in `comparison`: include `resource_dimension` and each available upper/lower measurement. Every included measurement still needs its evidence. An `established` assessment requires both measurements and a confirmed pair review. Do not infer a threshold from partial data.
 
 This template contains no hardware run. It does not enable x86_64 execution or make a support claim.
+
+## Validate the paired Intel/AMD campaign
+
+After creating and reviewing one record for each physical vendor, run the
+campaign validator with both JSON files. The argument order does not matter:
+
+    python3 scripts/x86_64/validate_native_acceptance_campaign.py \
+      /private-bundle/intel/native-acceptance-record.json \
+      /private-bundle/amd/native-acceptance-record.json
+
+The command first runs the schema validator on each record. It then requires
+the same non-empty campaign ID, distinct record IDs and machine aliases, one
+Intel and one AMD machine, independent physical confirmation and record review,
+owner-supplied verified Tahoe 26.7.3 (25G342) source/KDK provenance, all five
+acceptance stages marked pass, and established CPU, RAM, and Linux-kernel
+floors with confirmed vendor-matched independent pair reviews. Any incomplete
+or mismatched condition blocks the campaign.
+
+An exit code of zero means only that the declared fields form a structurally
+complete pair for independent review. The command does not dereference evidence
+URIs, verify evidence hashes against the referenced bytes, prove that hardware
+is physical, or authenticate that an event occurred. The independent reviewer
+must still compare the referenced source, run, floor-measurement, and shutdown
+artifacts. This check never enables the x86 runtime or approves a support
+claim; the runtime remains experimental and fail-closed until source
+provenance and both physical acceptance gates are independently accepted.

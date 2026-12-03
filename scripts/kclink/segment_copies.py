@@ -25,6 +25,8 @@ def check_kernel_segment_copies(segments, kernel, collection, header):
             raise ValueError(f'{segment.name}: collection range {dest_start:#x}-{dest_end:#x} is outside the output')
         mapped.append((segment, source_start, source_end, dest_start, dest_end))
 
+    # Compare the validated ranges without copying whole segments into temporary buffers.
+    source = memoryview(kernel)
     overlaps = []
     for index, first in enumerate(mapped):
         a, a_file, _, a_dest, a_end = first
@@ -33,14 +35,13 @@ def check_kernel_segment_copies(segments, kernel, collection, header):
             start, end = max(a_dest, b_dest), min(a_end, b_end)
             if start >= end:
                 continue
-            a_bytes = kernel[a_file + start - a_dest:a_file + end - a_dest]
-            b_bytes = kernel[b_file + start - b_dest:b_file + end - b_dest]
-            if a_bytes != b_bytes:
+            b_bytes = source[b_file + start - b_dest:b_file + end - b_dest]
+            if not kernel.startswith(b_bytes, a_file + start - a_dest, a_file + end - a_dest):
                 raise ValueError(f'{a.name} and {b.name}: conflicting file-backed overlap at {start:#x}-{end:#x}')
             overlaps.append((a.name, b.name, start, end))
 
     for segment, source_start, source_end, dest_start, dest_end in mapped:
-        if collection[dest_start:dest_end] != kernel[source_start:source_end]:
+        if not collection.startswith(source[source_start:source_end], dest_start, dest_end):
             raise ValueError(f'{segment.name}: copied bytes were overwritten at {dest_start:#x}-{dest_end:#x}')
 
     ranges = [(s.name, s.vmaddr, s.vmsize, s.fileoff, s.filesize, d0, d1)

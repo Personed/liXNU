@@ -194,9 +194,10 @@ def qemu_image_path(filename, relative_to):
         filename = filename[5:]
 
     colon = filename.find(":")
-    separators = [
-        index for index in (filename.find("/"), filename.find("\\")) if index >= 0
-    ]
+    separators = [filename.find("/")]
+    if os.name == "nt":
+        separators.append(filename.find("\\"))
+    separators = [index for index in separators if index >= 0]
     first_separator = min(separators, default=len(filename))
     windows_drive = (
         os.name == "nt"

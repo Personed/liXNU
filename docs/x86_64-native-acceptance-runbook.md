@@ -1,11 +1,49 @@
-# Native x86_64 hosted-XNU acceptance records (v1.1)
+# Native x86_64 hosted-XNU acceptance records (v1.2)
 
 This record captures one **physical Linux x86_64 machine** and one acceptance run. Create a separate record for each physical Intel and AMD machine; do not combine vendors or machines into one record. The campaign ID may link the pair. x86_64 stays experimental and fail-closed until the native route is implemented and accepted.
 
 - Schema: [x86_64-native-acceptance-record-v1.schema.json](x86_64-native-acceptance-record-v1.schema.json)
-- Copy this template once per machine: [x86_64-native-acceptance-record-v1.template.json](x86_64-native-acceptance-record-v1.template.json) (schema version 1.1).
+- Copy this template once per machine: [x86_64-native-acceptance-record-v1.template.json](x86_64-native-acceptance-record-v1.template.json) (schema version 1.2).
 
-Use a JSON Schema validator with date-time format assertion enabled. In the 2020-12 dialect, `format` may be annotation-only; the schema also requires UTC timestamps ending in `Z`.
+Validate a record with the repository command below. It uses Draft 2020-12
+with JSON Schema format checking enabled, including `date-time` assertions.
+The validator is read-only and checks structure and declared formats only; it
+does not verify that evidence exists, that a machine is physical, or that an
+event occurred.
+
+The validator requires a `jsonschema` version that exports
+`Draft202012Validator` (the package must support Draft 2020-12). Debian or
+Ubuntu's `python3-jsonschema` package works when it provides that API; Ubuntu
+22.04 ships version 3.2.0, which is too old. The command distinguishes an
+absent package from an installed version that lacks Draft 2020-12 support.
+
+On a system with a compatible package, run:
+
+```sh
+python3 scripts/x86_64/validate_native_acceptance_record.py \
+  /path/to/private-evidence-bundle/native-acceptance-record.json
+```
+
+For an older distribution package, use a virtual environment so the validator
+does not replace system Python packages. Install `python3-venv` if needed, then
+install a compatible `jsonschema` release in a separate environment:
+
+```sh
+python3 -m venv "$HOME/.local/share/venvs/lixnu-native-record"
+"$HOME/.local/share/venvs/lixnu-native-record/bin/python" -m pip install \
+  'jsonschema>=4.18,<5'
+"$HOME/.local/share/venvs/lixnu-native-record/bin/python" \
+  scripts/x86_64/validate_native_acceptance_record.py \
+  /path/to/private-evidence-bundle/native-acceptance-record.json
+```
+
+The schema also requires UTC timestamps ending in `Z`. Keep the record and
+evidence bundle outside the repository. The fallback `date-time` checker
+accepts RFC 3339 numeric offsets where the schema permits them; fields named
+`captured_at_utc` have a separate schema rule requiring `Z`. The fallback
+recognizes positive leap seconds announced through `2016-12-31`; update its
+date table if a later leap second is announced. It rejects `:60` on other
+dates or outside the UTC day-end instant.
 
 ## Evidence handling
 
@@ -17,7 +55,7 @@ The exact XNU/KDK pair for Tahoe 26.7.3 (25G342) must be supplied by the owner a
 
 ## Prepare one record per machine
 
-1. Copy the template into the private evidence bundle. Set a unique `record_id`, a shared `campaign_id`, the `vendor` (`intel` or `amd`), and a pseudonymous `asset_alias`. Record model, family, model number, stepping, microcode, and socket/core/thread/logical-CPU topology without serial numbers. The template defaults to `intel`; for AMD records, change the machine vendor and the vendor on every upper/lower floor reference and measurement to `amd`.
+1. Copy the template into the private evidence bundle. Set a unique `record_id`, a shared `campaign_id`, the `vendor` (`intel` or `amd`), and a pseudonymous `asset_alias`. Record model, family, model number, stepping, microcode, and socket/core/thread/logical-CPU topology without serial numbers. The template defaults to `intel`; for AMD records, set `machine.vendor` to `amd` and change every upper/lower floor reference, `pair_review.vendor`, and CPU floor measurement to `amd`. Schema v1.2 enforces this vendor match.
 2. Obtain an **external confirmation** that this exact machine is physical from someone independent of the run executor. Record the verifier's role, method, and a hash-addressed confirmation artifact. A clear `systemd-detect-virt` result or the host-profile collector's output is advisory and does not establish physicality.
 3. Capture a host profile before artifact preparation and again at the native boot boundary. Preserve the collector's per-logical-CPU `cpu_record` rows, flags, and topology values. If the collector from PR #425 is available, it may be used:
    `sudo tests/x86_64/capture-physical-host-profile.sh before-artifact > <bundle>/host-before.tsv`
@@ -44,16 +82,16 @@ Do not mark the overall record `pass` unless all five stages pass, a separate re
 
 ## Establish a resource floor
 
-Keep CPU, RAM, and Linux-kernel floors separate, and establish each independently for Intel and AMD. A run-level pass never establishes a resource floor. The v1.1 schema requires each established assessment to identify:
+Keep CPU, RAM, and Linux-kernel floors separate, and establish each independently for Intel and AMD. A run-level pass never establishes a resource floor. The v1.2 schema requires each established assessment to identify:
 
 - hash-addressed upper and lower physical run records from the same CPU vendor;
 - the upper record's complete native-route pass and the lower record's rejection at the expected runtime compatibility/resource gate;
 - structured upper/lower measurements for the specific resource dimension;
 - a hash-addressed independent review confirming record identity, physical status, matching vendor, that only the declared dimension changed, and that the observed lower gate matches the expected gate.
 
-The schema requires the declared vendors on the upper record, lower record, and pair review to match, but it cannot dereference record URIs or verify their contents. The independent reviewer must compare each record's ID and SHA-256 with the attached records, verify both physical confirmations and the matching vendor, compare all non-varied inputs, confirm that exactly the declared dimension differs, and confirm the expected and observed gate are identical. Record the reviewer's role and attach a hash-addressed comparison report that names both record IDs and hashes.
+Schema v1.2 requires the upper and lower record references, pair-review vendor, and any CPU floor measurements to match `machine.vendor`. It cannot dereference record URIs or verify their contents. The independent reviewer must compare each record's ID and SHA-256 with the attached records, verify both physical confirmations and the matching vendor, compare all non-varied inputs, confirm that exactly the declared dimension differs, and confirm the expected and observed gate are identical. Record the reviewer's role and attach a hash-addressed comparison report that names both record IDs and hashes.
 
-For CPU measurements, record model, family, model number, stepping, microcode, socket/core/thread/logical-CPU topology, a hash-addressed per-logical-CPU feature matrix, the selected logical CPUs, and effective affinity evidence for every worker. The host-profile evidence must preserve each `cpu_record` and the topology fields emitted by the collector. The independent affinity review must confirm that selected CPU IDs exist in the profile and each worker's effective affinity matches the recorded assignment.
+For CPU measurements, record model, family, model number, stepping, microcode, socket/core/`threads_per_core`/logical-CPU topology, a hash-addressed per-logical-CPU feature matrix, the selected logical CPUs, and effective affinity evidence for every worker. The host-profile evidence must preserve each `cpu_record` and the topology fields emitted by the collector. The independent affinity review must confirm that selected CPU IDs exist in the profile and each worker's effective affinity matches the recorded assignment.
 
 For RAM measurements, record installed bytes, Linux `MemTotal` and `MemAvailable` at native boot, firmware reservations, FKI carve-out size, and XNU-managed memory. For Linux-kernel measurements, record distribution, release/build string, source revision, headers release/hash, running-kernel config hash and match result, page size, compiler, and Kbuild version. Include evidence for each upper and lower measurement.
 

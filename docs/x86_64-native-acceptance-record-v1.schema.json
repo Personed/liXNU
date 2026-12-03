@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Personed/liXNU/blob/main/docs/x86_64-native-acceptance-record-v1.schema.json",
-  "title": "liXNU native x86_64 hosted-XNU acceptance record, version 1.1",
-  "description": "One physical Linux x86_64 acceptance run for exactly one Intel or AMD machine. Every non-pending status requires SHA-256-addressed evidence. This schema does not itself verify evidence or establish support. A run-level pass does not establish CPU, RAM, or Linux-kernel floors; each floor assessment is separate.",
+  "title": "liXNU native x86_64 hosted-XNU acceptance record, version 1.2",
+  "description": "One physical Linux x86_64 acceptance run for exactly one Intel or AMD machine. Every non-pending status requires SHA-256-addressed evidence. This schema does not itself verify evidence or establish support. A run-level pass does not establish CPU, RAM, or Linux-kernel floors; each floor assessment is separate. Floor records and CPU measurements must match the machine vendor.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -25,7 +25,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "1.1"
+      "const": "1.2"
     },
     "campaign_id": {
       "type": "string",
@@ -1594,6 +1594,262 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "machine": {
+            "properties": {
+              "vendor": {
+                "const": "intel"
+              }
+            },
+            "required": [
+              "vendor"
+            ]
+          }
+        },
+        "required": [
+          "machine"
+        ]
+      },
+      "then": {
+        "properties": {
+          "floor_assessments": {
+            "properties": {
+              "cpu": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      },
+                      "upper_measurement": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      },
+                      "lower_measurement": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "ram": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "linux_kernel": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "intel"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "intel"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "machine": {
+            "properties": {
+              "vendor": {
+                "const": "amd"
+              }
+            },
+            "required": [
+              "vendor"
+            ]
+          }
+        },
+        "required": [
+          "machine"
+        ]
+      },
+      "then": {
+        "properties": {
+          "floor_assessments": {
+            "properties": {
+              "cpu": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      },
+                      "upper_measurement": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      },
+                      "lower_measurement": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "ram": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "linux_kernel": {
+                "properties": {
+                  "upper_passing_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "lower_rejected_record": {
+                    "properties": {
+                      "vendor": {
+                        "const": "amd"
+                      }
+                    }
+                  },
+                  "comparison": {
+                    "properties": {
+                      "pair_review": {
+                        "properties": {
+                          "vendor": {
+                            "const": "amd"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -2297,6 +2553,7 @@
         "microcode",
         "socket_count",
         "physical_core_count",
+        "threads_per_core",
         "logical_cpu_count",
         "per_cpu_feature_matrix",
         "selected_logical_cpus",
@@ -2367,6 +2624,11 @@
           "items": {
             "$ref": "#/$defs/evidenceRef"
           }
+        },
+        "threads_per_core": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Measured hardware threads per physical CPU core."
         }
       }
     },

@@ -79,10 +79,16 @@ wrapper call. Before implementation acceptance, a bridge-specific build and
 run must emit its own source/patch/config hashes, `CONFIG_NOINSTR_VALIDATION`,
 and the runtime `SMAP`, `FENCE_SWAPGS_KERNEL`, and `CALL_DEPTH` gates. It
 must also show the linked assembly expansion, check AC=0 and DF=0 before
-Linux C, and prove that call-depth, lockdep, RCU, IRQ, and preemption state
-return to their measured baselines. The #422 run `46828380709` is marker
-only and supplies none of this bridge-specific runtime or disassembly
-evidence.
+Linux C, and prove that lockdep, RCU, IRQ, and preemption state return to
+their measured baselines. When both the
+`CONFIG_MITIGATION_CALL_DEPTH_TRACKING` and runtime
+`X86_FEATURE_CALL_DEPTH` gates are active, compare `pcpu_hot.call_depth`
+with the transition predicted by the pinned source and final disassembly at
+worker baseline, after the entry transform, after wrapper return, and after
+resumption in Linux; do not require the original baseline after the artificial
+return. A same-profile native CPL0 IPI is a useful control. The #422 run
+`46828380709` is marker only and supplies none of this bridge-specific
+runtime or disassembly evidence.
 
 The bridge must reject startup if any assertion fails. The point of this
 profile is to make one test path reviewable; it does not cover PCID-enabled operation, PTI enabled at runtime,

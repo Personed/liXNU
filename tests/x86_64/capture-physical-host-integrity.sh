@@ -332,6 +332,7 @@ compare_snapshots() {
   local identity_status=unchanged
   local identity_changed=0
   local identity_missing=0
+  local capture_status=complete
   local uptime_status=blocked
   local liveness_status=ok
   local liveness_missing=0
@@ -365,6 +366,11 @@ compare_snapshots() {
     identity_status=changed
   elif (( identity_missing )); then
     identity_status=blocked
+  fi
+
+  if [[ $(snapshot_status "$before_dir" capture_status) != complete ||
+        $(snapshot_status "$after_dir" capture_status) != complete ]]; then
+    capture_status=blocked
   fi
 
   before_value=$(snapshot_status "$before_dir" uptime_seconds)
@@ -440,11 +446,13 @@ compare_snapshots() {
   if [[ $identity_status == changed ||
         $uptime_status == not_increased ]]; then
     automated_result=fail
-  elif [[ $identity_status == blocked ||
+  elif [[ $capture_status != complete ||
+          $identity_status == blocked ||
           $uptime_status == blocked ||
           $liveness_status == blocked ||
           $modules_status != available ||
           $module_delta_status == unavailable ||
+          $kernel_taint_status == unavailable ||
           $kernel_log_status != available ||
           $kernel_log_delta_status == unavailable ]]; then
     automated_result=blocked
@@ -453,6 +461,7 @@ compare_snapshots() {
   {
     printf 'field\tvalue\n'
     emit_value kernel_identity_status "$identity_status"
+    emit_value capture_status "$capture_status"
     emit_value uptime_status "$uptime_status"
     emit_value liveness_status "$liveness_status"
     emit_value module_inventory_status "$modules_status"

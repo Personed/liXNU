@@ -28,9 +28,8 @@ done
 if ! realpath -m -- . >/dev/null 2>&1 ||
    ! stat -c '%a' . >/dev/null 2>&1 ||
    ! sort -z </dev/null >/dev/null 2>&1 ||
-   ! mktemp --version >/dev/null 2>&1 ||
    ! LC_ALL=C mv --help 2>&1 | awk '/--no-target-directory/ { found = 1 } END { exit !found }'; then
-  echo "this collector requires GNU-compatible realpath -m, stat -c, sort -z, mktemp, and mv -T" >&2
+  echo "this collector requires GNU-compatible realpath -m, stat -c, sort -z, and mv -T" >&2
   exit 1
 fi
 
@@ -74,6 +73,25 @@ if (( (8#$bundle_mode & 077) != 0 )); then
   exit 2
 fi
 bundle_dir=.
+
+mktemp_probe=
+cleanup_mktemp_probe() {
+  if [[ -n $mktemp_probe ]]; then
+    rm -f -- "$mktemp_probe"
+  fi
+}
+trap cleanup_mktemp_probe EXIT
+if ! mktemp_probe=$(mktemp -- "$bundle_dir/.mktemp-preflight.XXXXXX"); then
+  echo "mktemp does not support the private bundle template syntax" >&2
+  exit 1
+fi
+if [[ ! -f $mktemp_probe || -L $mktemp_probe ]]; then
+  echo "mktemp did not create a regular private probe file" >&2
+  exit 1
+fi
+rm -f -- "$mktemp_probe"
+mktemp_probe=
+trap - EXIT
 
 if [[ $phase == before ]]; then
   if [[ -n $(find "$bundle_dir" -mindepth 1 -maxdepth 1 -print -quit) ]]; then

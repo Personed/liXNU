@@ -119,6 +119,16 @@ def choose_display_backend(qemu, host, requested=None):
 
 def build_command(args):
     network = "user,id=net0"
+    serial_log = getattr(args, "serial_log", None)
+    if serial_log:
+        serial_options = [
+            "-chardev",
+            f"file,id=serial0,path={str(serial_log).replace(',', ',,')}",
+            "-serial",
+            "chardev:serial0",
+        ]
+    else:
+        serial_options = ["-serial", "mon:stdio"]
     if args.ssh_port:
         network += f",hostfwd=tcp:127.0.0.1:{args.ssh_port}-:22"
     command = [
@@ -129,7 +139,7 @@ def build_command(args):
         "-smp", str(args.cpus),
         "-m", str(args.memory),
         "-nodefaults",
-        "-serial", "mon:stdio",
+        *serial_options,
         "-drive", drive(args.firmware_code, "if=pflash,format=raw,readonly=on"),
         "-drive", drive(args.firmware_vars, "if=pflash,format=raw"),
         "-drive", drive(args.disk, f"if=none,id=linux,format={args.disk_format}"),
@@ -164,6 +174,19 @@ def build_command(args):
     return command
 
 
+
+def paths_refer_to_same_file(path, other):
+    try:
+        if path.samefile(other):
+            return True
+    except FileNotFoundError:
+        pass
+    return (
+        os.path.normcase(str(path.resolve(strict=False)))
+        == os.path.normcase(str(other.resolve(strict=False)))
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("disk", type=existing_file, help="ARM64 Linux VM disk")
@@ -180,6 +203,7 @@ def main():
         help="force a graphical backend instead of selecting the host default",
     )
     parser.add_argument("--window-title", help="set the QEMU window title (requires --graphical)")
+    parser.add_argument("--serial-log", help="write guest UART output to a file instead of multiplexed stdio")
     parser.add_argument("--qemu", default="qemu-system-aarch64", help="path to the QEMU executable")
     args = parser.parse_args()
     if args.window_title and not args.graphical:
@@ -195,6 +219,18 @@ def main():
     for index, path in enumerate(files):
         if any(path.samefile(other) for other in files[:index]):
             parser.error("the disk, firmware images and installer must be separate files")
+
+    if args.serial_log:
+        serial_log = Path(args.serial_log)
+        try:
+            if serial_log.is_dir():
+                parser.error("--serial-log must name a file, not a directory")
+            if any(paths_refer_to_same_file(serial_log, path) for path in files):
+                parser.error(
+                    "--serial-log must not refer to the disk, firmware images, or installer"
+                )
+        except (OSError, RuntimeError) as error:
+            parser.error(f"cannot safely validate --serial-log destination: {error}")
 
     try:
         command = build_command(args)

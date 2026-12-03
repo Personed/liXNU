@@ -11,6 +11,7 @@ concurrency:
 jobs:
   launcher:
     runs-on: ${{ matrix.host }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -22,17 +23,19 @@ jobs:
           python-version: "3.12"
       - name: Test platform launch options
         run: python tests/qemu/test_launcher.py
-      - name: Test Windows cleanup and SDL window title parsing
+      - name: Test UEFI launcher helpers
         run: >-
           python tests/qemu/test_uefi_launch.py
           UefiLaunchTest.test_windows_cleanup_kills_launcher_when_taskkill_times_out
           UefiLaunchTest.test_windows_cleanup_falls_back_when_taskkill_cannot_start
           UefiLaunchTest.test_sdl_window_title_suffix_is_normalized
+          UefiLaunchTest.test_windows_firmware_discovery_uses_qemu_install_data_dir
+          UefiLaunchTest.test_firmware_discovery_timeout_is_reported
       - name: Install QEMU on Linux
         if: runner.os == 'Linux'
         run: |
           scripts/ci/disable-microsoft-apt-feed.sh
-          sudo apt-get update
+          scripts/ci/apt-update-with-retries.sh
           sudo apt-get install --yes qemu-system-arm qemu-efi-aarch64 qemu-utils
       - name: Install QEMU on Windows
         if: runner.os == 'Windows'
@@ -67,6 +70,7 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install qemu
       - name: Start an ARM64 guest through UEFI
+        timeout-minutes: 5
         env:
           QEMU_TEST_REQUIRED: "1"
         run: python tests/qemu/test_uefi_launch.py UefiLaunchTest.test_launcher_starts_headless_uefi_guest
@@ -84,7 +88,7 @@ jobs:
       - name: Install QEMU and ARM64 UEFI firmware
         run: |
           scripts/ci/disable-microsoft-apt-feed.sh
-          sudo apt-get update
+          scripts/ci/apt-update-with-retries.sh
           sudo apt-get install --yes qemu-system-arm qemu-efi-aarch64 qemu-utils qemu-system-gui xvfb x11-utils
       - name: Start the graphical ARM64 guest through ${{ matrix.display_backend }}
         env:

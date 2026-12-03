@@ -1,0 +1,301 @@
+diff --git a/arch/x86/Kconfig b/arch/x86/Kconfig
+index 7b9a7e8..efbdbaa 100644
+--- a/arch/x86/Kconfig
++++ b/arch/x86/Kconfig
+@@ -39,0 +40,9 @@
++config LIXNU_TEST_IPI_WRAPPER_AUDIT
++	bool "Disposable Linux call-function IPI wrapper audit"
++	depends on X86_64 && SMP && MODULES
++	default n
++	help
++	  Add opt-in snapshots at the real Linux call-function system-vector
++	  wrapper boundaries. This is for disposable test kernels only and does
++	  not validate an external interrupt bridge or another operating system.
++
+diff --git a/arch/x86/include/asm/idtentry.h b/arch/x86/include/asm/idtentry.h
+index ad5c68f..84f68be 100644
+--- a/arch/x86/include/asm/idtentry.h
++++ b/arch/x86/include/asm/idtentry.h
+@@ -12,0 +13,19 @@
++#ifdef CONFIG_LIXNU_TEST_IPI_WRAPPER_AUDIT
++#include <linux/lixnu_test_ipi_wrapper_audit.h>
++#include <asm/irq_vectors.h>
++#define LIXNU_TEST_IPI_WRAPPER_AUDIT_ENTER(func) do { \
++	if (__builtin_strcmp(#func, "sysvec_call_function") == 0) \
++		lixnu_test_ipi_wrapper_audit_enter(CALL_FUNCTION_VECTOR); \
++	else if (__builtin_strcmp(#func, "sysvec_call_function_single") == 0) \
++		lixnu_test_ipi_wrapper_audit_enter(CALL_FUNCTION_SINGLE_VECTOR); \
++} while (0)
++#define LIXNU_TEST_IPI_WRAPPER_AUDIT_EXIT(func) do { \
++	if (__builtin_strcmp(#func, "sysvec_call_function") == 0) \
++		lixnu_test_ipi_wrapper_audit_exit(CALL_FUNCTION_VECTOR); \
++	else if (__builtin_strcmp(#func, "sysvec_call_function_single") == 0) \
++		lixnu_test_ipi_wrapper_audit_exit(CALL_FUNCTION_SINGLE_VECTOR); \
++} while (0)
++#else
++#define LIXNU_TEST_IPI_WRAPPER_AUDIT_ENTER(func) do { } while (0)
++#define LIXNU_TEST_IPI_WRAPPER_AUDIT_EXIT(func) do { } while (0)
++#endif
+@@ -261,0 +262,1 @@
++	LIXNU_TEST_IPI_WRAPPER_AUDIT_ENTER(func);		\
+@@ -262,0 +264,1 @@
++	LIXNU_TEST_IPI_WRAPPER_AUDIT_EXIT(func);		\
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+index f791898..6449492 100644
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -54,6 +54,7 @@ obj-y			+= process_$(BITS).o signal.o signal_$(BITS).o
+ obj-y			+= traps.o idt.o irq.o irq_$(BITS).o dumpstack_$(BITS).o
+ obj-y			+= time.o ioport.o dumpstack.o nmi.o
+ obj-$(CONFIG_X86_FRED)	+= fred.o
++obj-$(CONFIG_LIXNU_TEST_IPI_WRAPPER_AUDIT) += lixnu_test_ipi_wrapper_audit.o
+ obj-$(CONFIG_MODIFY_LDT_SYSCALL)	+= ldt.o
+ obj-$(CONFIG_X86_KERNEL_IBT)		+= ibt_selftest.o
+ obj-y			+= setup.o x86_init.o i8259.o irqinit.o
+diff --git a/arch/x86/kernel/lixnu_test_ipi_wrapper_audit.c b/arch/x86/kernel/lixnu_test_ipi_wrapper_audit.c
+new file mode 100644
+index 0000000..bbd2359
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_test_ipi_wrapper_audit.c
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: GPL-2.0
++/* Disposable Linux-only observer for the x86 call-function IDT wrappers. */
++#include <linux/atomic.h>
++#include <linux/cpu.h>
++#include <linux/errno.h>
++#include <linux/export.h>
++#include <linux/interrupt.h>
++#include <linux/irqflags.h>
++#include <linux/lixnu_test_ipi_wrapper_audit.h>
++#include <linux/percpu.h>
++#include <linux/preempt.h>
++#include <linux/rcupdate.h>
++#include <linux/sched.h>
++#include <linux/string.h>
++
++#include <asm/current.h>
++#include <asm/irq_stack.h>
++#include <asm/processor.h>
++
++enum lixnu_test_ipi_wrapper_state {
++	LIXNU_TEST_IPI_WRAPPER_DISABLED,
++	LIXNU_TEST_IPI_WRAPPER_ARMING,
++	LIXNU_TEST_IPI_WRAPPER_ARMED,
++	LIXNU_TEST_IPI_WRAPPER_ACTIVE,
++};
++
++struct lixnu_test_ipi_wrapper_cpu {
++	atomic_t state;
++	u32 active_index;
++	struct lixnu_test_ipi_wrapper_report report;
++};
++
++static DEFINE_PER_CPU(struct lixnu_test_ipi_wrapper_cpu,
++		      lixnu_test_ipi_wrapper_cpu);
++
++static void lixnu_test_ipi_wrapper_capture(
++	struct lixnu_test_ipi_wrapper_snapshot *snapshot, unsigned int vector)
++{
++	snapshot->vector = vector;
++	snapshot->cpu = raw_smp_processor_id();
++	snapshot->task_pid = current->pid;
++	snapshot->preempt_count = preempt_count();
++	snapshot->softirq_pending = local_softirq_pending();
++	snapshot->rcu_preempt_depth = rcu_preempt_depth();
++	snapshot->lockdep_hardirq_context = lockdep_hardirq_context();
++	snapshot->lockdep_softirq_context = lockdep_softirq_context(current);
++	snapshot->lockdep_hardirqs_enabled = lockdep_hardirqs_enabled();
++	snapshot->lockdep_softirqs_enabled = lockdep_softirqs_enabled(current);
++	snapshot->stack_pointer = current_stack_pointer;
++	snapshot->irqs_disabled = irqs_disabled();
++	snapshot->in_hardirq = !!in_hardirq();
++	snapshot->in_serving_softirq = !!in_serving_softirq();
++	snapshot->in_task = !!in_task();
++	snapshot->in_nmi = !!in_nmi();
++	snapshot->rcu_watching = rcu_is_watching();
++	snapshot->hardirq_stack_inuse =
++		__this_cpu_read(pcpu_hot.hardirq_stack_inuse);
++	snapshot->lockdep_configured = IS_ENABLED(CONFIG_LOCKDEP);
++}
++
++int lixnu_test_ipi_wrapper_audit_arm_cpu(unsigned int cpu)
++{
++	struct lixnu_test_ipi_wrapper_cpu *audit;
++	int error = 0;
++
++	if (cpu >= nr_cpu_ids)
++		return -EINVAL;
++
++	cpus_read_lock();
++	if (!cpu_online(cpu)) {
++		error = -ENXIO;
++		goto out;
++	}
++
++	audit = per_cpu_ptr(&lixnu_test_ipi_wrapper_cpu, cpu);
++	if (atomic_cmpxchg(&audit->state,
++			   LIXNU_TEST_IPI_WRAPPER_DISABLED,
++			   LIXNU_TEST_IPI_WRAPPER_ARMING) !=
++	    LIXNU_TEST_IPI_WRAPPER_DISABLED) {
++		error = -EBUSY;
++		goto out;
++	}
++
++	memset(&audit->report, 0, sizeof(audit->report));
++	audit->report.cpu = cpu;
++	audit->active_index = 0;
++	atomic_set_release(&audit->state, LIXNU_TEST_IPI_WRAPPER_ARMED);
++out:
++	cpus_read_unlock();
++	return error;
++}
++EXPORT_SYMBOL_GPL(lixnu_test_ipi_wrapper_audit_arm_cpu);
++
++int lixnu_test_ipi_wrapper_audit_stop_cpu(
++	unsigned int cpu, struct lixnu_test_ipi_wrapper_report *report)
++{
++	struct lixnu_test_ipi_wrapper_cpu *audit;
++	int state;
++
++	if (!report || cpu >= nr_cpu_ids || !cpu_possible(cpu))
++		return -EINVAL;
++
++	cpus_read_lock();
++	audit = per_cpu_ptr(&lixnu_test_ipi_wrapper_cpu, cpu);
++	for (;;) {
++		state = atomic_read_acquire(&audit->state);
++		if (state == LIXNU_TEST_IPI_WRAPPER_DISABLED)
++			break;
++		if (state == LIXNU_TEST_IPI_WRAPPER_ARMED &&
++		    atomic_cmpxchg(&audit->state,
++				   LIXNU_TEST_IPI_WRAPPER_ARMED,
++				   LIXNU_TEST_IPI_WRAPPER_DISABLED) ==
++			    LIXNU_TEST_IPI_WRAPPER_ARMED)
++			break;
++		cpu_relax();
++	}
++
++	/* The disabled state is published only after any active wrapper exits. */
++	smp_rmb();
++	memcpy(report, &audit->report, sizeof(*report));
++	cpus_read_unlock();
++	return 0;
++}
++EXPORT_SYMBOL_GPL(lixnu_test_ipi_wrapper_audit_stop_cpu);
++
++void lixnu_test_ipi_wrapper_audit_enter(unsigned int vector)
++{
++	struct lixnu_test_ipi_wrapper_cpu *audit =
++		this_cpu_ptr(&lixnu_test_ipi_wrapper_cpu);
++	struct lixnu_test_ipi_wrapper_event *event;
++	u32 index;
++
++	if (atomic_cmpxchg(&audit->state,
++			   LIXNU_TEST_IPI_WRAPPER_ARMED,
++			   LIXNU_TEST_IPI_WRAPPER_ACTIVE) !=
++	    LIXNU_TEST_IPI_WRAPPER_ARMED)
++		return;
++
++	index = audit->report.count;
++	if (index >= LIXNU_TEST_IPI_WRAPPER_AUDIT_MAX_EVENTS) {
++		audit->report.overflow = 1;
++		atomic_set_release(&audit->state, LIXNU_TEST_IPI_WRAPPER_ARMED);
++		return;
++	}
++
++	audit->active_index = index;
++	event = &audit->report.events[index];
++	event->vector = vector;
++	lixnu_test_ipi_wrapper_capture(&event->entry, vector);
++}
++
++void lixnu_test_ipi_wrapper_audit_exit(unsigned int vector)
++{
++	struct lixnu_test_ipi_wrapper_cpu *audit =
++		this_cpu_ptr(&lixnu_test_ipi_wrapper_cpu);
++	struct lixnu_test_ipi_wrapper_event *event;
++	u32 index;
++
++	if (atomic_read_acquire(&audit->state) !=
++	    LIXNU_TEST_IPI_WRAPPER_ACTIVE)
++		return;
++
++	index = audit->active_index;
++	if (index >= LIXNU_TEST_IPI_WRAPPER_AUDIT_MAX_EVENTS) {
++		audit->report.overflow = 1;
++		atomic_set_release(&audit->state, LIXNU_TEST_IPI_WRAPPER_ARMED);
++		return;
++	}
++
++	event = &audit->report.events[index];
++	if (event->vector != vector) {
++		audit->report.overflow = 1;
++		atomic_set_release(&audit->state, LIXNU_TEST_IPI_WRAPPER_ARMED);
++		return;
++	}
++
++	lixnu_test_ipi_wrapper_capture(&event->exit, vector);
++	event->complete = 1;
++	audit->report.count = index + 1;
++	atomic_set_release(&audit->state, LIXNU_TEST_IPI_WRAPPER_ARMED);
++}
+diff --git a/include/linux/lixnu_test_ipi_wrapper_audit.h b/include/linux/lixnu_test_ipi_wrapper_audit.h
+new file mode 100644
+index 0000000..c88766c
+--- /dev/null
++++ b/include/linux/lixnu_test_ipi_wrapper_audit.h
+@@ -0,0 +1,54 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_LIXNU_TEST_IPI_WRAPPER_AUDIT_H
++#define _LINUX_LIXNU_TEST_IPI_WRAPPER_AUDIT_H
++
++#include <linux/types.h>
++
++#define LIXNU_TEST_IPI_WRAPPER_AUDIT_MAX_EVENTS 8
++
++struct lixnu_test_ipi_wrapper_snapshot {
++	u32 vector;
++	u32 cpu;
++	u32 task_pid;
++	u32 preempt_count;
++	u32 softirq_pending;
++	s32 rcu_preempt_depth;
++	s32 lockdep_hardirq_context;
++	s32 lockdep_softirq_context;
++	u32 lockdep_hardirqs_enabled;
++	u32 lockdep_softirqs_enabled;
++	u64 stack_pointer;
++	u8 irqs_disabled;
++	u8 in_hardirq;
++	u8 in_serving_softirq;
++	u8 in_task;
++	u8 in_nmi;
++	u8 rcu_watching;
++	u8 hardirq_stack_inuse;
++	u8 lockdep_configured;
++};
++
++struct lixnu_test_ipi_wrapper_event {
++	u32 vector;
++	u32 complete;
++	struct lixnu_test_ipi_wrapper_snapshot entry;
++	struct lixnu_test_ipi_wrapper_snapshot exit;
++};
++
++struct lixnu_test_ipi_wrapper_report {
++	u32 cpu;
++	u32 count;
++	u32 overflow;
++	struct lixnu_test_ipi_wrapper_event
++		events[LIXNU_TEST_IPI_WRAPPER_AUDIT_MAX_EVENTS];
++};
++
++#ifdef CONFIG_LIXNU_TEST_IPI_WRAPPER_AUDIT
++int lixnu_test_ipi_wrapper_audit_arm_cpu(unsigned int cpu);
++int lixnu_test_ipi_wrapper_audit_stop_cpu(unsigned int cpu,
++						 struct lixnu_test_ipi_wrapper_report *report);
++void lixnu_test_ipi_wrapper_audit_enter(unsigned int vector);
++void lixnu_test_ipi_wrapper_audit_exit(unsigned int vector);
++#endif
++
++#endif /* _LINUX_LIXNU_TEST_IPI_WRAPPER_AUDIT_H */

@@ -19,7 +19,9 @@
 #include <linux/vmalloc.h>
 #include <asm/apic.h>
 #include <asm/apicdef.h>
+#include <asm/cpufeature.h>
 #include <asm/irq_vectors.h>
+#include <asm/special_insns.h>
 #include <asm/processor.h>
 
 #define TLB_IRQ_OFF_WINDOW_NS 100000000ULL
@@ -44,6 +46,8 @@ struct lixnu_tlb_progress_probe {
 	void *vmalloc_area;
 	unsigned int owner_cpu;
 	unsigned int remote_cpu;
+	unsigned long owner_cr4;
+	unsigned long remote_cr4;
 	u64 irq_off_window_ns;
 	u64 vfree_elapsed_ns;
 	atomic_t abort;
@@ -110,6 +114,9 @@ static int lixnu_tlb_remote_thread(void *opaque)
 	u64 start_ns, timeout_ns;
 	int error = 0;
 
+	probe->remote_cpu = get_cpu();
+	probe->remote_cr4 = __read_cr4();
+	put_cpu();
 	complete(&probe->remote_ready);
 	if (!wait_for_completion_timeout(&probe->remote_start,
 					 msecs_to_jiffies(TLB_WORKER_TIMEOUT_MS))) {
@@ -207,6 +214,7 @@ static int lixnu_tlb_owner_thread(void *opaque)
 	int error, remote_cpu;
 
 	probe->owner_cpu = get_cpu();
+	probe->owner_cr4 = __read_cr4();
 	put_cpu();
 	remote_cpu = lixnu_tlb_find_other_online_cpu(probe->owner_cpu);
 	if (remote_cpu < 0) {
@@ -300,6 +308,29 @@ out:
 	return error;
 }
 
+static void lixnu_tlb_log_runtime_profile(void)
+{
+	pr_info("LIXNU_TEST_X86_RUNTIME_PROFILE "
+		"boot_bitmap_smap=%d kernel_enabled_smap=%d "
+		"boot_bitmap_pti=%d kernel_enabled_pti=%d "
+		"boot_bitmap_pcid=%d kernel_enabled_pcid=%d "
+		"boot_bitmap_fred=%d kernel_enabled_fred=%d "
+		"boot_bitmap_fence_swapgs_kernel=%d kernel_enabled_fence_swapgs_kernel=%d "
+		"boot_bitmap_call_depth=%d kernel_enabled_call_depth=%d\n",
+		!!boot_cpu_has(X86_FEATURE_SMAP),
+		!!cpu_feature_enabled(X86_FEATURE_SMAP),
+		!!boot_cpu_has(X86_FEATURE_PTI),
+		!!cpu_feature_enabled(X86_FEATURE_PTI),
+		!!boot_cpu_has(X86_FEATURE_PCID),
+		!!cpu_feature_enabled(X86_FEATURE_PCID),
+		!!boot_cpu_has(X86_FEATURE_FRED),
+		!!cpu_feature_enabled(X86_FEATURE_FRED),
+		!!boot_cpu_has(X86_FEATURE_FENCE_SWAPGS_KERNEL),
+		!!cpu_feature_enabled(X86_FEATURE_FENCE_SWAPGS_KERNEL),
+		!!boot_cpu_has(X86_FEATURE_CALL_DEPTH),
+		!!cpu_feature_enabled(X86_FEATURE_CALL_DEPTH));
+}
+
 static int __init lixnu_tlb_progress_init(void)
 {
 	int owner_cpu, error, worker_error;
@@ -319,6 +350,7 @@ static int __init lixnu_tlb_progress_init(void)
 	atomic_set_release(&lixnu_test_tlb_progress_owner_pid, -1);
 	atomic_set(&lixnu_test_tlb_progress_flush_entered, 0);
 	lixnu_tlb_probe.workers_safe_to_unload = 1;
+	lixnu_tlb_log_runtime_profile();
 
 	owner_cpu = cpumask_first(cpu_online_mask);
 	if (lixnu_tlb_find_other_online_cpu(owner_cpu) < 0)
@@ -350,6 +382,14 @@ static int __init lixnu_tlb_progress_init(void)
 	if (error)
 		return error;
 
+	pr_info("LIXNU_TEST_X86_RUNTIME_PROFILE_CPU role=owner cpu=%u cr4_smap=%d cr4_pcide=%d\n",
+		lixnu_tlb_probe.owner_cpu,
+		!!(lixnu_tlb_probe.owner_cr4 & X86_CR4_SMAP),
+		!!(lixnu_tlb_probe.owner_cr4 & X86_CR4_PCIDE));
+	pr_info("LIXNU_TEST_X86_RUNTIME_PROFILE_CPU role=remote cpu=%u cr4_smap=%d cr4_pcide=%d\n",
+		lixnu_tlb_probe.remote_cpu,
+		!!(lixnu_tlb_probe.remote_cr4 & X86_CR4_SMAP),
+		!!(lixnu_tlb_probe.remote_cr4 & X86_CR4_PCIDE));
 	pr_info("LIXNU_TEST_TLB_PROGRESS_PASS owner_cpu=%u remote_cpu=%u call_ipi_vector=%#x irq_off_window_ns=%llu vfree_ns=%llu completed_during=0 completed_after=1\n",
 		lixnu_tlb_probe.owner_cpu, lixnu_tlb_probe.remote_cpu,
 		lixnu_tlb_probe.call_ipi_vector,

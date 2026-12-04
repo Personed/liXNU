@@ -267,6 +267,48 @@ def linux_distribution_facts(path="/etc/os-release"):
     }
 
 
+def linux_virtualization_probe(executable, mode):
+    try:
+        result = subprocess.run(
+            [executable, f"--{mode}"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"status": "unavailable", "identifier": None, "exit_code": None}
+
+    if result.returncode == 0:
+        status = "detected"
+    elif result.returncode == 1:
+        status = "not_detected"
+    else:
+        status = "error"
+    return {
+        "status": status,
+        "identifier": result.stdout.strip() or None,
+        "exit_code": result.returncode,
+    }
+
+
+def linux_virtualization_facts():
+    executable = shutil.which("systemd-detect-virt")
+    if not executable:
+        return {
+            "status": "unavailable",
+            "source": None,
+            "vm": {"status": "unavailable", "identifier": None, "exit_code": None},
+            "container": {"status": "unavailable", "identifier": None, "exit_code": None},
+        }
+    return {
+        "status": "available",
+        "source": executable,
+        "vm": linux_virtualization_probe(executable, "vm"),
+        "container": linux_virtualization_probe(executable, "container"),
+    }
+
+
 def collect_facts():
     system = platform.system() or "Unknown"
     machine = platform.machine() or "unknown"
@@ -287,6 +329,16 @@ def collect_facts():
             "status": "not_applicable",
             "source": None,
             **{output_name: None for output_name in LINUX_DISTRIBUTION_FIELDS.values()},
+        }
+    )
+    linux_virtualization = (
+        linux_virtualization_facts()
+        if system == "Linux"
+        else {
+            "status": "not_applicable",
+            "source": None,
+            "vm": None,
+            "container": None,
         }
     )
     try:
@@ -316,6 +368,7 @@ def collect_facts():
         "linux_kernel_config_source": kernel_config["source"],
         "linux_kernel_config_sha256": kernel_config["sha256"],
         "linux_distribution": linux_distribution,
+        "linux_virtualization_hints": linux_virtualization,
     }
 
 

@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,14 @@ LINUX_CPU_FIELDS = {
     "microcode",
     "flags",
     "features",
+}
+
+LINUX_DISTRIBUTION_FIELDS = {
+    "ID": "id",
+    "ID_LIKE": "id_like",
+    "NAME": "name",
+    "VERSION_ID": "version_id",
+    "PRETTY_NAME": "pretty_name",
 }
 
 
@@ -230,6 +239,34 @@ def linux_kernel_config_facts(release, proc_config_path="/proc/config.gz", boot_
     return {"status": "unavailable", "source": None, "sha256": None}
 
 
+def linux_distribution_facts(path="/etc/os-release"):
+    """Read descriptive distribution fields without sourcing the shell file."""
+    fields = {output_name: None for output_name in LINUX_DISTRIBUTION_FIELDS.values()}
+    try:
+        with open(path, encoding="utf-8") as os_release:
+            for line in os_release:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                key, separator, encoded_value = line.partition("=")
+                if not separator or key not in LINUX_DISTRIBUTION_FIELDS:
+                    continue
+                try:
+                    tokens = shlex.split(encoded_value, comments=False, posix=True)
+                except ValueError:
+                    continue
+                fields[LINUX_DISTRIBUTION_FIELDS[key]] = " ".join(tokens)
+    except OSError:
+        return {"status": "unavailable", "source": None, **fields}
+
+    available = any(value not in (None, "") for value in fields.values())
+    return {
+        "status": "available" if available else "unavailable",
+        "source": path if available else None,
+        **fields,
+    }
+
+
 def collect_facts():
     system = platform.system() or "Unknown"
     machine = platform.machine() or "unknown"
@@ -242,6 +279,15 @@ def collect_facts():
         linux_kernel_config_facts(platform.release())
         if system == "Linux"
         else {"status": "not_applicable", "source": None, "sha256": None}
+    )
+    linux_distribution = (
+        linux_distribution_facts()
+        if system == "Linux"
+        else {
+            "status": "not_applicable",
+            "source": None,
+            **{output_name: None for output_name in LINUX_DISTRIBUTION_FIELDS.values()},
+        }
     )
     try:
         free_disk = shutil.disk_usage(os.getcwd()).free
@@ -269,6 +315,7 @@ def collect_facts():
         "linux_kernel_config_status": kernel_config["status"],
         "linux_kernel_config_source": kernel_config["source"],
         "linux_kernel_config_sha256": kernel_config["sha256"],
+        "linux_distribution": linux_distribution,
     }
 
 

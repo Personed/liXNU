@@ -23,6 +23,10 @@ vendor, model, stepping, microcode revision and set of Linux-reported flags. Use
 time, and record the CPU actually selected for XNU separately.
 Use each profile's hypervisor flag as a virtualization hint. `false` records an absent
 flag and `null` means unavailable.
+The JSON also reports `facts.linux_distribution` from `/etc/os-release`, including
+`id`, `id_like`, `name`, `version_id`, and `pretty_name`. These are descriptive host
+labels; record the running kernel release, package or build identity, and configuration
+source separately as shown below.
 
 | Field | Recorded value |
 | --- | --- |

@@ -176,70 +176,86 @@ runtime_alternative = {
 	"feature": "X86_FEATURE_CALL_DEPTH",
 	"feature_bit": "11*32+19",
 	"site_symbol": "error_entry",
-	"selected_by_linux": False,
+	"selected_by_linux": bool(call_depth_alternative_headers),
+	"selection_record_count": len(call_depth_alternative_headers),
 	"record_captured": False,
 	"bytes_validated": False,
-	"old_insn": None,
-	"replacement_insn": None,
-	"final_insn": None,
+	"increment_candidate_count": 0,
+	"records": [],
+	"selected_record": None,
 }
-if len(call_depth_alternative_headers) != 1:
-	errors.append(
-		"expected exactly one selected X86_FEATURE_CALL_DEPTH alternative at error_entry"
-	)
-else:
-	index, header = call_depth_alternative_headers[0]
-	runtime_alternative_lines = [header]
-	runtime_alternative["selected_by_linux"] = True
-	runtime_alternative["selection_record"] = header.strip()
-	labels = ("old_insn", "rpl_insn", "final_insn")
+labels = ("old_insn", "rpl_insn", "final_insn")
+call_depth_opcode = bytes.fromhex("65 48 c1 3d")
+parsed_records = []
+increment_candidates = []
+for alternative_number, (index, header) in enumerate(call_depth_alternative_headers):
+	if alternative_number:
+		runtime_alternative_lines.append("--")
+	runtime_alternative_lines.extend(lines[index:index + 4])
+	if index + 3 >= len(lines):
+		errors.append("selected error_entry alternative is missing instruction bytes")
+		continue
 	parsed_bytes = {}
 	for offset, label in enumerate(labels, start=1):
-		if index + offset >= len(lines):
-			errors.append("selected call-depth alternative is missing " + label)
-			continue
-		record = lines[index + offset]
-		match = re.search(r"\b" + label + r":\s*(.*)$", record)
+		record_line = lines[index + offset]
+		match = re.search(r"\b" + label + r":\s*(.*)$", record_line)
 		if not match:
-			errors.append("selected call-depth alternative is missing " + label)
+			errors.append("selected error_entry alternative is missing " + label)
 			continue
 		tokens = match.group(1).split()
 		if not tokens or any(not re.fullmatch(r"[0-9a-fA-F]{2}", token)
 				     for token in tokens):
-			errors.append("selected call-depth alternative has invalid " + label + " bytes")
+			errors.append("selected error_entry alternative has invalid " + label + " bytes")
 			continue
 		parsed_bytes[label] = bytes.fromhex(" ".join(tokens))
-		runtime_alternative_lines.append(record)
-		key = {"old_insn": "old_insn", "rpl_insn": "replacement_insn",
-		       "final_insn": "final_insn"}[label]
-		runtime_alternative[key] = parsed_bytes[label].hex(" ")
-	runtime_alternative["record_captured"] = len(parsed_bytes) == len(labels)
-	if runtime_alternative["record_captured"]:
-		old_insn = parsed_bytes["old_insn"]
-		replacement_insn = parsed_bytes["rpl_insn"]
-		final_insn = parsed_bytes["final_insn"]
-		call_depth_opcode = bytes.fromhex("65 48 c1 3d")
-		bytes_validated = True
-		if old_insn != bytes([0x90]) * len(old_insn):
-			errors.append("error_entry call-depth alternative did not replace NOP padding")
-			bytes_validated = False
-		if len(old_insn) != len(final_insn) or len(replacement_insn) > len(final_insn):
-			errors.append("call-depth alternative instruction lengths are inconsistent")
-			bytes_validated = False
-		if final_insn == old_insn:
-			errors.append("selected call-depth alternative did not change error_entry bytes")
-			bytes_validated = False
-		if len(final_insn) != 9 or final_insn[:4] != call_depth_opcode or \
-				final_insn[-1:] != b"\x05":
-			errors.append("final error_entry bytes are not the expected GS sarq $5 encoding")
-			bytes_validated = False
-		if len(replacement_insn) != 9 or replacement_insn[:4] != call_depth_opcode or \
-				replacement_insn[-1:] != b"\x05":
-			errors.append("replacement bytes are not the expected GS sarq $5 encoding")
-			bytes_validated = False
-		runtime_alternative["bytes_validated"] = bytes_validated
-	else:
-		runtime_alternative_lines = lines[index:index + 4]
+	if len(parsed_bytes) != len(labels):
+		continue
+	old_insn = parsed_bytes["old_insn"]
+	replacement_insn = parsed_bytes["rpl_insn"]
+	final_insn = parsed_bytes["final_insn"]
+	is_increment = (
+		old_insn == bytes([0x90]) * 9 and
+		len(replacement_insn) == 9 and
+		replacement_insn[:4] == call_depth_opcode and
+		replacement_insn[-1:] == b"\x05" and
+		len(final_insn) == 9 and
+		final_insn[:4] == call_depth_opcode and
+		final_insn[-1:] == b"\x05"
+	)
+	parsed = {
+		"selection_record": header.strip(),
+		"old_insn": old_insn.hex(" "),
+		"replacement_insn": replacement_insn.hex(" "),
+		"final_insn": final_insn.hex(" "),
+		"is_sarq_increment_candidate": is_increment,
+	}
+	parsed_records.append(parsed)
+	if is_increment:
+		increment_candidates.append((parsed, old_insn, replacement_insn, final_insn))
+runtime_alternative["records"] = parsed_records
+runtime_alternative["record_captured"] = (
+	bool(call_depth_alternative_headers) and
+	len(parsed_records) == len(call_depth_alternative_headers)
+)
+runtime_alternative["increment_candidate_count"] = len(increment_candidates)
+if not call_depth_alternative_headers:
+	errors.append("missing selected X86_FEATURE_CALL_DEPTH alternatives at error_entry")
+elif len(increment_candidates) != 1:
+	errors.append(
+		"expected exactly one GS sarq $5 increment among selected call-depth alternatives at error_entry"
+	)
+else:
+	selected, old_insn, replacement_insn, final_insn = increment_candidates[0]
+	runtime_alternative["selected_record"] = selected
+	if not runtime_alternative["record_captured"]:
+		errors.append("not all selected error_entry call-depth alternatives were captured")
+	if len(old_insn) != len(final_insn) or final_insn == old_insn:
+		errors.append("selected GS sarq $5 alternative has inconsistent old/final bytes")
+	if runtime_alternative["record_captured"] and len(increment_candidates) == 1 and \
+			len(old_insn) == len(final_insn) and final_insn != old_insn:
+		runtime_alternative["bytes_validated"] = True
+if not call_depth_alternative_headers:
+	runtime_alternative_lines = []
 runtime_alternatives_path = Path(report_path).with_name("runtime-alternatives.txt")
 runtime_alternatives_path.write_text(
 	"\n".join(runtime_alternative_lines) +

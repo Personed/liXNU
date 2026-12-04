@@ -70,10 +70,10 @@ also packages linked `vmlinux` disassembly for `error_entry`,
 `call_depth_return_thunk`, and `__x86_return_thunk`, along with the exact virtual
 CPU and kernel command line. That linked image is from before Linux applies
 runtime alternatives. The guest also boots with `debug-alternative=1` and
-retains the selected `X86_FEATURE_CALL_DEPTH` alternative at `error_entry` in
-`runtime-alternatives.txt`, including the old, replacement, and computed final
-bytes. The parser requires exactly one such record and validates the final
-instruction encoding as the GS `sarq $5` sequence.
+retains every selected `X86_FEATURE_CALL_DEPTH` alternative at `error_entry` in
+`runtime-alternatives.txt`, including old, replacement, and computed final
+bytes. The parser requires all selected records to be present and identifies
+exactly one nine-byte GS `sarq $5` increment among them.
 
 Linux emits these byte records immediately before `text_poke_early()`. They show
 the selected alternative and bytes Linux intends to write; they are not a

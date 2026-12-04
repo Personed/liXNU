@@ -25,6 +25,7 @@ cleanup()
 			qemu.txt \
 			qemu-command-line.txt \
 			kernel-command-line.txt \
+			runtime-alternatives.txt \
 			ipi-progress-evidence.json; do
 			if [[ -f "$stage/$file" ]]; then
 				cp -f "$stage/$file" "$evidence_dir/$file" 2>/dev/null || true
@@ -76,7 +77,14 @@ rmmod lixnu_mediation_probe
 dmesg > /ipi-progress-dmesg.log
 grep -F 'LIXNU_TEST_MEDIATION_IPI_PROGRESS_UNLOADED' /ipi-progress-dmesg.log >/dev/null
 grep -F 'LIXNU_TEST_MEDIATION_MODULE_UNLOADED' /ipi-progress-dmesg.log >/dev/null
+dmesg | grep -F 'RETBleed: Mitigation: Stuffing'
+dmesg | grep -F 'LIXNU_TEST_MEDIATION_IPI_'
+dmesg | grep -F -A3 \
+	'SMP alternatives: feat: 11*32+19, old: (error_entry+' \
+	> /runtime-alternatives.txt
+cat /runtime-alternatives.txt
 echo LIXNU_TEST_MEDIATION_IPI_PROGRESS_VM_PASS
+echo 7 4 1 7 > /proc/sys/kernel/printk
 sync
 poweroff -f
 INIT
@@ -86,7 +94,7 @@ chmod 0755 "$stage/rootfs/init"
 	find . -print0 | sort -z | cpio --null --create --format=newc --owner=0:0 2>/dev/null
 ) | gzip -n -9 > "$stage/initrd.gz"
 
-kernel_command_line='console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 no5lvl spectre_v2=retpoline retbleed=stuff'
+kernel_command_line='console=ttyS0,115200 rdinit=/init panic=1 loglevel=4 log_buf_len=16M debug-alternative=1 no5lvl spectre_v2=retpoline retbleed=stuff'
 qemu_cpu_model='Skylake-Client,+hypervisor'
 qemu_args=(
 	-machine q35
@@ -156,6 +164,105 @@ def sha256(path):
 	return digest.hexdigest()
 
 errors = []
+call_depth_alternative_marker = (
+	"SMP alternatives: feat: 11*32+19, old: (error_entry+"
+)
+call_depth_alternative_headers = [
+	(index, line) for index, line in enumerate(lines)
+	if call_depth_alternative_marker in line
+]
+runtime_alternative_lines = []
+runtime_alternative = {
+	"feature": "X86_FEATURE_CALL_DEPTH",
+	"feature_bit": "11*32+19",
+	"site_symbol": "error_entry",
+	"selected_by_linux": bool(call_depth_alternative_headers),
+	"selection_record_count": len(call_depth_alternative_headers),
+	"record_captured": False,
+	"bytes_validated": False,
+	"increment_candidate_count": 0,
+	"records": [],
+	"selected_record": None,
+}
+labels = ("old_insn", "rpl_insn", "final_insn")
+call_depth_opcode = bytes.fromhex("65 48 c1 3d")
+parsed_records = []
+increment_candidates = []
+for alternative_number, (index, header) in enumerate(call_depth_alternative_headers):
+	if alternative_number:
+		runtime_alternative_lines.append("--")
+	runtime_alternative_lines.extend(lines[index:index + 4])
+	if index + 3 >= len(lines):
+		errors.append("selected error_entry alternative is missing instruction bytes")
+		continue
+	parsed_bytes = {}
+	for offset, label in enumerate(labels, start=1):
+		record_line = lines[index + offset]
+		match = re.search(r"\b" + label + r":\s*(.*)$", record_line)
+		if not match:
+			errors.append("selected error_entry alternative is missing " + label)
+			continue
+		tokens = match.group(1).split()
+		if not tokens or any(not re.fullmatch(r"[0-9a-fA-F]{2}", token)
+				     for token in tokens):
+			errors.append("selected error_entry alternative has invalid " + label + " bytes")
+			continue
+		parsed_bytes[label] = bytes.fromhex(" ".join(tokens))
+	if len(parsed_bytes) != len(labels):
+		continue
+	old_insn = parsed_bytes["old_insn"]
+	replacement_insn = parsed_bytes["rpl_insn"]
+	final_insn = parsed_bytes["final_insn"]
+	is_increment = (
+		old_insn == bytes([0x90]) * 9 and
+		len(replacement_insn) == 9 and
+		replacement_insn[:4] == call_depth_opcode and
+		replacement_insn[-1:] == b"\x05" and
+		len(final_insn) == 9 and
+		final_insn[:4] == call_depth_opcode and
+		final_insn[-1:] == b"\x05"
+	)
+	parsed = {
+		"selection_record": header.strip(),
+		"old_insn": old_insn.hex(" "),
+		"replacement_insn": replacement_insn.hex(" "),
+		"final_insn": final_insn.hex(" "),
+		"is_sarq_increment_candidate": is_increment,
+	}
+	parsed_records.append(parsed)
+	if is_increment:
+		increment_candidates.append((parsed, old_insn, replacement_insn, final_insn))
+runtime_alternative["records"] = parsed_records
+runtime_alternative["record_captured"] = (
+	bool(call_depth_alternative_headers) and
+	len(parsed_records) == len(call_depth_alternative_headers)
+)
+runtime_alternative["increment_candidate_count"] = len(increment_candidates)
+if not call_depth_alternative_headers:
+	errors.append("missing selected X86_FEATURE_CALL_DEPTH alternatives at error_entry")
+elif len(increment_candidates) != 1:
+	errors.append(
+		"expected exactly one GS sarq $5 increment among selected call-depth alternatives at error_entry"
+	)
+else:
+	selected, old_insn, replacement_insn, final_insn = increment_candidates[0]
+	runtime_alternative["selected_record"] = selected
+	if not runtime_alternative["record_captured"]:
+		errors.append("not all selected error_entry call-depth alternatives were captured")
+	if len(old_insn) != len(final_insn) or final_insn == old_insn:
+		errors.append("selected GS sarq $5 alternative has inconsistent old/final bytes")
+	if runtime_alternative["record_captured"] and len(increment_candidates) == 1 and \
+			len(old_insn) == len(final_insn) and final_insn != old_insn:
+		runtime_alternative["bytes_validated"] = True
+if not call_depth_alternative_headers:
+	runtime_alternative_lines = []
+runtime_alternatives_path = Path(report_path).with_name("runtime-alternatives.txt")
+runtime_alternatives_path.write_text(
+	"\n".join(runtime_alternative_lines) +
+	("\n" if runtime_alternative_lines else "")
+)
+runtime_alternative["evidence_sha256"] = sha256(runtime_alternatives_path)
+
 summary_lines = marker_payload("LIXNU_TEST_MEDIATION_IPI_PROGRESS_PASS ")
 failure_lines = marker_payload("LIXNU_TEST_MEDIATION_IPI_PROGRESS_FAIL ")
 summary = {}
@@ -602,7 +709,7 @@ if failure_lines:
 release_path = os.path.join(kdir, "include/config/kernel.release")
 kernel_release = Path(release_path).read_text().strip() if os.path.isfile(release_path) else None
 report = {
-	"schema": "lixnu-test-ipi-progress-v7",
+	"schema": "lixnu-test-ipi-progress-v8",
 	"result": "pass" if not errors else "fail",
 	"execution": {
 		"guest": "disposable Linux x86_64 v6.12",
@@ -623,6 +730,7 @@ report = {
 	"call_depth_control": {
 		"tracking_configured": call_depth_configured,
 		"samples": call_depth_samples,
+		"runtime_entry_alternative": runtime_alternative,
 		"retbleed_stuff_selected": retbleed_stuff_selected,
 		"return_thunk_selected": call_depth_return_thunk_selected,
 		"measurement_status": "effective_thunk_selected" if (
@@ -654,6 +762,7 @@ report = {
 		"probe_source_sha256": sha256(os.path.join(repo, "tests/x86_64/kernel-ipi-progress/lixnu_ipi_progress_probe.c")),
 		"test_harness_sha256": sha256(os.path.join(repo, "tests/x86_64/test-kernel-ipi-progress-vm.sh")),
 		"serial_log_sha256": sha256(log_path),
+		"runtime_alternatives_sha256": sha256(runtime_alternatives_path),
 	},
 	"checks": {
 		"disposable_vm_pass_marker": vm_pass_marker,
@@ -698,6 +807,8 @@ report = {
 			call_depth_samples["worker_before_irq_restore"].get("preempt_count") ==
 			call_depth_samples["worker_resumed"].get("preempt_count")
 		),
+		"runtime_call_depth_entry_alternative_selected": runtime_alternative["selected_by_linux"],
+		"runtime_call_depth_entry_bytes_validated": runtime_alternative["bytes_validated"],
 		"call_depth_config_matches_build_config": all(
 			sample.get("tracking_configured") == call_depth_configured
 			for sample in call_depth_samples.values()
@@ -735,7 +846,7 @@ report = {
 		"Opt-in per-CPU tags correlate the test callbacks with their Linux wrapper snapshots in this fixture only; untagged wrapper samples are retained as background traffic.",
 		"The generic tagged callback is delivered while the owner kthread is non-preemptible with IRQs enabled; this characterizes the task-context fixture path, not a wrapper arriving during softirq processing.",
 		"The wrapper hooks do not prove pre-IPI state or post-iret return to baseline, and they do not cover the FRED path.",
-		"Call-depth values are raw samples: worker baseline is read immediately before local_irq_restore, resumed is the first read after it returns, and wrapper values are captured after irqentry_enter and before irqentry_exit. Config, boot-CPU feature presence, effective runtime feature, RETBleed stuffing selection, and the x86_return_thunk pointer comparison are separate fields. The artifact also includes final vmlinux disassembly for the return thunks; this proves only the selected mechanism in the emulated Linux fixture, not bridge call-depth or physical behavior.",
+		"Call-depth values are raw samples: worker baseline is read immediately before local_irq_restore, resumed is the first read after it returns, and wrapper values are captured after irqentry_enter and before irqentry_exit. Config, boot-CPU feature presence, effective runtime feature, RETBleed stuffing selection, and the x86_return_thunk pointer comparison are separate fields. The artifact includes the selected X86_FEATURE_CALL_DEPTH alternative at error_entry from debug-alternative=1, plus its old, replacement and computed final bytes, and final vmlinux disassembly for the return thunks. Linux logs these bytes immediately before text_poke_early; they are not a readback of patched memory or evidence of executing that instruction, and do not establish bridge call-depth or physical behavior.",
 		"This does not exercise the TLB bridge, enter XNU, or establish host recovery or physical Intel/AMD support.",
 		"The stack pointer is a point sample, not a historical stack high-water, budget, or headroom measurement.",
 		"hardirq_stack_inuse is an observed Linux state flag, not proof of bridge-stack safety.",

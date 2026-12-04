@@ -8,6 +8,7 @@
 #include <linux/module.h>
 #include <linux/sizes.h>
 #include <linux/string.h>
+#include "boot_metadata_preflight.h"
 #include "fki.h"
 
 static bool small_control;
@@ -143,6 +144,11 @@ static int exercise_lease(void)
 		goto out;
 	}
 	err = 0;
+	err = fki_lease_boot_metadata_preflight(&region);
+	if (err) {
+		pr_err("LIXNU_FKI_BOOT_METADATA_PREFLIGHT failed err=%d; releasing lease\n", err);
+		goto out;
+	}
 	data = region.va;
 	WRITE_ONCE(data[0], 0x5a);
 	WRITE_ONCE(data[SZ_128M - 1], 0xa5);

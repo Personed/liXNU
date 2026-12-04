@@ -284,10 +284,16 @@ comes from `lscpu`; if that command is missing or fails, the profile labels the 
 CPU count. When run as root with `dmidecode` installed, it reports populated type-17 DIMM entries and a
 firmware-derived total; if firmware reports no populated entries or usable capacities, the count or total is marked
 unknown rather than zero. The firmware report may be incomplete. The collector omits the hostname, DIMM serials, and
-the raw kernel command line. Its virtualization detector is advisory: no detected hypervisor does not prove the host
-is physical. Review the report before sharing it.
+the raw kernel command line. Review the report before sharing it.
 
-The profile is supporting evidence only. It does not identify the CPU(s) selected for XNU, verify host integrity or shutdown, or establish a CPU, RAM, or kernel minimum. Preserve it with the full acceptance run record.
+Profile format version 2 keeps the legacy `virtualization_detector` summary and adds structured
+`virtualization_vm_*` and `virtualization_container_*` fields for probe status, identifier, and exit code.
+Statuses are `detected` (exit 0), `not_detected` (exit 1), `error` (other exit), and `unavailable`
+(the detector is missing). A blank identifier is the detector's empty output. These probes are advisory;
+`not_detected` or `unavailable` does not establish that Linux is running directly on physical hardware.
+The profile is supporting evidence only. It does not identify the CPU(s) selected for XNU, verify host
+integrity or shutdown, or establish a CPU, RAM, or kernel minimum. Preserve it with the full acceptance
+run record.
 
 For each boundary run, retain the CPU and memory report, selected XNU CPU(s) and worker affinity, kernel/config provenance, XNU and FKI build identifiers, boot-stage logs, module load/unload results, the hosted macOS shutdown request, and the final Linux host state. A crash,
 host-integrity failure, or unexplained boot failure is not a valid minimum boundary; report it as a failed acceptance

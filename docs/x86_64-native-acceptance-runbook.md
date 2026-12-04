@@ -1,9 +1,9 @@
-# Native x86_64 hosted-XNU acceptance records (v1.3)
+# Native x86_64 hosted-XNU acceptance records (v1.4)
 
 This record captures one **physical Linux x86_64 machine** and one acceptance run. Create a separate record for each physical Intel and AMD machine; do not combine vendors or machines into one record. The campaign ID may link the pair. x86_64 stays experimental and fail-closed until the native route is implemented and accepted.
 
 - Schema: [x86_64-native-acceptance-record-v1.schema.json](x86_64-native-acceptance-record-v1.schema.json)
-- Copy this template once per machine: [x86_64-native-acceptance-record-v1.template.json](x86_64-native-acceptance-record-v1.template.json) (schema version 1.3).
+- Copy this template once per machine: [x86_64-native-acceptance-record-v1.template.json](x86_64-native-acceptance-record-v1.template.json) (schema version 1.4).
 
 Validate a record with the repository command below. It uses Draft 2020-12
 with JSON Schema format checking enabled, including `date-time` assertions.
@@ -55,8 +55,8 @@ The exact XNU/KDK pair for Tahoe 26.7.3 (25G342) must be supplied by the owner a
 
 ## Prepare one record per machine
 
-1. Copy the template into the private evidence bundle. Set a unique `record_id`, a shared `campaign_id`, the `vendor` (`intel` or `amd`), and a pseudonymous `asset_alias`. Record model, family, model number, stepping, microcode, and socket/core/thread/logical-CPU topology without serial numbers. The template defaults to `intel`; for AMD records, set `machine.vendor` to `amd` and change every upper/lower floor reference, `pair_review.vendor`, and CPU floor measurement to `amd`. Schema v1.3 enforces this vendor match.
-2. Obtain an **external confirmation** that this exact machine is physical from someone independent of the run executor. Record the verifier's role, method, and a hash-addressed confirmation artifact with `kind: hardware_confirmation`. Schema v1.3 requires a non-empty method and this evidence kind for a non-pending confirmation. A clear `systemd-detect-virt` result or the host-profile collector's output is advisory and does not establish physicality.
+1. Copy the template into the private evidence bundle. Set a unique `record_id`, a shared `campaign_id`, the `vendor` (`intel` or `amd`), and a pseudonymous `asset_alias`. Record model, family, model number, stepping, microcode, and socket/core/thread/logical-CPU topology without serial numbers. The template defaults to `intel`; for AMD records, set `machine.vendor` to `amd` and change every upper/lower floor reference, `pair_review.vendor`, and CPU floor measurement to `amd`. Schema v1.4 enforces this vendor match.
+2. Obtain an **external confirmation** that this exact machine is physical from someone independent of the run executor. Record the verifier's role, method, and a hash-addressed confirmation artifact with `kind: hardware_confirmation`. Schema v1.4 requires a non-empty method and this evidence kind for a non-pending confirmation. A clear `systemd-detect-virt` result or the host-profile collector's output is advisory and does not establish physicality.
 3. Capture a host profile before artifact preparation and again at the native boot boundary. Preserve the collector's per-logical-CPU `cpu_record` rows, flags, and topology values. If the collector from PR #425 is available, it may be used:
    `sudo tests/x86_64/capture-physical-host-profile.sh before-artifact > <bundle>/host-before.tsv`
    and
@@ -78,7 +78,7 @@ The exact XNU/KDK pair for Tahoe 26.7.3 (25G342) must be supplied by the owner a
 
 Capture the selected logical CPU IDs for XNU and each worker's **effective** affinity from the actual runtime assignment, with hash-addressed logs. A requested affinity or a host-wide CPU feature list is not evidence that the worker ran on that CPU.
 
-Mark these stages separately, with timestamped evidence for each. Schema v1.3 requires at least one `stage_log` evidence reference for each non-pending operational stage; `post_run_linux_host_integrity` instead requires a `host_integrity` reference to the sidecar manifest.
+Mark these stages separately, with timestamped evidence for each. Schema v1.4 requires at least one `stage_log` evidence reference for each non-pending `preflight`, boot-marker, shutdown, and module-unload stage. The `post_run_linux_host_integrity` stage requires `host_integrity` evidence whenever it is non-pending; a `pass` also requires a separate `stage_log` reference to continuous host-log evidence.
 
 1. `preflight`: artifact/build compatibility and host checks completed before entering XNU.
 2. `hosted_xnu_boot_marker`: a marker emitted by the native hosted-XNU path at its furthest verified boot stage. State the exact marker/stage; module build or probe does not count.
@@ -86,7 +86,7 @@ Mark these stages separately, with timestamped evidence for each. Schema v1.3 re
 4. `module_unload`: XNU unloaded before FKI, with both outcomes recorded.
 5. `post_run_linux_host_integrity`: Linux remained usable after shutdown; compare pre/post kernel identity and host-state checks, record unexpected kernel messages or failures, and retain the evidence.
 
-For `post_run_linux_host_integrity`, require the `after` sidecar. An independent reviewer must inspect `kernel-log.diff` and `modules.diff`, confirm stable kernel/boot identity, increasing uptime, and passing liveness probes, then correlate module changes with the `module_unload` stage. Review systemd-state or taint changes and every new kernel-log error; unexplained changes keep the stage from passing. If the host becomes unreachable, mark `fail` only with independent evidence of that event; otherwise leave the stage pending or blocked. Reference the top-level `manifest.sha256` and its printed SHA-256 with `kind: host_integrity`. The collector never emits `pass`.
+For `post_run_linux_host_integrity`, require the `after` sidecar and include two evidence references when marking the stage `pass`: the top-level sidecar `manifest.sha256` with `kind: host_integrity`, and a continuous Linux host log with `kind: stage_log`. The continuous log must cover the interval from before the hosted-XNU attempt through the after capture; record its source and coverage timestamps in the evidence description. An independent reviewer must inspect `kernel-log.diff` and `modules.diff`, confirm stable kernel/boot identity, increasing uptime, and passing liveness probes, then correlate module changes with the `module_unload` stage. Review the continuous log for coverage gaps, truncation, ring-buffer overflow, journal retention gaps, systemd-state or taint changes, and every new kernel-log error; unexplained changes keep the stage from passing. If the host becomes unreachable, mark `fail` only with independent evidence of that event; otherwise leave the stage pending or blocked. The collector never emits `pass`.
 
 The sidecar compares point-in-time snapshots; it does not prove continuous kernel-log coverage or detect transient module changes. The reviewer must confirm the selected log source spans the full before/after interval and check for truncation, ring-buffer overflow, journal retention gaps, or other coverage loss. If log coverage is uncertain, leave the stage `blocked` or `pending` until independent continuous log evidence covers the attempt; missing coverage is not evidence of no errors. The collector also does not prove a hosted-XNU attempt occurred between captures. Correlate bundle timestamps with separate `hosted_xnu_boot_marker`, `guest_initiated_shutdown`, and `module_unload` evidence from the same run; without those artifacts, those stages remain pending even when the sidecar reports `review_required`.
 
@@ -94,14 +94,14 @@ Do not mark the overall record `pass` unless all five stages pass, a separate re
 
 ## Establish a resource floor
 
-Keep CPU, RAM, and Linux-kernel floors separate, and establish each independently for Intel and AMD. A run-level pass never establishes a resource floor. The v1.3 schema requires each established assessment to identify:
+Keep CPU, RAM, and Linux-kernel floors separate, and establish each independently for Intel and AMD. A run-level pass never establishes a resource floor. The v1.4 schema requires each established assessment to identify:
 
 - hash-addressed upper and lower physical run records from the same CPU vendor;
 - the upper record's complete native-route pass and the lower record's rejection at the expected runtime compatibility/resource gate;
 - structured upper/lower measurements for the specific resource dimension;
 - a hash-addressed independent review confirming record identity, physical status, matching vendor, that only the declared dimension changed, and that the observed lower gate matches the expected gate.
 
-Schema v1.3 requires the upper and lower record references, pair-review vendor, and any CPU floor measurements to match `machine.vendor`. It also binds non-pending stages to the evidence kinds used to review them and requires the physical-confirmation method and evidence type. It cannot dereference record URIs or verify their contents. The independent reviewer must compare each record's ID and SHA-256 with the attached records, verify both physical confirmations and the matching vendor, compare all non-varied inputs, confirm that exactly the declared dimension differs, and confirm the expected and observed gate are identical. Record the reviewer's role and attach a hash-addressed comparison report that names both record IDs and hashes.
+Schema v1.4 requires the upper and lower record references, pair-review vendor, and any CPU floor measurements to match `machine.vendor`. It also binds non-pending stages to the evidence kinds used to review them, requires both sidecar and continuous-log evidence for a passing Linux-integrity stage, and requires the physical-confirmation method and evidence type. It cannot dereference record URIs or verify their contents. The independent reviewer must compare each record's ID and SHA-256 with the attached records, verify both physical confirmations and the matching vendor, compare all non-varied inputs, confirm that exactly the declared dimension differs, and confirm the expected and observed gate are identical. Record the reviewer's role and attach a hash-addressed comparison report that names both record IDs and hashes.
 
 For CPU measurements, record model, family, model number, stepping, microcode, socket/core/`threads_per_core`/logical-CPU topology, a hash-addressed per-logical-CPU feature matrix, the selected logical CPUs, and effective affinity evidence for every worker. The host-profile evidence must preserve each `cpu_record` and the topology fields emitted by the collector. The independent affinity review must confirm that selected CPU IDs exist in the profile and each worker's effective affinity matches the recorded assignment.
 

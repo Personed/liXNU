@@ -97,20 +97,36 @@ five-level paging, FRED, or production host-kernel configurations.
 ## Supplemental call-depth control evidence
 
 PR [#476](https://github.com/Personed/liXNU/pull/476) was merged to `main` at
-`0946a5f`. Its separate Linux v6.12/QEMU TCG fixture selected the effective
-`call_depth_return_thunk`: it recorded the call-depth Kconfig and runtime
-gates, required the normal RETBleed stuffing path without `retbleed=force`,
-and retained the final thunk disassembly with the guest profile and command
-line. [CI run #67](https://github.com/Personed/liXNU/actions/runs/47250153024)
+`0946a5f`. Its separate Linux v6.12/QEMU TCG fixture recorded the call-depth
+Kconfig and runtime gates, selected `call_depth_return_thunk` through the normal
+RETBleed stuffing path without `retbleed=force`, and retained final thunk
+disassembly. [CI run #67](https://github.com/Personed/liXNU/actions/runs/47250153024)
 passed; artifact `x86-ipi-progress-evidence` (`15800610424`, SHA-256
 `baa3e3704aa9fddca9be6a44eda2068adf1c44cd01cb7164967494687df4a8d3`) carries
-that record. This is useful control evidence that a disposable Linux kernel
-can select the expected return thunk under the recorded virtual profile.
+that initial record.
 
-That fixture does not build or execute this bridge, does not establish the
-effective entry/IBT/FRED configuration for the proposed probe, and does not
-measure bridge stack high-water or headroom. It is neither physical CPU
-evidence nor hosted-XNU evidence. The bridge-specific gates below remain open.
+PR [#478](https://github.com/Personed/liXNU/pull/478) was merged at
+`ea645f0`. Its [CI run #69](https://github.com/Personed/liXNU/actions/runs/47262607663)
+retained linked `vmlinux` disassembly for `error_entry` and both return-thunk
+symbols in `entry-and-call-depth-thunks.disasm.txt`; the artifact
+(`15806588441`, SHA-256
+`091af223e50f38fd52e7c2f7fc1bcbc0d4e776583c79639f729293bb3a3c32cd`) also
+records the runtime gates and raw call-depth samples.
+
+In that run, the worker value immediately before `local_irq_restore()` was
+`0xffffffffc0000000`; the tagged single-call wrapper-entry sample (vector 251)
+was `0xfffffffffe000000`, exactly the arithmetic right shift by five. The first
+worker sample after `local_irq_restore()` returned to the original value.
+This observation is consistent with `CALL_DEPTH_ACCOUNT` on the normal Linux
+v6.12 QEMU TCG IPI path, but does not isolate the instruction: the wrapper
+observer runs after `irqentry_enter()`, and the linked `error_entry`
+disassembly predates runtime alternatives and does not show the patched bytes.
+The normal Linux return is a control and does not establish the behavior of the
+proposed bridge's artificial `iretq` path.
+
+These results do not execute the bridge or XNU, measure bridge stack
+high-water/headroom, or establish physical Intel/AMD behavior. The
+bridge-specific gates below remain open.
 
 ## Address-space and event layout
 

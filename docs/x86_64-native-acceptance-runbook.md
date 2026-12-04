@@ -64,12 +64,36 @@ The exact XNU/KDK pair for Tahoe 26.7.3 (25G342) must be supplied by the owner a
    This helper is optional; the record schema has no dependency on it. If it is unavailable, attach equivalent raw reports and mark their source.
    For a pre/post shutdown integrity sidecar, choose a fresh path outside the repository whose final directory does not yet exist. The sudo collector creates it as a root-owned directory with mode `0700`, verifies ownership and privacy, then pins it before writing. Use a new path for each attempt; pre-existing bundles must be root-owned and inaccessible by group/other users. The collector requires GNU-compatible `realpath -m`, `stat -c`, `sort -z`, and `mv -T` options; it checks those capabilities and tests the exact `mktemp` template inside the private bundle, removing the probe before capture:
    ```sh
-   BUNDLE=/path/to/private-evidence-bundle/host-integrity
-   sudo bash tests/x86_64/capture-physical-host-integrity.sh before "$BUNDLE"
-   # Run one native hosted-XNU attempt and preserve its console output separately.
-   sudo bash tests/x86_64/capture-physical-host-integrity.sh after "$BUNDLE"
+   EVIDENCE=/path/to/new/private-evidence-bundle
+   INTEGRITY_BUNDLE="$EVIDENCE/host-integrity"
+   HOST_LOG="$EVIDENCE/linux-kernel-continuous.log"
+   sudo install -d -o root -g root -m 0700 "$EVIDENCE"
+   sudo bash tests/x86_64/capture-physical-host-integrity.sh before "$INTEGRITY_BUNDLE"
    ```
-   The collector snapshots kernel identity/config hash, boot-ID hash, validated numeric uptime, taint state, module inventory, kernel log, and basic Linux liveness. It writes `before/`, `after/`, `comparison/`, and a top-level `manifest.sha256`; save the printed hash of that manifest as a private evidence reference. It writes only to the supplied bundle, refuses paths inside the repository, and rejects a non-empty bundle for `before` so existing files are never overwritten. Run `before` only once per bundle; if its `capture_status` is not `complete`, do not start the guest and use a fresh path for another attempt. `after` emits `automated_result=fail` for changed kernel/config/boot identity or non-increasing measured uptime, `blocked` for unavailable required captures (including liveness probes), an empty kernel journal, or invalid uptime, and `review_required` for complete captures; `review_required` and a zero exit status are not an acceptance pass.
+   The collector snapshots kernel identity/config hash, boot-ID hash, validated numeric uptime, taint state, module inventory, kernel log, and basic Linux liveness. It writes `before/`, `after/`, `comparison/`, and a top-level `manifest.sha256` inside `INTEGRITY_BUNDLE`; save the printed hash of that manifest as a private evidence reference. Keep the separate continuous log and its timestamp markers in the parent `EVIDENCE` directory so the `after` sidecar manifest stays immutable after it is hashed. The collector writes only to the supplied bundle, refuses paths inside the repository, and rejects a non-empty bundle for `before` so existing files are never overwritten. Run `before` only once per bundle; if its `capture_status` is not `complete`, do not start the guest and use a fresh path for another attempt. `after` emits `automated_result=fail` for changed kernel/config/boot identity or non-increasing measured uptime, `blocked` for unavailable required captures (including liveness probes), an empty kernel journal, or invalid uptime, and `review_required` for complete captures; `review_required` and a zero exit status are not an acceptance pass.
+   In a second root terminal, start a current-boot kernel journal capture after the `before` sidecar and before the hosted-XNU attempt. Keep it running through the attempt and until the `after` sidecar completes:
+   ```sh
+   EVIDENCE=/path/to/new/private-evidence-bundle
+   HOST_LOG="$EVIDENCE/linux-kernel-continuous.log"
+   umask 077
+   START_UTC=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+   printf '%s\n' "$START_UTC" | sudo tee "$EVIDENCE/linux-kernel-log-start.utc" >/dev/null
+   sudo journalctl --kernel --boot --since="$START_UTC" --follow --utc --no-pager --output=short-iso \
+     | sudo tee -- "$HOST_LOG" >/dev/null
+   ```
+   While that command is running, perform one hosted-XNU attempt, preserve its console output separately, and capture the `after` sidecar from another terminal:
+   ```sh
+   EVIDENCE=/path/to/new/private-evidence-bundle
+   INTEGRITY_BUNDLE="$EVIDENCE/host-integrity"
+   sudo bash tests/x86_64/capture-physical-host-integrity.sh after "$INTEGRITY_BUNDLE"
+   ```
+   Only after `after` completes, stop the journal capture with Ctrl-C and record its end time and digest:
+   ```sh
+   printf '%s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" | sudo tee "$EVIDENCE/linux-kernel-log-stop.utc" >/dev/null
+   sudo chmod 0600 "$HOST_LOG" "$EVIDENCE/linux-kernel-log-start.utc" "$EVIDENCE/linux-kernel-log-stop.utc"
+   sudo sha256sum "$HOST_LOG" "$EVIDENCE/linux-kernel-log-start.utc" "$EVIDENCE/linux-kernel-log-stop.utc"
+   ```
+   Reference `linux-kernel-continuous.log` with `kind: stage_log`; include the source and the recorded UTC coverage interval in its evidence description. If `journalctl` is unavailable, use the distribution's kernel-log follow interface and record the exact source, command, timestamps, and digest. An independent reviewer must still inspect for gaps or loss; no collector marks the stage as passed.
 4. Record the exact Linux distribution, running release/build string, kernel source and headers revisions/hashes, running `.config` source/hash, page size, compiler identity/version, Kbuild version, and build manifest. A release string alone does not identify the kernel build used for FKI/XNU.
 5. Record the Tahoe target as **26.7.3 (25G342)** and identify the exact XNU source revision/tree plus the user-supplied kernel artifact by SHA-256. Record FKI, XNU module, and machine-layer source commits, artifact hashes, and build manifests. Keep the artifact bytes out of this repository.
 6. Record installed RAM with its evidence source; `MemTotal` and `MemAvailable` before preparation and at the native boot boundary; memory-limit boot arguments and firmware reservations; and the FKI carve-out's physical range, size, ownership, and XNU-managed memory. Do not infer installed RAM from Linux-visible memory.

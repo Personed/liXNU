@@ -355,6 +355,8 @@ for (cpu, event_index), phases in sorted(wrapper_snapshots.items()):
 		"hardirq_stack_inuse", "rcu_preempt_depth",
 		"lockdep_hardirq_context", "lockdep_softirq_context",
 		"lockdep_hardirqs_enabled", "lockdep_softirqs_enabled",
+		"call_depth_tracking_configured", "call_depth_feature_present",
+		"call_depth_runtime_feature", "call_depth_tracking_active",
 	):
 		if entry.get(key) != exit_snapshot.get(key):
 			errors.append("wrapper context did not return to its entry state: " + key)
@@ -626,6 +628,8 @@ report = {
 				"hardirq_stack_inuse", "rcu_preempt_depth",
 				"lockdep_hardirq_context", "lockdep_softirq_context",
 				"lockdep_hardirqs_enabled", "lockdep_softirqs_enabled",
+				"call_depth_tracking_configured", "call_depth_feature_present",
+				"call_depth_runtime_feature", "call_depth_tracking_active",
 			)) for event in wrapper_events
 		),
 		"test_callbacks_correlated_to_linux_wrappers": wrapper_callbacks_correlated,

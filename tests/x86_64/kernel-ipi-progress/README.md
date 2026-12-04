@@ -43,6 +43,33 @@ samples. The artifact retains the raw serial log, final kernel `.config`,
 kernel release, QEMU version, config-symbol manifest, and SHA-256 hashes for
 the source archive, kernel image, config, patch, probe, and harness.
 
+The fixture also records raw `pcpu_hot.call_depth` values at the wrapper
+entry and exit macros. The value is read before calling the observer and
+passed by value, so the observer's own call/return is outside that captured
+value. These wrapper samples are after `irqentry_enter()` and before
+`irqentry_exit()`; they do not isolate the `CALL_DEPTH_ACCOUNT` instruction.
+The owner kthread records a baseline immediately before `local_irq_restore()`
+releases the pending single-call IPI, then reads `call_depth` as its first
+statement after `local_irq_restore()` returns. The report records the CPU,
+preempt count, IRQ state, and gate state for both points. It does not assume
+the values should be equal.
+
+The report distinguishes `CONFIG_MITIGATION_CALL_DEPTH_TRACKING`, boot-CPU
+`X86_FEATURE_CALL_DEPTH` presence, and the effective runtime feature state.
+The fixture does not force or synthesize this feature bit. If the configuration
+or runtime gate is off, `call_depth_control.measurement_status` is
+`not_exercised`; a zero value is not evidence that the transform ran. The
+overall `pass` result continues to describe the Linux IPI-progress control,
+not successful call-depth-transform measurement. The final `.config`, command
+line, raw log, and source and patch hashes are retained so the gate can be
+checked later.
+
+The fixture does not yet capture final kernel disassembly or prove the
+effective call-depth transform and return thunk. It also records only
+point-in-time stack pointers; task and hardirq stack high-water/headroom remain
+unmeasured, and none of these Linux-only measurements describe bridge or shim
+stacks.
+
 The owner kthread also records the same context immediately before its
 IRQ-off window, during that window, and after `local_irq_restore()` and
 `preempt_enable()` have run and the remote worker has completed. After the

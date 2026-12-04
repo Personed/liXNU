@@ -171,7 +171,7 @@ static void lixnu_ipi_log_wrapper_report(
 			const struct lixnu_test_ipi_wrapper_snapshot *snapshot =
 				snapshots[phase];
 
-			pr_info("LIXNU_TEST_MEDIATION_IPI_WRAPPER phase=%s event=%u cpu=%u vector=%u tag=%u task_pid=%u preempt_count=%u softirq_pending=%#x rcu_preempt_depth=%d lockdep_hardirq_context=%d lockdep_softirq_context=%d lockdep_hardirqs_enabled=%u lockdep_softirqs_enabled=%u stack_pointer=%#llx irqs_disabled=%u hardirq=%u serving_softirq=%u in_task=%u in_nmi=%u rcu_watching=%u hardirq_stack_inuse=%u lockdep_configured=%u call_depth=%#llx call_depth_tracking_configured=%u call_depth_feature_present=%u call_depth_runtime_feature=%u call_depth_tracking_active=%u complete=%u\n",
+			pr_info("LIXNU_TEST_MEDIATION_IPI_WRAPPER phase=%s event=%u cpu=%u vector=%u tag=%u task_pid=%u preempt_count=%u softirq_pending=%#x rcu_preempt_depth=%d lockdep_hardirq_context=%d lockdep_softirq_context=%d lockdep_hardirqs_enabled=%u lockdep_softirqs_enabled=%u stack_pointer=%#llx irqs_disabled=%u hardirq=%u serving_softirq=%u in_task=%u in_nmi=%u rcu_watching=%u hardirq_stack_inuse=%u lockdep_configured=%u call_depth=%#llx call_depth_tracking_configured=%u call_depth_feature_present=%u call_depth_runtime_feature=%u call_depth_tracking_active=%u call_depth_return_thunk_selected=%u complete=%u\n",
 				phase ? "exit" : "entry", event_index,
 				snapshot->cpu, snapshot->vector, event->tag,
 				snapshot->task_pid, snapshot->preempt_count,
@@ -192,6 +192,7 @@ static void lixnu_ipi_log_wrapper_report(
 				snapshot->call_depth_feature_present,
 				snapshot->call_depth_runtime_feature,
 				snapshot->call_depth_tracking_active,
+				snapshot->call_depth_return_thunk_selected,
 				event->complete);
 		}
 	}

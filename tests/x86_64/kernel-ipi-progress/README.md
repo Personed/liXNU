@@ -40,8 +40,10 @@ outer snapshots should show `hardirq=0`, `in_task=1`, and local IRQs disabled,
 while callback snapshots inside the handler show hardirq context. The parser
 checks selected IRQ, RCU, and lockdep fields across each pair of wrapper
 samples. The artifact retains the raw serial log, final kernel `.config`,
-kernel release, QEMU version, config-symbol manifest, and SHA-256 hashes for
-the source archive, kernel image, config, patch, probe, and harness.
+kernel release, QEMU version, config-symbol manifest, QEMU CPU model and exact
+command line, final `vmlinux` disassembly for both return-thunk symbols, and
+SHA-256 hashes for the source archive, kernel image, `vmlinux`, disassembly,
+config, patch, probe, and harness.
 
 The fixture also records raw `pcpu_hot.call_depth` values at the wrapper
 entry and exit macros. The value is read before calling the observer and
@@ -55,24 +57,24 @@ preempt count, IRQ state, and gate state for both points. It does not assume
 the values should be equal.
 
 The report distinguishes `CONFIG_MITIGATION_CALL_DEPTH_TRACKING`, the
-boot-CPU `X86_FEATURE_CALL_DEPTH` kernel capability bit, and the effective
-runtime feature state. This bit is set by the Linux mitigation path; it is not
-a raw CPUID hardware feature. The fixture requests `retbleed=stuff` but does
-not use `retbleed=force` or synthesize the capability. If RETBleed mitigation
-is not selected for the disposable CPU, or the configuration/runtime gate is
-off, `call_depth_control.measurement_status` is `not_exercised`; a zero value
-is not evidence that the transform ran. These fields are mitigation-gate
-evidence only and do not establish a physical CPU feature floor. The overall
-`pass` result continues to describe the Linux IPI-progress control, not
-successful call-depth-transform measurement. The final `.config`, command
-line, raw log, and source and patch hashes are retained so the gate can be
-checked later.
+boot-CPU `X86_FEATURE_CALL_DEPTH` kernel capability bit, the effective runtime
+feature state, and the actual `x86_return_thunk == call_depth_return_thunk`
+pointer selection. The feature bit is set by the Linux mitigation path; it is
+not a raw CPUID hardware feature. The fixture uses QEMU TCG's
+`Skylake-Client,+hypervisor` model, which Linux v6.12 classifies as RETBleed
+affected, and requests `spectre_v2=retpoline retbleed=stuff` without
+`retbleed=force`. Validation requires the kernel's `RETBleed: Mitigation:
+Stuffing` message and the runtime pointer comparison. If either gate is absent,
+the fixture fails instead of treating a zero sample as evidence. The report
+also packages final `vmlinux` disassembly for `call_depth_return_thunk` and
+`__x86_return_thunk`, along with the exact virtual CPU and kernel command line.
 
-The fixture does not yet capture final kernel disassembly or prove the
-effective call-depth transform and return thunk. It also records only
-point-in-time stack pointers; task and hardirq stack high-water/headroom remain
-unmeasured, and none of these Linux-only measurements describe bridge or shim
-stacks.
+`measurement_status=effective_thunk_selected` confirms selection in this
+emulated Linux kernel. It does not prove a particular bridge call site used
+that thunk, establish a physical CPU feature floor, or demonstrate physical
+Intel/AMD behavior. The artifact still records only point-in-time stack
+pointers; task and hardirq stack high-water/headroom remain unmeasured, and
+none of these Linux-only measurements describe bridge or shim stacks.
 
 The owner kthread also records the same context immediately before its
 IRQ-off window, during that window, and after `local_irq_restore()` and

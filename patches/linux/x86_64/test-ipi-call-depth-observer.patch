@@ -3,12 +3,13 @@ Subject: [PATCH] test: capture call-depth state in Linux IPI fixture
 
 --- a/include/linux/lixnu_test_ipi_wrapper_audit.h
 +++ b/include/linux/lixnu_test_ipi_wrapper_audit.h
-@@ -24,0 +25,5 @@
+@@ -24,0 +25,6 @@
 +	u64 call_depth;
 +	u8 call_depth_tracking_configured;
 +	u8 call_depth_feature_present;
 +	u8 call_depth_runtime_feature;
 +	u8 call_depth_tracking_active;
++	u8 call_depth_return_thunk_selected;
 @@ -55,2 +60,10 @@
 -void lixnu_test_ipi_wrapper_audit_enter(unsigned int vector);
 -void lixnu_test_ipi_wrapper_audit_exit(unsigned int vector);
@@ -64,17 +65,26 @@ Subject: [PATCH] test: capture call-depth state in Linux IPI fixture
 +			cpu_feature_enabled(X86_FEATURE_CALL_DEPTH)); \
 --- a/arch/x86/kernel/lixnu_test_ipi_wrapper_audit.c
 +++ b/arch/x86/kernel/lixnu_test_ipi_wrapper_audit.c
+@@ -18,0 +19,1 @@
++#include <asm/nospec-branch.h>
 @@ -39 +39,3 @@
 -	struct lixnu_test_ipi_wrapper_snapshot *snapshot, unsigned int vector)
 +	struct lixnu_test_ipi_wrapper_snapshot *snapshot, unsigned int vector,
 +	u64 call_depth, bool tracking_configured, bool feature_present,
 +	bool runtime_feature)
-@@ -43,0 +46,5 @@
+@@ -43,0 +46,12 @@
 +	snapshot->call_depth = call_depth;
 +	snapshot->call_depth_tracking_configured = tracking_configured;
 +	snapshot->call_depth_feature_present = feature_present;
 +	snapshot->call_depth_runtime_feature = runtime_feature;
-+	snapshot->call_depth_tracking_active = tracking_configured && runtime_feature;
++#if IS_ENABLED(CONFIG_MITIGATION_CALL_DEPTH_TRACKING)
++	snapshot->call_depth_return_thunk_selected =
++		x86_return_thunk == call_depth_return_thunk;
++#else
++	snapshot->call_depth_return_thunk_selected = false;
++#endif
++	snapshot->call_depth_tracking_active = tracking_configured &&
++		runtime_feature && snapshot->call_depth_return_thunk_selected;
 @@ -130 +137,5 @@
 -void lixnu_test_ipi_wrapper_audit_enter(unsigned int vector)
 +void lixnu_test_ipi_wrapper_audit_enter_call_depth(unsigned int vector,

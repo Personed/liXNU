@@ -42,7 +42,7 @@ jobs:
           sudo apt-get install -y -qq build-essential binutils bc bison flex libelf-dev libssl-dev qemu-system-x86 busybox-static cpio
       - name: Fetch and verify pinned Linux source
         run: |
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/linux-6.12.tar.gz" https://github.com/torvalds/linux/archive/refs/tags/v6.12.tar.gz
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/linux-6.12.tar.gz" https://codeload.github.com/torvalds/linux/tar.gz/refs/tags/v6.12
           echo 'c148131ddf77ec5252eb1067cad8ed62b498c4bee79cc46b44659f2348cbd494  '"$RUNNER_TEMP/linux-6.12.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/linux-6.12.tar.gz" -C "$RUNNER_TEMP"
       - name: Build disposable Linux test kernel

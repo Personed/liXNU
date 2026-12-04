@@ -75,15 +75,15 @@ jobs:
           evidence="$RUNNER_TEMP/ipi-progress-evidence"
           mkdir -p "$evidence"
           vmlinux="$RUNNER_TEMP/linux-build/vmlinux"
-          disassembly="$evidence/call-depth-thunks.disasm.txt"
+          disassembly="$evidence/entry-and-call-depth-thunks.disasm.txt"
           if [[ -s "$vmlinux" ]]; then
             {
-              for symbol in call_depth_return_thunk __x86_return_thunk; do
+              for symbol in error_entry call_depth_return_thunk __x86_return_thunk; do
                 printf '===== %s =====\n' "$symbol"
                 objdump -dr --disassemble="$symbol" "$vmlinux"
               done
             } > "$disassembly"
-            for symbol in call_depth_return_thunk __x86_return_thunk; do
+            for symbol in error_entry call_depth_return_thunk __x86_return_thunk; do
               if ! grep -F "<$symbol>:" "$disassembly" >/dev/null; then
                 printf 'missing disassembly symbol: %s\n' "$symbol" >&2
                 exit 1
@@ -117,7 +117,7 @@ jobs:
           config-symbols.txt|$evidence/config-symbols.txt
           linux-6.12-bzImage|$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage
           linux-6.12-vmlinux|$RUNNER_TEMP/linux-build/vmlinux
-          call-depth-thunks.disasm.txt|$evidence/call-depth-thunks.disasm.txt
+          entry-and-call-depth-thunks.disasm.txt|$evidence/entry-and-call-depth-thunks.disasm.txt
           qemu-version.txt|$evidence/qemu-version.txt
           qemu-command-line.txt|$evidence/qemu-command-line.txt
           kernel-command-line.txt|$evidence/kernel-command-line.txt

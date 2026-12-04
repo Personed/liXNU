@@ -41,9 +41,9 @@ while callback snapshots inside the handler show hardirq context. The parser
 checks selected IRQ, RCU, and lockdep fields across each pair of wrapper
 samples. The artifact retains the raw serial log, final kernel `.config`,
 kernel release, QEMU version, config-symbol manifest, QEMU CPU model and exact
-command line, final `vmlinux` disassembly for both return-thunk symbols, and
-SHA-256 hashes for the source archive, kernel image, `vmlinux`, disassembly,
-config, patch, probe, and harness.
+command line, linked `vmlinux` disassembly for `error_entry` and both return-thunk
+symbols, and SHA-256 hashes for the source archive, kernel image, `vmlinux`,
+disassembly, config, patch, probe, and harness.
 
 The fixture also records raw `pcpu_hot.call_depth` values at the wrapper
 entry and exit macros. The value is read before calling the observer and
@@ -66,8 +66,13 @@ affected, and requests `spectre_v2=retpoline retbleed=stuff` without
 `retbleed=force`. Validation requires the kernel's `RETBleed: Mitigation:
 Stuffing` message and the runtime pointer comparison. If either gate is absent,
 the fixture fails instead of treating a zero sample as evidence. The report
-also packages final `vmlinux` disassembly for `call_depth_return_thunk` and
-`__x86_return_thunk`, along with the exact virtual CPU and kernel command line.
+also packages linked `vmlinux` disassembly for `error_entry`,
+`call_depth_return_thunk`, and `__x86_return_thunk`, along with the exact virtual
+CPU and kernel command line. This is the linked image before Linux applies
+runtime alternatives; it does not show the post-boot patched bytes, isolate the
+`CALL_DEPTH_ACCOUNT` transition, or prove which entry alternative was active.
+The feature gate and effective return-thunk selection remain separately
+recorded for the emulated guest.
 
 `measurement_status=effective_thunk_selected` confirms selection in this
 emulated Linux kernel. It does not prove a particular bridge call site used

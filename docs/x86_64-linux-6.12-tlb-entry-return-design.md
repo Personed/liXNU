@@ -124,9 +124,24 @@ disassembly predates runtime alternatives and does not show the patched bytes.
 The normal Linux return is a control and does not establish the behavior of the
 proposed bridge's artificial `iretq` path.
 
-These results do not execute the bridge or XNU, measure bridge stack
-high-water/headroom, or establish physical Intel/AMD behavior. The
-bridge-specific gates below remain open.
+PR [#479](https://github.com/Personed/liXNU/pull/479) was merged to `main` at
+`60d3f8d`. Linux v6.12/QEMU TCG CI run #72
+([`47267457202`](https://github.com/Personed/liXNU/actions/runs/47267457202))
+captured three selected `X86_FEATURE_CALL_DEPTH` alternatives at `error_entry`.
+The parser retained all three byte groups and identified exactly one 9-byte
+`GS sarq $5` call-depth accounting instruction by its encoding, while
+preserving the other selected sites for review. Artifact
+`x86-ipi-progress-evidence` (`15810115089`, ZIP SHA-256
+`b23e970d0950d657094c52ed74d5894d499df8443bfeeea263f42ad75363a419`)
+contains the run record. Linux emits these computed bytes immediately before
+`text_poke_early()`; they are not a patched-memory readback or proof that the
+instruction executed.
+
+The #476, #478, and #479 fixtures do not build or execute this bridge or XNU,
+do not establish the effective entry/IBT/FRED configuration for the proposed
+probe, and do not measure bridge stack high-water or headroom. They are neither
+physical CPU evidence nor hosted-XNU evidence. The bridge-specific gates below
+remain open.
 
 ## Address-space and event layout
 

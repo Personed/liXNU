@@ -43,7 +43,7 @@ samples. The artifact retains the raw serial log, final kernel `.config`,
 kernel release, QEMU version, config-symbol manifest, QEMU CPU model and exact
 command line, linked `vmlinux` disassembly for `error_entry` and both return-thunk
 symbols, and SHA-256 hashes for the source archive, kernel image, `vmlinux`,
-disassembly, config, patch, probe, and harness.
+disassembly, config, patch, probe, harness, and filtered runtime-alternative log.
 
 The fixture also records raw `pcpu_hot.call_depth` values at the wrapper
 entry and exit macros. The value is read before calling the observer and
@@ -68,11 +68,19 @@ Stuffing` message and the runtime pointer comparison. If either gate is absent,
 the fixture fails instead of treating a zero sample as evidence. The report
 also packages linked `vmlinux` disassembly for `error_entry`,
 `call_depth_return_thunk`, and `__x86_return_thunk`, along with the exact virtual
-CPU and kernel command line. This is the linked image before Linux applies
-runtime alternatives; it does not show the post-boot patched bytes, isolate the
-`CALL_DEPTH_ACCOUNT` transition, or prove which entry alternative was active.
-The feature gate and effective return-thunk selection remain separately
-recorded for the emulated guest.
+CPU and kernel command line. That linked image is from before Linux applies
+runtime alternatives. The guest also boots with `debug-alternative=1` and
+retains the selected `X86_FEATURE_CALL_DEPTH` alternative at `error_entry` in
+`runtime-alternatives.txt`, including the old, replacement, and computed final
+bytes. The parser requires exactly one such record and validates the final
+instruction encoding as the GS `sarq $5` sequence.
+
+Linux emits these byte records immediately before `text_poke_early()`. They show
+the selected alternative and bytes Linux intends to write; they are not a
+readback after patching or evidence that the instruction executed. The worker
+and wrapper samples still do not isolate the `CALL_DEPTH_ACCOUNT` transition.
+The feature gate, effective return-thunk selection, and selected entry
+alternative remain separate fields in the emulated guest report.
 
 `measurement_status=effective_thunk_selected` confirms selection in this
 emulated Linux kernel. It does not prove a particular bridge call site used

@@ -42,7 +42,7 @@ cpu_value() {
   ' /proc/cpuinfo
 }
 
-emit profile_version 1
+emit profile_version 2
 emit capture_phase "$phase"
 emit capture_time_utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 emit architecture "$architecture"
@@ -147,15 +147,47 @@ if [[ -z $memory_args ]]; then
 fi
 emit memory_limit_boot_arguments "$memory_args"
 
-virtualization=unavailable
-if command -v systemd-detect-virt >/dev/null 2>&1; then
-  if detected=$(systemd-detect-virt --vm 2>/dev/null); then
-    virtualization=$detected
+systemd_detect_virt=$(command -v systemd-detect-virt 2>/dev/null || true)
+virtualization_detector=unavailable
+probe_virtualization() {
+  local mode=$1
+  local output= identifier= status= exit_code=
+  if [[ -z $systemd_detect_virt ]]; then
+    status=unavailable
+    identifier=unavailable
+    exit_code=unavailable
+  elif output=$("$systemd_detect_virt" "--$mode" 2>/dev/null); then
+    status=detected
+    identifier=$output
+    exit_code=0
+    if [[ $mode == vm ]]; then
+      virtualization_detector=$output
+    fi
   else
-    virtualization=none-detected
+    exit_code=$?
+    identifier=$output
+    if (( exit_code == 1 )); then
+      status=not_detected
+    else
+      status=error
+    fi
+    if [[ $mode == vm ]]; then
+      virtualization_detector=none-detected
+    fi
   fi
-fi
-emit virtualization_detector "$virtualization"
+  printf -v "virtualization_${mode}_status" '%s' "$status"
+  printf -v "virtualization_${mode}_identifier" '%s' "$identifier"
+  printf -v "virtualization_${mode}_exit_code" '%s' "$exit_code"
+}
+probe_virtualization vm
+probe_virtualization container
+emit virtualization_detector "$virtualization_detector"
+emit virtualization_vm_status "$virtualization_vm_status"
+emit virtualization_vm_identifier "$virtualization_vm_identifier"
+emit virtualization_vm_exit_code "$virtualization_vm_exit_code"
+emit virtualization_container_status "$virtualization_container_status"
+emit virtualization_container_identifier "$virtualization_container_identifier"
+emit virtualization_container_exit_code "$virtualization_container_exit_code"
 
 release=$(uname -r)
 config_source=unavailable

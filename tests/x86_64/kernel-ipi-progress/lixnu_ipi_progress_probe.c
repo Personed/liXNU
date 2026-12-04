@@ -23,6 +23,7 @@
 #include <linux/timekeeping.h>
 #include <linux/types.h>
 #include <asm/current.h>
+#include <asm/cpufeature.h>
 #include <asm/irq_vectors.h>
 #include <asm/processor.h>
 
@@ -78,6 +79,19 @@ struct lixnu_ipi_progress_probe {
 	bool callback_snapshots_valid;
 	bool owner_snapshots_valid;
 	bool wrapper_audit_valid;
+	bool call_depth_samples_valid;
+	bool call_depth_tracking_configured;
+	bool call_depth_feature_present;
+	bool call_depth_runtime_feature;
+	bool call_depth_tracking_active;
+	bool call_depth_worker_before_restore_irqs_disabled;
+	bool call_depth_worker_resumed_irqs_disabled;
+	u64 call_depth_worker_before_restore;
+	u64 call_depth_worker_resumed;
+	unsigned int call_depth_worker_before_restore_cpu;
+	unsigned int call_depth_worker_resumed_cpu;
+	unsigned int call_depth_worker_before_restore_preempt_count;
+	unsigned int call_depth_worker_resumed_preempt_count;
 	struct lixnu_test_ipi_wrapper_report owner_wrapper_report;
 	struct lixnu_test_ipi_wrapper_report observer_wrapper_report;
 	struct lixnu_ipi_context_snapshot owner_before;
@@ -157,7 +171,7 @@ static void lixnu_ipi_log_wrapper_report(
 			const struct lixnu_test_ipi_wrapper_snapshot *snapshot =
 				snapshots[phase];
 
-			pr_info("LIXNU_TEST_MEDIATION_IPI_WRAPPER phase=%s event=%u cpu=%u vector=%u tag=%u task_pid=%u preempt_count=%u softirq_pending=%#x rcu_preempt_depth=%d lockdep_hardirq_context=%d lockdep_softirq_context=%d lockdep_hardirqs_enabled=%u lockdep_softirqs_enabled=%u stack_pointer=%#llx irqs_disabled=%u hardirq=%u serving_softirq=%u in_task=%u in_nmi=%u rcu_watching=%u hardirq_stack_inuse=%u lockdep_configured=%u complete=%u\n",
+			pr_info("LIXNU_TEST_MEDIATION_IPI_WRAPPER phase=%s event=%u cpu=%u vector=%u tag=%u task_pid=%u preempt_count=%u softirq_pending=%#x rcu_preempt_depth=%d lockdep_hardirq_context=%d lockdep_softirq_context=%d lockdep_hardirqs_enabled=%u lockdep_softirqs_enabled=%u stack_pointer=%#llx irqs_disabled=%u hardirq=%u serving_softirq=%u in_task=%u in_nmi=%u rcu_watching=%u hardirq_stack_inuse=%u lockdep_configured=%u call_depth=%#llx call_depth_tracking_configured=%u call_depth_feature_present=%u call_depth_runtime_feature=%u call_depth_tracking_active=%u call_depth_return_thunk_selected=%u complete=%u\n",
 				phase ? "exit" : "entry", event_index,
 				snapshot->cpu, snapshot->vector, event->tag,
 				snapshot->task_pid, snapshot->preempt_count,
@@ -172,9 +186,31 @@ static void lixnu_ipi_log_wrapper_report(
 				snapshot->in_serving_softirq, snapshot->in_task,
 				snapshot->in_nmi, snapshot->rcu_watching,
 				snapshot->hardirq_stack_inuse,
-				snapshot->lockdep_configured, event->complete);
+				snapshot->lockdep_configured,
+				(unsigned long long)snapshot->call_depth,
+				snapshot->call_depth_tracking_configured,
+				snapshot->call_depth_feature_present,
+				snapshot->call_depth_runtime_feature,
+				snapshot->call_depth_tracking_active,
+				snapshot->call_depth_return_thunk_selected,
+				event->complete);
 		}
 	}
+}
+
+static void lixnu_ipi_log_call_depth_sample(
+	const char *phase, struct lixnu_ipi_progress_probe *probe,
+	unsigned int cpu, u64 value,
+	unsigned int preempt_count, bool irqs_disabled)
+{
+	pr_info("LIXNU_TEST_MEDIATION_IPI_CALL_DEPTH phase=%s cpu=%u preempt_count=%u irqs_disabled=%u tracking_configured=%u feature_present=%u runtime_feature=%u tracking_active=%u value=%#llx\n",
+		phase, cpu,
+		preempt_count, (unsigned int)irqs_disabled,
+		(unsigned int)probe->call_depth_tracking_configured,
+		(unsigned int)probe->call_depth_feature_present,
+		(unsigned int)probe->call_depth_runtime_feature,
+		(unsigned int)probe->call_depth_tracking_active,
+		(unsigned long long)value);
 }
 
 static int lixnu_find_other_online_cpu(unsigned int owner_cpu)
@@ -405,7 +441,31 @@ static int lixnu_ipi_owner_thread(void *opaque)
 	probe->callback_during_window = atomic_read(&probe->callback_seen);
 	probe->remote_completed_during_window =
 		atomic_read(&probe->remote_completed);
+	probe->call_depth_tracking_configured =
+		IS_ENABLED(CONFIG_MITIGATION_CALL_DEPTH_TRACKING);
+	probe->call_depth_feature_present = boot_cpu_has(X86_FEATURE_CALL_DEPTH);
+	probe->call_depth_runtime_feature = cpu_feature_enabled(X86_FEATURE_CALL_DEPTH);
+	probe->call_depth_tracking_active =
+		probe->call_depth_tracking_configured &&
+		probe->call_depth_runtime_feature;
+	probe->call_depth_worker_before_restore_cpu = raw_smp_processor_id();
+	probe->call_depth_worker_before_restore_preempt_count = preempt_count();
+	probe->call_depth_worker_before_restore_irqs_disabled = irqs_disabled();
+#if IS_ENABLED(CONFIG_MITIGATION_CALL_DEPTH_TRACKING)
+	probe->call_depth_worker_before_restore = __this_cpu_read(pcpu_hot.call_depth);
+#else
+	probe->call_depth_worker_before_restore = 0;
+#endif
 	local_irq_restore(flags);
+#if IS_ENABLED(CONFIG_MITIGATION_CALL_DEPTH_TRACKING)
+	probe->call_depth_worker_resumed = __this_cpu_read(pcpu_hot.call_depth);
+#else
+	probe->call_depth_worker_resumed = 0;
+#endif
+	probe->call_depth_worker_resumed_cpu = raw_smp_processor_id();
+	probe->call_depth_worker_resumed_preempt_count = preempt_count();
+	probe->call_depth_worker_resumed_irqs_disabled = irqs_disabled();
+	probe->call_depth_samples_valid = true;
 	/*
 	 * The remote worker waits for this task-context handoff before it queues
 	 * the generic call-function IPI. Keep the owner active so its wrapper
@@ -460,6 +520,10 @@ static int lixnu_ipi_owner_thread(void *opaque)
 				error = audit_error;
 		} else {
 			probe->wrapper_audit_valid = true;
+			if (!probe->call_depth_samples_valid) {
+				if (!error)
+					error = -EUCLEAN;
+			}
 			if (probe->owner_wrapper_report.overflow ||
 			    probe->observer_wrapper_report.overflow ||
 			    probe->owner_wrapper_report.count >
@@ -634,6 +698,20 @@ static int __init lixnu_ipi_progress_init(void)
 				      &lixnu_ipi_probe.callback_entry);
 		lixnu_ipi_log_context("callback_exit",
 				      &lixnu_ipi_probe.callback_exit);
+	}
+	if (READ_ONCE(lixnu_ipi_probe.call_depth_samples_valid)) {
+		lixnu_ipi_log_call_depth_sample(
+			"worker_before_irq_restore", &lixnu_ipi_probe,
+			lixnu_ipi_probe.call_depth_worker_before_restore_cpu,
+			lixnu_ipi_probe.call_depth_worker_before_restore,
+			lixnu_ipi_probe.call_depth_worker_before_restore_preempt_count,
+			lixnu_ipi_probe.call_depth_worker_before_restore_irqs_disabled);
+		lixnu_ipi_log_call_depth_sample(
+			"worker_resumed", &lixnu_ipi_probe,
+			lixnu_ipi_probe.call_depth_worker_resumed_cpu,
+			lixnu_ipi_probe.call_depth_worker_resumed,
+			lixnu_ipi_probe.call_depth_worker_resumed_preempt_count,
+			lixnu_ipi_probe.call_depth_worker_resumed_irqs_disabled);
 	}
 	if (READ_ONCE(lixnu_ipi_probe.wrapper_audit_valid)) {
 		lixnu_ipi_log_wrapper_report(

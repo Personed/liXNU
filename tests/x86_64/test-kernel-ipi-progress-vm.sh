@@ -20,7 +20,12 @@ cleanup()
 	trap - EXIT
 	if [[ -n "$evidence_dir" ]]; then
 		mkdir -p "$evidence_dir" 2>/dev/null || true
-		for file in qemu.log qemu.txt ipi-progress-evidence.json; do
+		for file in \
+			qemu.log \
+			qemu.txt \
+			qemu-command-line.txt \
+			kernel-command-line.txt \
+			ipi-progress-evidence.json; do
 			if [[ -f "$stage/$file" ]]; then
 				cp -f "$stage/$file" "$evidence_dir/$file" 2>/dev/null || true
 			fi
@@ -81,19 +86,35 @@ chmod 0755 "$stage/rootfs/init"
 	find . -print0 | sort -z | cpio --null --create --format=newc --owner=0:0 2>/dev/null
 ) | gzip -n -9 > "$stage/initrd.gz"
 
+kernel_command_line='console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 no5lvl spectre_v2=retpoline retbleed=stuff'
+qemu_cpu_model='Skylake-Client,+hypervisor'
+qemu_args=(
+	-machine q35
+	-accel tcg
+	-cpu "$qemu_cpu_model"
+	-smp 3
+	-m 1024
+	-kernel "$kernel"
+	-initrd "$stage/initrd.gz"
+	-append "$kernel_command_line"
+	-display none
+	-serial stdio
+	-monitor none
+	-no-reboot
+)
+printf '%q ' qemu-system-x86_64 "${qemu_args[@]}" > "$stage/qemu-command-line.txt"
+printf '\n' >> "$stage/qemu-command-line.txt"
+printf '%s\n' "$kernel_command_line" > "$stage/kernel-command-line.txt"
 set +e
-timeout --kill-after=20 180 qemu-system-x86_64 -machine q35 -accel tcg \
-	-cpu max,+hypervisor -smp 3 -m 1024 -kernel "$kernel" \
-	-initrd "$stage/initrd.gz" \
-	-append 'console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 no5lvl' \
-	-display none -serial stdio -monitor none -no-reboot \
+timeout --kill-after=20 180 qemu-system-x86_64 "${qemu_args[@]}" \
 	> "$stage/qemu.log" 2>&1
 status=$?
 set -e
 tr -d '\r' < "$stage/qemu.log" > "$stage/qemu.txt"
 python3 - "$stage/qemu.txt" "$stage/ipi-progress-evidence.json" \
 	"$status" "$kdir" "$kernel" "$repo" \
-	"${LIXNU_TEST_SOURCE_ARCHIVE:-}" <<'PY'
+	"${LIXNU_TEST_SOURCE_ARCHIVE:-}" "$kernel_command_line" \
+	"$qemu_cpu_model" <<'PY'
 import hashlib
 import json
 import os
@@ -101,7 +122,8 @@ import re
 import sys
 from pathlib import Path
 
-log_path, report_path, exit_status, kdir, kernel, repo, source_archive = sys.argv[1:]
+log_path, report_path, exit_status, kdir, kernel, repo, source_archive, \
+	kernel_command_line, qemu_cpu_model = sys.argv[1:]
 text = Path(log_path).read_text(errors="replace")
 lines = text.splitlines()
 
@@ -242,16 +264,76 @@ for payload in marker_payload("LIXNU_TEST_MEDIATION_IPI_WRAPPER_REPORT "):
 	except (KeyError, ValueError) as error:
 		errors.append("invalid wrapper report: " + str(error))
 
+call_depth_samples = {}
+call_depth_boolean_fields = {
+	"irqs_disabled", "tracking_configured", "feature_present", "runtime_feature", "tracking_active",
+}
+call_depth_integer_fields = {"cpu", "preempt_count", "value"}
+for payload in marker_payload("LIXNU_TEST_MEDIATION_IPI_CALL_DEPTH "):
+	try:
+		fields = parse_fields(payload)
+		phase = fields.pop("phase", None)
+		if phase not in {"worker_before_irq_restore", "worker_resumed"}:
+			raise ValueError("unknown worker call-depth phase")
+		if phase in call_depth_samples:
+			raise ValueError("duplicate worker call-depth phase")
+		missing = call_depth_boolean_fields.union(call_depth_integer_fields) - set(fields)
+		if missing:
+			raise ValueError("call-depth sample missing fields: " + ",".join(sorted(missing)))
+		converted = {}
+		for key, value in fields.items():
+			if key in call_depth_boolean_fields:
+				if value not in {"0", "1"}:
+					raise ValueError("invalid call-depth boolean " + key)
+				converted[key] = value == "1"
+			elif key == "value":
+				converted[key] = int(value, 0)
+			else:
+				converted[key] = int(value, 10)
+		call_depth_samples[phase] = converted
+	except (KeyError, ValueError) as error:
+		errors.append("invalid worker call-depth sample: " + str(error))
+
+required_call_depth_phases = {"worker_before_irq_restore", "worker_resumed"}
+if set(call_depth_samples) != required_call_depth_phases:
+	errors.append("worker baseline/resume call-depth samples are incomplete")
+
+for phase, expected in {
+	"worker_before_irq_restore": True,
+	"worker_resumed": False,
+}.items():
+	if phase in call_depth_samples and call_depth_samples[phase].get("irqs_disabled") is not expected:
+		errors.append(phase + " has an unexpected local IRQ state")
+for sample in call_depth_samples.values():
+	if sample.get("tracking_active") != (
+			sample.get("tracking_configured") and sample.get("runtime_feature")):
+		errors.append("worker call-depth active gate does not match config/runtime flags")
+if set(call_depth_samples) == required_call_depth_phases:
+	before = call_depth_samples["worker_before_irq_restore"]
+	resumed = call_depth_samples["worker_resumed"]
+	if before.get("cpu") != resumed.get("cpu"):
+		errors.append("call-depth worker samples came from different CPUs")
+	if before.get("preempt_count") != resumed.get("preempt_count"):
+		errors.append("call-depth worker preempt_count did not return to its sample baseline")
+	if before.get("tracking_configured") != resumed.get("tracking_configured") or \
+			before.get("feature_present") != resumed.get("feature_present") or \
+			before.get("runtime_feature") != resumed.get("runtime_feature") or \
+			before.get("tracking_active") != resumed.get("tracking_active"):
+		errors.append("call-depth worker gate state changed across the native IPI")
+
 wrapper_snapshots = {}
 wrapper_boolean_fields = {
 	"irqs_disabled", "hardirq", "serving_softirq", "in_task", "in_nmi",
 	"rcu_watching", "hardirq_stack_inuse", "lockdep_configured", "complete",
+	"call_depth_tracking_configured", "call_depth_runtime_feature",
+	"call_depth_feature_present",
+	"call_depth_tracking_active", "call_depth_return_thunk_selected",
 }
 wrapper_integer_fields = {
 	"event", "cpu", "vector", "tag", "task_pid", "preempt_count",
 	"softirq_pending", "rcu_preempt_depth", "lockdep_hardirq_context",
 	"lockdep_softirq_context", "lockdep_hardirqs_enabled",
-	"lockdep_softirqs_enabled", "stack_pointer",
+	"lockdep_softirqs_enabled", "stack_pointer", "call_depth",
 }
 for payload in marker_payload("LIXNU_TEST_MEDIATION_IPI_WRAPPER "):
 	try:
@@ -268,7 +350,7 @@ for payload in marker_payload("LIXNU_TEST_MEDIATION_IPI_WRAPPER "):
 				if value not in {"0", "1"}:
 					raise ValueError("invalid boolean " + key)
 				converted[key] = value == "1"
-			elif key == "softirq_pending" or key == "stack_pointer":
+			elif key in {"softirq_pending", "stack_pointer", "call_depth"}:
 				converted[key] = int(value, 0)
 			else:
 				converted[key] = int(value, 10)
@@ -295,6 +377,9 @@ for (cpu, event_index), phases in sorted(wrapper_snapshots.items()):
 		"hardirq_stack_inuse", "rcu_preempt_depth",
 		"lockdep_hardirq_context", "lockdep_softirq_context",
 		"lockdep_hardirqs_enabled", "lockdep_softirqs_enabled",
+		"call_depth_tracking_configured", "call_depth_feature_present",
+		"call_depth_runtime_feature", "call_depth_tracking_active",
+		"call_depth_return_thunk_selected",
 	):
 		if entry.get(key) != exit_snapshot.get(key):
 			errors.append("wrapper context did not return to its entry state: " + key)
@@ -308,6 +393,13 @@ for (cpu, event_index), phases in sorted(wrapper_snapshots.items()):
 		if snapshot.get("lockdep_configured") and (
 				snapshot.get("lockdep_hardirqs_enabled", -1) != 0):
 			errors.append("lockdep did not report IRQs disabled at wrapper boundary")
+		if snapshot.get("call_depth_tracking_active") != (
+				snapshot.get("call_depth_tracking_configured") and
+				snapshot.get("call_depth_runtime_feature") and
+				snapshot.get("call_depth_return_thunk_selected")):
+			errors.append("wrapper call-depth active gate does not match config/runtime/thunk state")
+		if not snapshot.get("call_depth_tracking_configured") and snapshot.get("call_depth") != 0:
+			errors.append("call_depth value is present while call-depth tracking is not compiled")
 	wrapper_events.append({"cpu": cpu, "event": event_index,
 			       "tag": entry["tag"], "entry": entry,
 			       "exit": exit_snapshot})
@@ -374,6 +466,11 @@ for cpu, expected_tags in expected_wrapper_tags.items():
 
 kernel_config = Path(os.path.join(kdir, ".config"))
 config_text = kernel_config.read_text() if kernel_config.is_file() else ""
+retbleed_stuff_selected = any(
+	"RETBleed: Mitigation: Stuffing" in line for line in lines
+)
+if not retbleed_stuff_selected:
+	errors.append("Skylake TCG guest did not select RETBleed call-depth stuffing")
 x86_fred_disabled = "# CONFIG_X86_FRED is not set" in config_text
 if not x86_fred_disabled:
 	errors.append("CONFIG_X86_FRED is not disabled for wrapper-IDT audit")
@@ -381,6 +478,34 @@ nr_cpus_match = re.search(r"^CONFIG_NR_CPUS=(\d+)$", config_text, re.MULTILINE)
 configured_nr_cpus = int(nr_cpus_match.group(1)) if nr_cpus_match else None
 if configured_nr_cpus != 4:
 	errors.append("CONFIG_NR_CPUS is not set to 4 for the three-vCPU guest")
+call_depth_configured = "CONFIG_MITIGATION_CALL_DEPTH_TRACKING=y" in config_text
+if not call_depth_configured and \
+		"# CONFIG_MITIGATION_CALL_DEPTH_TRACKING is not set" not in config_text:
+	errors.append("MITIGATION_CALL_DEPTH_TRACKING state is missing from final .config")
+if not call_depth_configured:
+	errors.append("MITIGATION_CALL_DEPTH_TRACKING is required for this Skylake TCG profile")
+for phase, sample in call_depth_samples.items():
+	if sample.get("cpu") != summary.get("owner_cpu"):
+		errors.append(phase + " ran on a CPU other than owner_cpu")
+	if sample.get("tracking_configured") != call_depth_configured:
+		errors.append(phase + " call-depth config flag disagrees with final .config")
+for snapshot in (snapshot for phases in wrapper_snapshots.values() for snapshot in phases.values()):
+	if snapshot.get("call_depth_tracking_configured") != call_depth_configured:
+		errors.append("wrapper call-depth config flag disagrees with final .config")
+return_thunk_selections = {
+	snapshot.get("call_depth_return_thunk_selected")
+	for phases in wrapper_snapshots.values()
+	for snapshot in phases.values()
+}
+if len(return_thunk_selections) != 1:
+	errors.append("effective call-depth return-thunk selection is missing or inconsistent")
+call_depth_return_thunk_selected = next(iter(return_thunk_selections), None)
+if call_depth_return_thunk_selected is not True:
+	errors.append("effective x86_return_thunk is not call_depth_return_thunk")
+if not any(sample.get("feature_present") for sample in call_depth_samples.values()):
+	errors.append("boot CPU does not report the call-depth mitigation capability")
+if not any(sample.get("runtime_feature") for sample in call_depth_samples.values()):
+	errors.append("call-depth runtime feature is disabled in the Skylake TCG guest")
 
 for phase, snapshot in snapshots.items():
 	if summary.get("owner_cpu") is not None and snapshot["cpu"] != summary["owner_cpu"]:
@@ -477,29 +602,55 @@ if failure_lines:
 release_path = os.path.join(kdir, "include/config/kernel.release")
 kernel_release = Path(release_path).read_text().strip() if os.path.isfile(release_path) else None
 report = {
-	"schema": "lixnu-test-ipi-progress-v4",
+	"schema": "lixnu-test-ipi-progress-v7",
 	"result": "pass" if not errors else "fail",
 	"execution": {
 		"guest": "disposable Linux x86_64 v6.12",
 		"accelerator": "QEMU TCG",
+		"cpu_model": qemu_cpu_model,
 		"virtual_cpus": 3,
 		"configured_nr_cpus": configured_nr_cpus,
 		"x86_fred_enabled": not x86_fred_disabled,
 		"qemu_exit_status": int(exit_status),
 		"linux_guest_poweroff": powerdown,
 		"kernel_release": kernel_release,
+		"kernel_command_line": kernel_command_line,
 	},
 	"summary": summary,
 	"snapshots": snapshots,
 	"wrapper_reports": {str(cpu): value for cpu, value in wrapper_reports.items()},
 	"wrapper_events": wrapper_events,
+	"call_depth_control": {
+		"tracking_configured": call_depth_configured,
+		"samples": call_depth_samples,
+		"retbleed_stuff_selected": retbleed_stuff_selected,
+		"return_thunk_selected": call_depth_return_thunk_selected,
+		"measurement_status": "effective_thunk_selected" if (
+			call_depth_configured and
+			retbleed_stuff_selected and
+			call_depth_return_thunk_selected is True and
+			any(sample.get("feature_present") for sample in call_depth_samples.values()) and
+			any(sample.get("runtime_feature") for sample in call_depth_samples.values())
+		) else "not_exercised",
+		"feature_present": next((sample["feature_present"]
+			for sample in call_depth_samples.values()), None),
+		"runtime_feature_enabled": next((sample["runtime_feature"]
+			for sample in call_depth_samples.values()), None),
+		"active_gate": next((
+			snapshot["call_depth_tracking_active"]
+			for phases in wrapper_snapshots.values()
+			for snapshot in phases.values()
+		), None),
+	},
 	"inputs": {
 		"linux_source_archive_sha256": sha256(source_archive),
 		"kernel_config_sha256": sha256(os.path.join(kdir, ".config")),
 		"kernel_image_sha256": sha256(kernel),
+		"kernel_vmlinux_sha256": sha256(os.path.join(kdir, "vmlinux")),
 		"mediation_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/0002-lixnu-test-mediation.patch")),
 		"wrapper_audit_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/0006-lixnu-test-ipi-wrapper-audit.patch")),
 		"wrapper_tags_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/0007-lixnu-test-ipi-wrapper-tags.patch")),
+		"call_depth_control_patch_sha256": sha256(os.path.join(repo, "patches/linux/x86_64/test-ipi-call-depth-observer.patch")),
 		"probe_source_sha256": sha256(os.path.join(repo, "tests/x86_64/kernel-ipi-progress/lixnu_ipi_progress_probe.c")),
 		"test_harness_sha256": sha256(os.path.join(repo, "tests/x86_64/test-kernel-ipi-progress-vm.sh")),
 		"serial_log_sha256": sha256(log_path),
@@ -533,9 +684,47 @@ report = {
 				"hardirq_stack_inuse", "rcu_preempt_depth",
 				"lockdep_hardirq_context", "lockdep_softirq_context",
 				"lockdep_hardirqs_enabled", "lockdep_softirqs_enabled",
+				"call_depth_tracking_configured", "call_depth_feature_present",
+				"call_depth_runtime_feature", "call_depth_tracking_active",
+				"call_depth_return_thunk_selected",
 			)) for event in wrapper_events
 		),
 		"test_callbacks_correlated_to_linux_wrappers": wrapper_callbacks_correlated,
+		"worker_call_depth_samples_captured": set(call_depth_samples) == required_call_depth_phases,
+		"call_depth_worker_cpu_and_preempt_state_restored": (
+			set(call_depth_samples) == required_call_depth_phases and
+			call_depth_samples["worker_before_irq_restore"].get("cpu") ==
+			call_depth_samples["worker_resumed"].get("cpu") and
+			call_depth_samples["worker_before_irq_restore"].get("preempt_count") ==
+			call_depth_samples["worker_resumed"].get("preempt_count")
+		),
+		"call_depth_config_matches_build_config": all(
+			sample.get("tracking_configured") == call_depth_configured
+			for sample in call_depth_samples.values()
+		) and all(
+			snapshot.get("call_depth_tracking_configured") == call_depth_configured
+			for phases in wrapper_snapshots.values() for snapshot in phases.values()
+		),
+		"call_depth_gate_flags_consistent": all(
+			sample.get("tracking_active") == (
+				sample.get("tracking_configured") and sample.get("runtime_feature"))
+			for sample in call_depth_samples.values()
+		) and all(
+			snapshot.get("call_depth_tracking_active") == (
+				snapshot.get("call_depth_tracking_configured") and
+				snapshot.get("call_depth_runtime_feature") and
+				snapshot.get("call_depth_return_thunk_selected"))
+			for phases in wrapper_snapshots.values() for snapshot in phases.values()
+		),
+		"retbleed_call_depth_stuffing_selected": retbleed_stuff_selected,
+		"boot_cpu_call_depth_feature_present": any(
+			sample.get("feature_present") for sample in call_depth_samples.values()
+		),
+		"runtime_call_depth_feature_enabled": any(
+			sample.get("runtime_feature") for sample in call_depth_samples.values()
+		),
+		"effective_call_depth_return_thunk_selected":
+			call_depth_return_thunk_selected is True,
 		"x86_fred_disabled": x86_fred_disabled,
 		"kernel_config_supports_three_vcpus": configured_nr_cpus == 4,
 		"linux_guest_poweroff_observed": powerdown,
@@ -546,6 +735,7 @@ report = {
 		"Opt-in per-CPU tags correlate the test callbacks with their Linux wrapper snapshots in this fixture only; untagged wrapper samples are retained as background traffic.",
 		"The generic tagged callback is delivered while the owner kthread is non-preemptible with IRQs enabled; this characterizes the task-context fixture path, not a wrapper arriving during softirq processing.",
 		"The wrapper hooks do not prove pre-IPI state or post-iret return to baseline, and they do not cover the FRED path.",
+		"Call-depth values are raw samples: worker baseline is read immediately before local_irq_restore, resumed is the first read after it returns, and wrapper values are captured after irqentry_enter and before irqentry_exit. Config, boot-CPU feature presence, effective runtime feature, RETBleed stuffing selection, and the x86_return_thunk pointer comparison are separate fields. The artifact also includes final vmlinux disassembly for the return thunks; this proves only the selected mechanism in the emulated Linux fixture, not bridge call-depth or physical behavior.",
 		"This does not exercise the TLB bridge, enter XNU, or establish host recovery or physical Intel/AMD support.",
 		"The stack pointer is a point sample, not a historical stack high-water, budget, or headroom measurement.",
 		"hardirq_stack_inuse is an observed Linux state flag, not proof of bridge-stack safety.",

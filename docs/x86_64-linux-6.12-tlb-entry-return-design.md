@@ -94,6 +94,24 @@ The bridge must reject startup if any assertion fails. The point of this
 profile is to make one test path reviewable; it does not cover PCID-enabled operation, PTI enabled at runtime,
 five-level paging, FRED, or production host-kernel configurations.
 
+## Supplemental call-depth control evidence
+
+PR [#476](https://github.com/Personed/liXNU/pull/476) was merged to `main` at
+`0946a5f`. Its separate Linux v6.12/QEMU TCG fixture selected the effective
+`call_depth_return_thunk`: it recorded the call-depth Kconfig and runtime
+gates, required the normal RETBleed stuffing path without `retbleed=force`,
+and retained the final thunk disassembly with the guest profile and command
+line. [CI run #67](https://github.com/Personed/liXNU/actions/runs/47250153024)
+passed; artifact `x86-ipi-progress-evidence` (`15800610424`, SHA-256
+`baa3e3704aa9fddca9be6a44eda2068adf1c44cd01cb7164967494687df4a8d3`) carries
+that record. This is useful control evidence that a disposable Linux kernel
+can select the expected return thunk under the recorded virtual profile.
+
+That fixture does not build or execute this bridge, does not establish the
+effective entry/IBT/FRED configuration for the proposed probe, and does not
+measure bridge stack high-water or headroom. It is neither physical CPU
+evidence nor hosted-XNU evidence. The bridge-specific gates below remain open.
+
 ## Address-space and event layout
 
 The disposable kernel's built-in test patch owns a per-target shadow IDT and

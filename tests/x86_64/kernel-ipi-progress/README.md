@@ -54,13 +54,17 @@ statement after `local_irq_restore()` returns. The report records the CPU,
 preempt count, IRQ state, and gate state for both points. It does not assume
 the values should be equal.
 
-The report distinguishes `CONFIG_MITIGATION_CALL_DEPTH_TRACKING`, boot-CPU
-`X86_FEATURE_CALL_DEPTH` presence, and the effective runtime feature state.
-The fixture does not force or synthesize this feature bit. If the configuration
-or runtime gate is off, `call_depth_control.measurement_status` is
-`not_exercised`; a zero value is not evidence that the transform ran. The
-overall `pass` result continues to describe the Linux IPI-progress control,
-not successful call-depth-transform measurement. The final `.config`, command
+The report distinguishes `CONFIG_MITIGATION_CALL_DEPTH_TRACKING`, the
+boot-CPU `X86_FEATURE_CALL_DEPTH` kernel capability bit, and the effective
+runtime feature state. This bit is set by the Linux mitigation path; it is not
+a raw CPUID hardware feature. The fixture requests `retbleed=stuff` but does
+not use `retbleed=force` or synthesize the capability. If RETBleed mitigation
+is not selected for the disposable CPU, or the configuration/runtime gate is
+off, `call_depth_control.measurement_status` is `not_exercised`; a zero value
+is not evidence that the transform ran. These fields are mitigation-gate
+evidence only and do not establish a physical CPU feature floor. The overall
+`pass` result continues to describe the Linux IPI-progress control, not
+successful call-depth-transform measurement. The final `.config`, command
 line, raw log, and source and patch hashes are retained so the gate can be
 checked later.
 

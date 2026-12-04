@@ -64,39 +64,37 @@ Subject: [PATCH] test: capture call-depth state in Linux IPI fixture
 +			cpu_feature_enabled(X86_FEATURE_CALL_DEPTH)); \
 --- a/arch/x86/kernel/lixnu_test_ipi_wrapper_audit.c
 +++ b/arch/x86/kernel/lixnu_test_ipi_wrapper_audit.c
-@@ -36,0 +37 @@
-+EXPORT_PER_CPU_SYMBOL_GPL(pcpu_hot);
-@@ -39 +40,3 @@
+@@ -39 +39,3 @@
 -	struct lixnu_test_ipi_wrapper_snapshot *snapshot, unsigned int vector)
 +	struct lixnu_test_ipi_wrapper_snapshot *snapshot, unsigned int vector,
 +	u64 call_depth, bool tracking_configured, bool feature_present,
 +	bool runtime_feature)
-@@ -43,0 +47,5 @@
+@@ -43,0 +46,5 @@
 +	snapshot->call_depth = call_depth;
 +	snapshot->call_depth_tracking_configured = tracking_configured;
 +	snapshot->call_depth_feature_present = feature_present;
 +	snapshot->call_depth_runtime_feature = runtime_feature;
 +	snapshot->call_depth_tracking_active = tracking_configured && runtime_feature;
-@@ -130 +138,5 @@
+@@ -130 +137,5 @@
 -void lixnu_test_ipi_wrapper_audit_enter(unsigned int vector)
 +void lixnu_test_ipi_wrapper_audit_enter_call_depth(unsigned int vector,
 +							  u64 call_depth,
 +							  bool tracking_configured,
 +							  bool feature_present,
 +							  bool runtime_feature)
-@@ -155 +167,3 @@
+@@ -155 +166,3 @@
 -	lixnu_test_ipi_wrapper_capture(&event->entry, vector);
 +	lixnu_test_ipi_wrapper_capture(&event->entry, vector, call_depth,
 +				       tracking_configured, feature_present,
 +				       runtime_feature);
-@@ -185 +199,5 @@
+@@ -185 +198,5 @@
 -void lixnu_test_ipi_wrapper_audit_exit(unsigned int vector)
 +void lixnu_test_ipi_wrapper_audit_exit_call_depth(unsigned int vector,
 +							 u64 call_depth,
 +							 bool tracking_configured,
 +							 bool feature_present,
 +							 bool runtime_feature)
-@@ -214 +232,3 @@
+@@ -214 +231,3 @@
 -	lixnu_test_ipi_wrapper_capture(&event->exit, vector);
 +	lixnu_test_ipi_wrapper_capture(&event->exit, vector, call_depth,
 +				       tracking_configured, feature_present,

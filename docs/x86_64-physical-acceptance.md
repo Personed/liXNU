@@ -27,6 +27,10 @@ The JSON also reports `facts.linux_distribution` from `/etc/os-release`, includi
 `id`, `id_like`, `name`, `version_id`, and `pretty_name`. These are descriptive host
 labels; record the running kernel release, package or build identity, and configuration
 source separately as shown below.
+The JSON also includes `facts.linux_virtualization_hints` from `systemd-detect-virt`,
+with separate VM and container probes. Treat these as screening hints only: an unavailable
+or `not_detected` result does not prove that Linux is running directly on physical hardware.
+Keep the independent physical confirmation and its evidence in the acceptance record.
 
 | Field | Recorded value |
 | --- | --- |

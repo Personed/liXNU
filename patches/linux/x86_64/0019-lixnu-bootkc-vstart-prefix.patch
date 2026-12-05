@@ -1,0 +1,50 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -76 +76,2 @@
+-obj-$(CONFIG_X86_64)	+= lixnu_bootkc_xnu_efi.o
++obj-$(CONFIG_X86_64)	+= lixnu_bootkc_xnu_efi.o lixnu_bootkc_vstart.o
++CFLAGS_lixnu_bootkc_vstart.o += -mgeneral-regs-only
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -23,0 +24,3 @@
++int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source);
++void __init lixnu_bootkc_restore_vstart(u8 *direct, const u8 *source);
++int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image);
+diff --git a/arch/x86/kernel/lixnu_bootkc_cooperative.c b/arch/x86/kernel/lixnu_bootkc_cooperative.c
+--- a/arch/x86/kernel/lixnu_bootkc_cooperative.c
++++ b/arch/x86/kernel/lixnu_bootkc_cooperative.c
+@@ -126,0 +127,2 @@
++	if (!err)
++		err = lixnu_bootkc_invoke_vstart(view.phys, image_va);
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.c b/arch/x86/kernel/lixnu_bootkc_stage.c
+--- a/arch/x86/kernel/lixnu_bootkc_stage.c
++++ b/arch/x86/kernel/lixnu_bootkc_stage.c
+@@ -132,0 +133 @@
++	bool checkpoint_installed = false;
+@@ -171,0 +173,5 @@
++					stage->result =
++						lixnu_bootkc_prepare_vstart((u8 *)start, stage->image->data);
++					checkpoint_installed = !stage->result;
++				}
++				if (!stage->result) {
+@@ -189,7 +194,0 @@
+-	if (!stage->result) {
+-		/* The direct map includes the three gaps absent from the fixed VA. */
+-		if (lixnu_bootkc_rebased_digest_matches(image, size))
+-			pr_info("LIXNU_BOOTKC_TAHOE_IMAGE digest=unchanged\n");
+-		else
+-			stage->result = -EBADMSG;
+-	}
+@@ -206,0 +206,10 @@
++	if (checkpoint_installed)
++		lixnu_bootkc_restore_vstart(image, stage->image->data);
++	if (!stage->result) {
++		/* The executable alias is gone and the original text is restored. */
++		if (lixnu_bootkc_rebased_digest_matches(image, size))
++			pr_info("LIXNU_BOOTKC_TAHOE_IMAGE digest=unchanged\n");
++		else
++			stage->result = -EBADMSG;
++	}
++

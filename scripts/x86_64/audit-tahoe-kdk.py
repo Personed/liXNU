@@ -5,11 +5,13 @@
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import plistlib
 import re
 import struct
 import subprocess
+import time
 from xml.etree import ElementTree
 
 PRODUCT_VERSION = "26.7.3"
@@ -22,6 +24,9 @@ KERNEL_IDENTITY = re.compile(
     rb"root:xnu_development-([0-9]+(?:\.[0-9]+){2,}(?:~[0-9]+)?)/DEVELOPMENT_X86_64\x00"
 )
 HIB_ENTRY_WINDOW_BYTES = 32
+MAX_UUID_CANDIDATES = 256
+MAX_MATCHING_DEBUG_CANDIDATES = 16
+UUID_SCAN_SECONDS = 90
 DWARF_DIE = re.compile(r"^0x[0-9a-f]+:( +)(DW_TAG_\w+|NULL)\s*$", re.MULTILINE)
 UUID_X86_64 = re.compile(
     r"^UUID:\s+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) \(x86_64\)",
@@ -81,32 +86,75 @@ def boot_args_layout(output):
     return {"status": "observed", "byte_size": size, "member_offsets": dict(members)}
 
 
-def inspect_boot_args_debug(dwarfdump, kernel):
-    debug = (kernel.with_name(kernel.name + ".dSYM")
-             / "Contents/Resources/DWARF" / kernel.name)
+def kernel_debug_candidates(root):
+    def raise_walk_error(error):
+        raise error
 
-    def dump(path, *options):
+    for directory, _, files in os.walk(root, followlinks=False, onerror=raise_walk_error):
+        parent = pathlib.Path(directory)
+        bundled = (len(parent.parts) >= 4
+                   and parent.parts[-3:] == ("Contents", "Resources", "DWARF")
+                   and parent.parts[-4].lower().endswith(".dsym"))
+        kernel_bundle = bundled and parent.parts[-4].lower().startswith("kernel")
+        for name in files:
+            lower = name.lower()
+            if not (kernel_bundle or (lower.startswith("kernel")
+                                      and (bundled or lower.endswith(".dwarf")))):
+                continue
+            path = parent / name
+            if not path.is_symlink() and path.is_file():
+                yield path
+
+
+def inspect_boot_args_debug(dwarfdump, kernel, package_root):
+    def dump(path, *options, timeout=90):
         return subprocess.check_output(
-            [dwarfdump, *options, str(path)], text=True, timeout=90,
+            [dwarfdump, *options, str(path)], text=True, timeout=timeout,
             stderr=subprocess.DEVNULL,
         )
 
     try:
-        kernel_uuids = UUID_X86_64.findall(dump(kernel, "--uuid"))
+        kernel_uuids = UUID_X86_64.findall(dump(kernel, "--uuid", timeout=15))
         if len(kernel_uuids) != 1:
             return {"status": "kernel_uuid_unavailable"}
         uuid = kernel_uuids[0].upper()
-        if debug.is_file():
-            debug_uuids = [item.upper() for item in UUID_X86_64.findall(dump(debug, "--uuid"))]
-            if debug_uuids != [uuid]:
-                return {"status": "uuid_mismatch"}
-        else:
-            debug = kernel
-        layout = boot_args_layout(dump(debug, "--arch=x86_64", "--name=boot_args",
-                                       "--show-children"))
+        candidates = []
+        for debug in kernel_debug_candidates(package_root):
+            candidates.append(debug)
+            if len(candidates) > MAX_UUID_CANDIDATES:
+                return {"status": "candidate_limit", "kernel_uuid": uuid,
+                        "debug_candidates_at_least": len(candidates)}
+        matching = []
+        deadline = time.monotonic() + UUID_SCAN_SECONDS
+        for debug in sorted(candidates):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {"status": "uuid_scan_timeout", "kernel_uuid": uuid,
+                        "debug_candidates": len(candidates)}
+            try:
+                uuid_output = dump(debug, "--uuid", timeout=min(remaining, 15))
+            except subprocess.TimeoutExpired:
+                return {"status": "uuid_scan_timeout", "kernel_uuid": uuid,
+                        "debug_candidates": len(candidates)}
+            if [item.upper() for item in UUID_X86_64.findall(uuid_output)] == [uuid]:
+                matching.append(debug)
+                if len(matching) > MAX_MATCHING_DEBUG_CANDIDATES:
+                    return {"status": "matching_candidate_limit", "kernel_uuid": uuid,
+                            "debug_candidates": len(candidates),
+                            "matching_debug_candidates_at_least": len(matching)}
+        layout = boot_args_layout("\n".join(
+            dump(debug, "--arch=x86_64", "--name=boot_args", "--show-children")
+            for debug in [kernel, *matching]
+        ))
     except (OSError, UnicodeError, subprocess.SubprocessError):
         return {"status": "inspection_failed"}
-    return {**layout, "kernel_uuid": uuid, "debug_source": "kernel" if debug == kernel else "dsym"}
+    return {
+        **layout,
+        "kernel_uuid": uuid,
+        "debug_source": "kernel_and_uuid_matched_symbols" if matching else "kernel",
+        "debug_candidates": len(candidates),
+        "matching_debug_candidates": len(matching),
+    }
 
 
 def inspect(package, hib_inspector, dwarfdump=None):
@@ -205,7 +253,7 @@ def inspect(package, hib_inspector, dwarfdump=None):
         },
     }
     if dwarfdump is not None:
-        report["boot_args_debug"] = inspect_boot_args_debug(dwarfdump, kernel_path)
+        report["boot_args_debug"] = inspect_boot_args_debug(dwarfdump, kernel_path, package.parent)
     return report
 
 

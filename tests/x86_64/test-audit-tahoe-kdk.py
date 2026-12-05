@@ -73,11 +73,51 @@ class BootArgsDebugTest(unittest.TestCase):
             outputs = [
                 "UUID: 00112233-4455-6677-8899-AABBCCDDEEFF (x86_64) kernel",
                 "UUID: 10112233-4455-6677-8899-AABBCCDDEEFF (x86_64) symbols",
+                "",
             ]
             with patch("subprocess.check_output", side_effect=outputs) as dump:
-                self.assertEqual(AUDIT["inspect_boot_args_debug"]("dwarfdump", kernel),
-                                 {"status": "uuid_mismatch"})
-            self.assertEqual(dump.call_count, 2)
+                report = AUDIT["inspect_boot_args_debug"]("dwarfdump", kernel, kernel.parent)
+            self.assertEqual(report["status"], "not_found")
+            self.assertEqual(report["debug_candidates"], 1)
+            self.assertEqual(report["matching_debug_candidates"], 0)
+            self.assertEqual(dump.call_args.args[0][-1], str(kernel))
+
+    def test_matches_nonadjacent_symbols_without_following_symlinks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            kernel = root / "Payload/System/Library/Kernels/kernel.development"
+            debug = root / "Symbols/kernel.dSYM/Contents/Resources/DWARF/kernel"
+            debug.parent.mkdir(parents=True)
+            debug.touch()
+            debug.with_name("kernel.alias").symlink_to(debug)
+            (root / "alias").symlink_to(root / "Symbols", target_is_directory=True)
+            uuid = "UUID: 00112233-4455-6677-8899-AABBCCDDEEFF (x86_64) input"
+            with patch("subprocess.check_output", side_effect=[
+                uuid, uuid, "", BOOT_ARGS_DWARF,
+            ]) as dump:
+                report = AUDIT["inspect_boot_args_debug"]("dwarfdump", kernel, root)
+            self.assertEqual(report["status"], "observed")
+            self.assertEqual(report["byte_size"], 4096)
+            self.assertEqual(report["debug_candidates"], 1)
+            self.assertEqual(report["matching_debug_candidates"], 1)
+            self.assertEqual(dump.call_args.args[0][-1], str(debug))
+
+    def test_uuid_inventory_can_exceed_the_dwarf_read_limit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            kernel = root / "kernel.development"
+            for index in range(17):
+                (root / f"kernel-{index:02}.dwarf").touch()
+            matching = "UUID: 00112233-4455-6677-8899-AABBCCDDEEFF (x86_64) input"
+            other = "UUID: 10112233-4455-6677-8899-AABBCCDDEEFF (x86_64) input"
+            with patch("subprocess.check_output", side_effect=[
+                matching, *([other] * 16), matching, "", BOOT_ARGS_DWARF,
+            ]) as dump:
+                report = AUDIT["inspect_boot_args_debug"]("dwarfdump", kernel, root)
+            self.assertEqual(report["status"], "observed")
+            self.assertEqual(report["debug_candidates"], 17)
+            self.assertEqual(report["matching_debug_candidates"], 1)
+            self.assertEqual(dump.call_args.args[0][-1], str(root / "kernel-16.dwarf"))
 
 
 class AuditTest(unittest.TestCase):

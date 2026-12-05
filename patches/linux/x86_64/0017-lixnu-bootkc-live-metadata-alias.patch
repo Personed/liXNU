@@ -1,0 +1,114 @@
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -20,0 +21,3 @@
++#define LIXNU_BOOTKC_HIGH_ALIAS 0xffffff8000000000UL
++#define LIXNU_BOOTKC_METADATA_PAGES 5
++int __init lixnu_bootkc_verify_metadata_alias(const void *view, phys_addr_t base);
+diff --git a/arch/x86/kernel/lixnu_bootkc_platform.c b/arch/x86/kernel/lixnu_bootkc_platform.c
+--- a/arch/x86/kernel/lixnu_bootkc_platform.c
++++ b/arch/x86/kernel/lixnu_bootkc_platform.c
+@@ -204,0 +205,19 @@
++
++int __init lixnu_bootkc_verify_metadata_alias(const void *view, phys_addr_t base)
++{
++	const struct xnu_x86_boot_args *args = view;
++	int err;
++
++	if (args->MemoryMap != base + PAGE_SIZE || args->MemoryMapSize > PAGE_SIZE ||
++	    args->deviceTreeP != base + 2 * PAGE_SIZE || args->deviceTreeLength > PAGE_SIZE ||
++	    args->efiSystemTable != base + 3 * PAGE_SIZE)
++		return -ERANGE;
++	err = xnu_x86_boot_memory_map_validate(args, view + PAGE_SIZE, args->MemoryMapSize);
++	if (!err)
++		err = xnu_x86_boot_device_tree_validate(args, view + 2 * PAGE_SIZE,
++						       args->deviceTreeLength);
++	if (err)
++		return err;
++	return verify_platform(view, base, LIXNU_BOOTKC_METADATA_PAGES * PAGE_SIZE,
++			       args->efiSystemTable) > 0 ? 0 : -EBADMSG;
++}
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.c b/arch/x86/kernel/lixnu_bootkc_stage.c
+--- a/arch/x86/kernel/lixnu_bootkc_stage.c
++++ b/arch/x86/kernel/lixnu_bootkc_stage.c
+@@ -69,0 +70,48 @@
++static int __init map_bootkc_metadata(const struct lixnu_boot_lease *lease,
++				      struct vm_struct **out)
++{
++	struct page *pages[LIXNU_BOOTKC_METADATA_PAGES];
++	unsigned long start = LIXNU_BOOTKC_HIGH_ALIAS | lease->start;
++	unsigned long bytes = sizeof(pages) / sizeof(*pages) * PAGE_SIZE;
++	unsigned long end = start + bytes, first_pfn = PHYS_PFN(lease->start);
++	struct vm_struct *area;
++	unsigned int i;
++	int err;
++
++	if (!window_empty(start, end))
++		return -EBUSY;
++	area = __get_vm_area_caller(bytes, VM_SPARSE, start, end + PAGE_SIZE,
++				    map_bootkc_metadata);
++	if (!area)
++		return -ENOMEM;
++	if ((unsigned long)area->addr != start || get_vm_area_size(area) != bytes) {
++		free_vm_area(area);
++		return -EFAULT;
++	}
++	*out = area;
++	for (i = 0; i < ARRAY_SIZE(pages); i++)
++		pages[i] = pfn_to_page(first_pfn + i);
++
++	err = vm_area_map_pages(area, start, end, pages);
++	if (err)
++		return err;
++	if (!mapped_pages_match(start, ARRAY_SIZE(pages), first_pfn) || !window_empty(end, end))
++		return -EFAULT;
++	err = lixnu_bootkc_verify_metadata_alias(area->addr, lease->start);
++	if (!err)
++		pr_info("LIXNU_BOOTKC_METADATA_ALIAS va=%#lx pages=5 guard=absent tables=verified\n", start);
++	return err;
++}
++
++static bool __init unmap_bootkc_metadata(struct vm_struct *area)
++{
++	unsigned long start = (unsigned long)area->addr;
++	unsigned long end = start + get_vm_area_size(area);
++
++	vm_area_unmap_pages(area, start, end);
++	if (!window_empty(start, end))
++		return false;
++	free_vm_area(area);
++	return !find_vm_area((void *)start);
++}
++
+@@ -79,0 +128,1 @@
++	struct vm_struct *metadata_area = NULL;
+@@ -91 +140 @@
+-	    start != 0xffffff8000000000ULL + image_pa)
++	    start != (LIXNU_BOOTKC_HIGH_ALIAS | image_pa))
+@@ -133,0 +183,3 @@
++		stage->result = map_bootkc_metadata(lease, &metadata_area);
++	}
++	if (!stage->result) {
+@@ -135 +187 @@
+-		stage->result = lixnu_bootkc_invoke_reader(backing, lease, start);
++		stage->result = lixnu_bootkc_invoke_reader(metadata_area->addr, lease, start);
+@@ -140,0 +193,2 @@
++	if (metadata_area && !unmap_bootkc_metadata(metadata_area))
++		return -EBUSY;
+diff --git a/arch/x86/kernel/lixnu_bootkc_cooperative.c b/arch/x86/kernel/lixnu_bootkc_cooperative.c
+--- a/arch/x86/kernel/lixnu_bootkc_cooperative.c
++++ b/arch/x86/kernel/lixnu_bootkc_cooperative.c
+@@ -64 +64 @@
+-	    (const void *)view->args != __va(lease->start) ||
++	    (unsigned long)view->args != (LIXNU_BOOTKC_HIGH_ALIAS | lease->start) ||
+@@ -76,0 +77 @@
++	const unsigned long args_direct = (unsigned long)__va(lease->start);
+@@ -113 +114,2 @@
+-	    page_access(args_page) != (_PAGE_PRESENT | _PAGE_NX))
++	    page_access(args_page) != (_PAGE_PRESENT | _PAGE_NX) ||
++	    page_access(args_direct) != (_PAGE_PRESENT | _PAGE_NX))
+@@ -128,2 +130,2 @@
+-		pr_info("LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=%u state=unchanged stale=refused extent=refused phys=refused\n",
+-			before.cpu);
++		pr_info("LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=%u state=unchanged stale=refused extent=refused phys=refused view=%#lx\n",
++			before.cpu, args_page);

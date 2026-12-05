@@ -57,6 +57,7 @@ run_case() {
   case "$name" in
     valid)
       if ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_MAPPED pages=16504 generation=1 rw_nx=1 digest=verified' "$log" ||
+         ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_REBASED words=401600 digest=verified' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_RELEASED generation=1 unmapped=1 scrubbed=1' "$log"; then
         tail -35 "$log" >&2
         return 1
@@ -65,7 +66,7 @@ run_case() {
     missing-lease) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-19' "$log" ;;
     corrupt) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-74' "$log" ;;
   esac
-  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_VA_IMAGE_(MAPPED|RELEASED)' "$log"; then
+  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_VA_IMAGE_(MAPPED|REBASED|RELEASED)' "$log"; then
     echo "invalid input reached an image mapping or release in $name" >&2
     return 1
   fi

@@ -56,7 +56,8 @@ python3 tools/dev/x86_64/plan-bootkc-stage.py "$OTA_INVENTORY" \
   --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000
 bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0010-lixnu-bootkc-va-reservation.patch \
-  patches/linux/x86_64/0011-lixnu-bootkc-stage-fixed-va.patch
+  patches/linux/x86_64/0011-lixnu-bootkc-stage-fixed-va.patch \
+  patches/linux/x86_64/0012-lixnu-bootkc-live-rebases.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -68,20 +69,27 @@ kernel verifies input length and digest before acquiring the physical
 lease. Under that generation it validates the reservation, maps the
 entire staging image as supervisor RW/NX, checks each leaf and its
 physical page, and verifies the digest through the fixed virtual address.
-It unmaps the staging image, checks the window and guard are empty, and
+The `0012-lixnu-bootkc-live-rebases.patch` applies the primary format-11
+rebases through that mapping. The decoder reads chain metadata and
+encoded words from the immutable input. It checks each destination's
+declared protections, original word and bounds before writing, then
+requires the offline rehearsal's full-image digest. This step runs
+with the staged pages still RW/NX.
+
+The kernel unmaps the staging image, checks the window and guard are empty, and
 scrubs the whole physical lease before releasing the generation. Failed
 cleanup retains the lease. The harness also exercises digest mismatch and
 a missing physical lease.
 
 The local Haswell-v1 TCG and Ryzen 5 4600G nested KVM guests each
-mapped all 16,504 pages and released generation 1 after cleanup.
-Both negative cases continued to Linux init without an image mapping.
-The positive serial log digests are
-`291e2c288706d42eb70ee045c367d1677569bbaa70f7c17076ef6fc592e80ace`
-for TCG and
-`72d0c3a87fb5c34a49e84bdfc91602d4696c1f6943682dc9719588b410257534`
+mapped 16,504 pages, applied 401,600 rebases, matched SHA-256
+`444b1777b3d97e565172c4a46241edee29d493e1b45f1d8fa0954462c0ca02ae`
+and released generation 1 after cleanup. Both negative cases continued
+to Linux init without an image mapping. The positive serial log digests
+are `14cda671cd38867b5b3b28ab7db3520c08661ff1570e8b575f8b7777fe9793af` for
+TCG and `2043b9f93b3fb346aa7c87cb844bee5c1e04c975be74068877a771d3845f206f`
 for nested KVM.
 
 This test uses the fixed address as a non-executable view of the whole
-pre-rebase image. A boot still requires per-segment permissions,
-runtime rebasing, bootstrap data and the cooperative XNU entry path.
+image. A boot still requires per-segment permissions, bootstrap data
+and the cooperative XNU entry path.

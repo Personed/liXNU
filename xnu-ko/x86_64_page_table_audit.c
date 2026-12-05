@@ -4,6 +4,7 @@
 #ifdef __KERNEL__
 #include <linux/errno.h>
 #include <linux/slab.h>
+#include <linux/sort.h>
 #else
 #include <errno.h>
 #include <stdbool.h>
@@ -362,6 +363,82 @@ int xnu_x86_page_table_audit_ranges(
 	if (err)
 		return err;
 	return layout.index == layout.count ? 0 : -ENOENT;
+}
+
+struct wx_span {
+	xnu_boot_u64 start;
+	xnu_boot_u64 end;
+	unsigned int permissions;
+};
+
+static int compare_wx_spans(const void *left, const void *right)
+{
+	const struct wx_span *a = left, *b = right;
+
+	return (a->start > b->start) - (a->start < b->start);
+}
+
+int xnu_x86_page_table_audit_ranges_no_wx(
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	xnu_boot_u64 owned_pa, xnu_boot_u64 owned_bytes,
+	const struct xnu_x86_page_table_range *ranges, size_t range_count)
+{
+	const unsigned int wx = XNU_X86_PAGE_WRITE | XNU_X86_PAGE_EXEC;
+	xnu_boot_u64 writable_end = 0, executable_end = 0;
+	struct wx_span *spans;
+	size_t i, count = 0;
+	int err;
+
+	err = xnu_x86_page_table_audit_ranges(snapshot, owned_pa, owned_bytes,
+					     ranges, range_count);
+	if (err)
+		return err;
+	spans = audit_calloc(range_count, sizeof(*spans));
+	if (!spans)
+		return -ENOMEM;
+	for (i = 0; i < range_count; i++) {
+		const struct xnu_x86_page_table_range *range = &ranges[i];
+		unsigned int permissions = range->permissions & wx;
+
+		if (permissions == wx) {
+			err = -EPERM;
+			goto out;
+		}
+		if (permissions)
+			spans[count++] = (struct wx_span) {
+				.start = range->pa,
+				.end = range->pa + range->size,
+				.permissions = permissions,
+			};
+	}
+#ifdef __KERNEL__
+	sort(spans, count, sizeof(*spans), compare_wx_spans, NULL);
+#else
+	qsort(spans, count, sizeof(*spans), compare_wx_spans);
+#endif
+	/* Earlier starts can overlap only if their furthest end exceeds this start. */
+	for (i = 0; i < count; i++) {
+		const struct wx_span *span = &spans[i];
+
+		if (span->permissions == XNU_X86_PAGE_WRITE) {
+			if (span->start < executable_end) {
+				err = -EPERM;
+				break;
+			}
+			if (span->end > writable_end)
+				writable_end = span->end;
+		} else {
+			if (span->start < writable_end) {
+				err = -EPERM;
+				break;
+			}
+			if (span->end > executable_end)
+				executable_end = span->end;
+		}
+	}
+out:
+	audit_free(spans);
+	return err;
 }
 
 int xnu_x86_page_table_check_mapping(

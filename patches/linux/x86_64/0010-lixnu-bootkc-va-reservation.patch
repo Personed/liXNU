@@ -1,0 +1,129 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -64,6 +64,7 @@
+ obj-$(CONFIG_IA32_EMULATION)	+= sys_ia32.o signal_32.o
+ obj-$(CONFIG_X86_64)	+= sys_x86_64.o
+ obj-$(CONFIG_X86_64)	+= lixnu_boot_reserve.o
++obj-$(CONFIG_X86_64)	+= lixnu_bootkc_va.o
+ obj-$(CONFIG_X86_ESPFIX64)	+= espfix_64.o
+ obj-$(CONFIG_SYSFS)	+= ksysfs.o
+ obj-y			+= bootflag.o e820.o
+diff --git a/arch/x86/kernel/lixnu_bootkc_va.c b/arch/x86/kernel/lixnu_bootkc_va.c
+new file mode 100644
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_bootkc_va.c
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Opt-in disposable-kernel reservation for the pinned Intel 25G342 layout. */
++#include <linux/init.h>
++#include <linux/mm.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++#include <asm/pgtable.h>
++#include <asm/special_insns.h>
++
++#define BOOTKC_START	0xffffff8002100000UL
++#define BOOTKC_END	0xffffff8006178000UL
++#define BOOTKC_CANARY	0x6c69584e55564131ULL
++
++static bool __initdata bootkc_va_seen;
++static bool __initdata bootkc_va_enabled;
++
++static int __init bootkc_va_setup(char *arg)
++{
++	if (bootkc_va_seen || strcmp(arg, "1"))
++		bootkc_va_enabled = false;
++	else
++		bootkc_va_enabled = true;
++	bootkc_va_seen = true;
++	return 1;
++}
++__setup("lixnu_bootkc_va=", bootkc_va_setup);
++
++static bool __init bootkc_va_present(unsigned long address)
++{
++	unsigned int level;
++	pte_t *pte = lookup_address(address, &level);
++
++	return pte && (pte_val(*pte) & _PAGE_PRESENT);
++}
++
++static int __init test_nonexec_alias(struct vm_struct *area)
++{
++	unsigned long address = BOOTKC_START;
++	unsigned int level;
++	struct page *page;
++	pte_t *pte;
++	u64 observed = 0;
++	int err;
++
++	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
++	if (!page)
++		return -ENOMEM;
++	*(u64 *)page_address(page) = BOOTKC_CANARY;
++	err = vm_area_map_pages(area, address, address + PAGE_SIZE, &page);
++	if (!err) {
++		pte = lookup_address(address, &level);
++		if (!pte || level != PG_LEVEL_4K || pte_pfn(*pte) != page_to_pfn(page) ||
++		    (pte_val(*pte) & (_PAGE_PRESENT | _PAGE_RW | _PAGE_NX)) !=
++		    (_PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
++		    copy_from_kernel_nofault(&observed, (void *)address, sizeof(observed)) ||
++		    observed != BOOTKC_CANARY)
++			err = -EFAULT;
++	}
++	vm_area_unmap_pages(area, address, address + PAGE_SIZE);
++	/* If removal cannot be verified, retain the backing until reboot. */
++	if (bootkc_va_present(address))
++		return -EBUSY;
++	*(u64 *)page_address(page) = 0;
++	__free_page(page);
++	return err;
++}
++
++static int __init bootkc_va_reserve(void)
++{
++	const unsigned long length = BOOTKC_END - BOOTKC_START;
++	struct vm_struct *area, *overlap;
++	unsigned long address;
++	int err;
++
++	if (!bootkc_va_enabled) {
++		if (bootkc_va_seen)
++			pr_info("LIXNU_BOOTKC_VA_DISABLED invalid_or_duplicate=1\n");
++		return 0;
++	}
++
++	/* This owns one four-level layout and its trailing guard page. */
++	if ((__read_cr4() & X86_CR4_LA57) || IS_ENABLED(CONFIG_KASAN))
++		return -EOPNOTSUPP;
++	for (address = BOOTKC_START; address <= BOOTKC_END; address += PAGE_SIZE)
++		if (bootkc_va_present(address))
++			return -EBUSY;
++
++	area = __get_vm_area_caller(length, VM_SPARSE, BOOTKC_START,
++				    BOOTKC_END + PAGE_SIZE, bootkc_va_reserve);
++	if (!area)
++		return -ENOMEM;
++	if ((unsigned long)area->addr != BOOTKC_START ||
++	    get_vm_area_size(area) != length ||
++	    find_vm_area((void *)BOOTKC_START) != area ||
++	    find_vm_area((void *)BOOTKC_END) != area)
++		return -EFAULT;
++
++	overlap = __get_vm_area_caller(PAGE_SIZE, VM_NO_GUARD,
++				       BOOTKC_START + PAGE_SIZE,
++				       BOOTKC_START + 2 * PAGE_SIZE, bootkc_va_reserve);
++	if (overlap)
++		return -EBUSY;
++
++	err = test_nonexec_alias(area);
++	if (err)
++		return err;
++	if (bootkc_va_present(BOOTKC_END) ||
++	    find_vm_area((void *)BOOTKC_START) != area)
++		return -EFAULT;
++	pr_info("LIXNU_BOOTKC_VA_RESERVED overlap_refused=1 scratch_unmapped=1 guard_unmapped=1\n");
++	return 0;
++}
++late_initcall(bootkc_va_reserve);

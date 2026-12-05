@@ -8,6 +8,7 @@ on:
       - 'tests/x86_64/boot-reservation/**'
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
       - 'tests/x86_64/test-boot-reserve-vm.sh'
+      - 'tests/x86_64/test-bootkc-va-reservation-vm.sh'
       - 'tests/x86_64/test-boot-reserve-staging-vm.sh'
       - 'tests/x86_64/validate-boot-reserve-staging.py'
       - 'tests/x86_64/build-bootkc-staged-image.py'
@@ -34,6 +35,7 @@ on:
       - 'tests/x86_64/boot-reservation/**'
       - 'tests/x86_64/build-boot-reserve-test-kernel.sh'
       - 'tests/x86_64/test-boot-reserve-vm.sh'
+      - 'tests/x86_64/test-bootkc-va-reservation-vm.sh'
       - 'tests/x86_64/test-boot-reserve-staging-vm.sh'
       - 'tests/x86_64/validate-boot-reserve-staging.py'
       - 'tests/x86_64/build-bootkc-staged-image.py'
@@ -71,10 +73,25 @@ jobs:
           echo 'c148131ddf77ec5252eb1067cad8ed62b498c4bee79cc46b44659f2348cbd494  '"$RUNNER_TEMP/linux-6.12.tar.gz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/linux-6.12.tar.gz" -C "$RUNNER_TEMP"
       - name: Build the patched disposable Linux kernel
-        run: bash tests/x86_64/build-boot-reserve-test-kernel.sh "$RUNNER_TEMP/linux-6.12" "$RUNNER_TEMP/linux-build"
+        run: |
+          bash tests/x86_64/build-boot-reserve-test-kernel.sh "$RUNNER_TEMP/linux-6.12" \
+            "$RUNNER_TEMP/linux-build" patches/linux/x86_64/0010-lixnu-bootkc-va-reservation.patch
       - name: Verify the reservation and lease in disposable VMs
         run: bash tests/x86_64/test-boot-reserve-vm.sh "$RUNNER_TEMP/linux-build" "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)"
       - name: Verify lease-backed BootKC staging in disposable VMs
         run: bash tests/x86_64/test-boot-reserve-staging-vm.sh "$RUNNER_TEMP/linux-build" "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)"
       - name: Verify compile-time lease-backed FKI fallback in disposable VMs
         run: bash tests/x86_64/test-fki-lease-fallback-vm.sh "$RUNNER_TEMP/linux-build" "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)"
+      - name: Verify the fixed BootKC VA reservation in disposable VMs
+        run: |
+          for profile in tcg-intel tcg-amd; do
+            bash tests/x86_64/test-bootkc-va-reservation-vm.sh \
+              "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)" \
+              "$profile" "$RUNNER_TEMP/bootkc-va-logs"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bootkc-va-logs
+          path: ${{ runner.temp }}/bootkc-va-logs
+          if-no-files-found: ignore

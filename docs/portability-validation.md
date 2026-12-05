@@ -341,6 +341,43 @@ two virtualized 2 GiB observations remain experimental and do not establish a su
 guest minimum. Repeat the profiles on representative bare-metal Intel and AMD PCs before
 publishing guest or host resource floors; the 6 GiB profile remains the repeated baseline.
 
+### Local Ryzen 5 4600G / Debian WSL2, 3 GiB PureDarwin profile (2026-12-05)
+
+Windows 11 Pro build 22000 ran Debian under WSL2
+(`6.18.58.1-microsoft-standard-WSL2`). Immediately before QEMU launched, WSL
+reported 4,108,431,360 bytes total and 3,600,191,488 bytes available. QEMU
+10.0.13 used ARM64 `virt`, TCG, Cortex-A710, two vCPUs and 3 GiB guest RAM.
+The Linux guest used `mem=1G`, with a 1,792 MiB FKI carve-out at
+`0x80000000` and 1,536 MiB assigned to XNU. QEMU peak RSS was 2,320,844 KiB.
+
+The local harness came from `e0c539bd60c6ce90dd74fbe4018edf2739a1e4b6` and
+ran with `--require-direct`. The paired guest and disk came from
+[CI run 47488422866](https://github.com/Personed/liXNU/actions/runs/47488422866)
+at build-manifest commit `20c0a2c24268ee550aeea2373eb0a16ae322fc25`. Only the
+two Tahoe source availability documents differ between those revisions.
+The original inputs matched the following SHA-256 values before and after
+the boot. QEMU used a writable copy of the disk.
+
+| Input | SHA-256 |
+| --- | --- |
+| ARM64 Linux Image | `02d3f3935c6f91d19e6175d2f5105bb3afd95aadc6e6fb920baeb2a89555e9f6` |
+| Initramfs | `8baff55bba1a0237052192f8c80ff79eb23a373138af04603559298384750ecf` |
+| PureDarwin disk | `6ea250fb7634c1812d704d04653e6add5f9413acb69dc212b2773f03c66c7174` |
+| XNU kernel (build manifest) | `918c1323552676514295cee38ca21e5d4a35db92606077ac257e9a75bafd13ad` |
+
+QEMU booted Linux 7.0.0-44-generic directly, with no UEFI stage. The serial
+log shows FKI configuring the carve-out, XNU using contiguous DRAM at that
+base, and the bootstrap window write and execute probes passing. Carve-out
+reuse was outside this run. The emulated CPU used direct permissions with
+`TCR2_EL1` unavailable. XNU reported Darwin 25.5.0, reached the PureDarwin
+shell, and returned `Darwin` from `uname -s`. The shell issued `halt`, XNU
+halted, the initramfs confirmed XNU module unload, Linux powered off, and
+QEMU exited 0. The local harness returned 0 with every required marker.
+
+This is an experimental 3 GiB guest observation on WSL2. Physical Intel and
+AMD Linux acceptance, Tahoe 25G342 native x86_64 execution, and resource
+minimums remain pending. The repeated 6 GiB profile remains the baseline.
+
 ## Reproducing the complementary QEMU TCG boot profile
 
 On an x86-64 Linux PC, install QEMU ARM system emulation and Python 3. On Ubuntu, use

@@ -150,6 +150,23 @@ if [ "$actual_release" != "$expected_release" ]; then
 	printf 'kernel release mismatch: headers %s, booted kernel %s\n' "$expected_release" "$actual_release" >&2
 	exit 1
 fi
+expected_vendor=
+for argument in $(cat /proc/cmdline); do
+	case "$argument" in
+		lixnu.expected_vendor=*) expected_vendor=${argument#*=} ;;
+	esac
+done
+case "$expected_vendor" in
+	GenuineIntel|AuthenticAMD) ;;
+	*) echo "missing or unknown CPU vendor for exception recovery" >&2; exit 1 ;;
+esac
+if ! awk -v expected="$expected_vendor" '
+	/^vendor_id[[:space:]]*:/ { count++; if ($NF != expected) mismatch = 1 }
+	END { exit (count != 2 || mismatch) }
+' /proc/cpuinfo; then
+	echo "exception recovery requires two vCPUs reporting $expected_vendor" >&2
+	exit 1
+fi
 # BusyBox read reads one byte at a time, which procfs sysctls may truncate.
 original_console_loglevel=$(cut -f1 /proc/sys/kernel/printk)
 test -n "$original_console_loglevel"
@@ -201,6 +218,7 @@ rmmod fki
 test ! -e /sys/module/fki
 trap - EXIT
 echo X86_EXCEPTION_RECOVERY_VM_PASS
+printf 'X86_EXCEPTION_RECOVERY_PROFILE_PASS vendor=%s\n' "$expected_vendor"
 sync
 poweroff -f
 INIT
@@ -222,44 +240,49 @@ INITRD="$STAGE/exception-recovery-initramfs.cpio.gz"
   find . -print0 | sort -z | cpio --null --create --format=newc --owner=0:0 2>/dev/null
 ) | gzip -n -9 > "$INITRD"
 
-LOG="$STAGE/qemu.log"
-set +e
-timeout --kill-after=30 360 qemu-system-x86_64 -machine q35 -accel tcg -cpu max,+hypervisor \
-  -smp 2 -m 1024 -kernel "$KERNEL" -initrd "$INITRD" \
-  -append 'console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 no5lvl' \
-  -display none -serial stdio -monitor none -no-reboot \
-  -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$LOG" 2>&1
-QEMU_STATUS=$?
-set -e
-cat "$LOG"
-if [ "$QEMU_STATUS" -ne 0 ]; then
-  echo "disposable QEMU VM failed with status $QEMU_STATUS (terminal debug-exit and timeout are failures)" >&2
-  exit "$QEMU_STATUS"
-fi
-if grep -Eiq 'Kernel panic|Oops:|BUG:|not syncing|Call Trace:' "$LOG"; then
-  echo "disposable QEMU VM reported a kernel panic, oops, or bug" >&2
-  exit 1
-fi
-for marker in \
-  'X86_EXCEPTION_RECOVERY_CASE cpu=0 vector=14 rip=0x' \
-  'X86_EXCEPTION_RECOVERY_CASE cpu=0 vector=13 rip=0x' \
-  'X86_EXCEPTION_RECOVERY_PASS cpu=0 pf=passed gp=passed syscalls=passed' \
-  'X86_EXCEPTION_RECOVERY_CASE cpu=1 vector=14 rip=0x' \
-  'X86_EXCEPTION_RECOVERY_CASE cpu=1 vector=13 rip=0x' \
-  'X86_EXCEPTION_RECOVERY_PASS cpu=1 pf=passed gp=passed syscalls=passed' \
-  'X86_EXCEPTION_RECOVERY_VM_PASS' \
-  'reboot: Power down'; do
-  grep -Fq "$marker" "$LOG" || {
-    echo "disposable VM missed required marker: $marker" >&2
+run_profile() {
+  local model=$1 vendor=$2
+  local LOG="$STAGE/qemu-$vendor.log" QEMU_STATUS=0
+  printf 'Testing x86 exception recovery: %s (%s)\n' "$model" "$vendor"
+  timeout --kill-after=30 360 qemu-system-x86_64 -machine q35 -accel tcg -cpu "$model,+hypervisor" \
+    -smp 2 -m 1024 -kernel "$KERNEL" -initrd "$INITRD" \
+    -append "console=ttyS0,115200 rdinit=/init panic=1 loglevel=7 no5lvl lixnu.expected_vendor=$vendor" \
+    -display none -serial stdio -monitor none -no-reboot \
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$LOG" 2>&1 || QEMU_STATUS=$?
+  cat "$LOG"
+  if [ "$QEMU_STATUS" -ne 0 ]; then
+    echo "disposable QEMU VM failed with status $QEMU_STATUS (terminal debug-exit and timeout are failures)" >&2
+    exit "$QEMU_STATUS"
+  fi
+  if grep -Eiq 'Kernel panic|Oops:|BUG:|not syncing|Call Trace:' "$LOG"; then
+    echo "disposable QEMU VM reported a kernel panic, oops, or bug" >&2
     exit 1
-  }
-done
-for cpu in 0 1; do
-  for vector in 14 13; do
-    diagnostic_pattern="x86-exception-recovery: cpu=${cpu} vector=${vector} rip=(0x)?[[:xdigit:]]+ error=(0x)?[[:xdigit:]]+ cr2=(0x)?[[:xdigit:]]+ recovery_count=1 idtr_restored=1 gprs=ok ds=(0x)?[[:xdigit:]]+ stacks=ok transaction_state=9"
-    if ! grep -Eq "$diagnostic_pattern" "$LOG"; then
-      echo "disposable VM serial log missed successful diagnostic for cpu=$cpu vector=$vector" >&2
+  fi
+  for marker in \
+    'X86_EXCEPTION_RECOVERY_CASE cpu=0 vector=14 rip=0x' \
+    'X86_EXCEPTION_RECOVERY_CASE cpu=0 vector=13 rip=0x' \
+    'X86_EXCEPTION_RECOVERY_PASS cpu=0 pf=passed gp=passed syscalls=passed' \
+    'X86_EXCEPTION_RECOVERY_CASE cpu=1 vector=14 rip=0x' \
+    'X86_EXCEPTION_RECOVERY_CASE cpu=1 vector=13 rip=0x' \
+    'X86_EXCEPTION_RECOVERY_PASS cpu=1 pf=passed gp=passed syscalls=passed' \
+    'X86_EXCEPTION_RECOVERY_VM_PASS' \
+    "X86_EXCEPTION_RECOVERY_PROFILE_PASS vendor=$vendor" \
+    'reboot: Power down'; do
+    grep -Fq "$marker" "$LOG" || {
+      echo "disposable VM missed required marker: $marker" >&2
       exit 1
-    fi
+    }
   done
-done
+  for cpu in 0 1; do
+    for vector in 14 13; do
+      diagnostic_pattern="x86-exception-recovery: cpu=${cpu} vector=${vector} rip=(0x)?[[:xdigit:]]+ error=(0x)?[[:xdigit:]]+ cr2=(0x)?[[:xdigit:]]+ recovery_count=1 idtr_restored=1 gprs=ok ds=(0x)?[[:xdigit:]]+ stacks=ok transaction_state=9"
+      if ! grep -Eq "$diagnostic_pattern" "$LOG"; then
+        echo "disposable VM serial log missed successful diagnostic for cpu=$cpu vector=$vector" >&2
+        exit 1
+      fi
+    done
+  done
+}
+
+run_profile Haswell-v1 GenuineIntel
+run_profile EPYC-v1 AuthenticAMD

@@ -1,0 +1,170 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -73,6 +73,10 @@
+ obj-$(CONFIG_X86_64)	+= x86_64_boot_memory_map.o
++obj-$(CONFIG_X86_64)	+= lixnu_bootkc_cooperative.o x86_64_cooperative_boot_reader.o
++CFLAGS_x86_64_cooperative_boot_reader.o += -O2 -falign-functions=4096 -mgeneral-regs-only -I$(src)/lixnu-reader-include
++CFLAGS_REMOVE_x86_64_cooperative_boot_reader.o += $(CC_FLAGS_FTRACE)
++
+ obj-$(CONFIG_X86_ESPFIX64)	+= espfix_64.o
+ obj-$(CONFIG_SYSFS)	+= ksysfs.o
+ obj-y			+= bootflag.o e820.o
+ obj-y			+= pci-dma.o quirks.o kdebugfs.o
+ obj-y			+= alternative.o i8253.o hw_breakpoint.o
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -15,0 +16,3 @@
++struct lixnu_boot_lease;
++int __init lixnu_bootkc_invoke_reader(void *backing, const struct lixnu_boot_lease *lease,
++				      unsigned long image_va);
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.c b/arch/x86/kernel/lixnu_bootkc_stage.c
+--- a/arch/x86/kernel/lixnu_bootkc_stage.c
++++ b/arch/x86/kernel/lixnu_bootkc_stage.c
+@@ -84,0 +85 @@
++	bool reader_attempted = false;
+@@ -131,0 +133,4 @@
++	if (!stage->result) {
++		reader_attempted = true;
++		stage->result = lixnu_bootkc_invoke_reader(backing, lease, start);
++	}
+@@ -137,0 +143,2 @@
++	if (reader_attempted && lixnu_bootkc_restore_direct((unsigned long)backing, 1))
++		return -EACCES;
+diff --git a/arch/x86/kernel/lixnu_bootkc_cooperative.c b/arch/x86/kernel/lixnu_bootkc_cooperative.c
+new file mode 100644
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_bootkc_cooperative.c
+@@ -0,0 +1,131 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/lixnu_boot_reserve.h>
++#include <linux/mm.h>
++#include <linux/preempt.h>
++#include <linux/sched.h>
++#include <asm/desc.h>
++#include <asm/irqflags.h>
++#include <asm/msr.h>
++#include <asm/set_memory.h>
++#include <asm/special_insns.h>
++#include "lixnu_bootkc_stage.h"
++#include "x86_64_boot_args.h"
++#include "x86_64_cooperative_boot_reader.h"
++
++#define PAGE_ACCESS_MASK	(_PAGE_PRESENT | _PAGE_RW | _PAGE_NX | _PAGE_USER)
++
++struct cooperative_view {
++	const struct xnu_x86_boot_args *args;
++	phys_addr_t phys;
++	size_t extent;
++	u64 generation;
++};
++
++struct linux_cpu_state {
++	struct desc_ptr idt, gdt;
++	unsigned long cr0, cr3, cr4, flags, tr;
++	u64 efer, fs, gs;
++	struct task_struct *task;
++	unsigned int cpu;
++};
++
++static void __init read_linux_state(struct linux_cpu_state *state)
++{
++	memset(state, 0, sizeof(*state));
++	store_idt(&state->idt);
++	native_store_gdt(&state->gdt);
++	state->tr = native_store_tr();
++	state->cr0 = read_cr0();
++	state->cr3 = __read_cr3();
++	state->cr4 = __read_cr4();
++	state->flags = arch_local_save_flags() & (X86_EFLAGS_IF | X86_EFLAGS_DF);
++	rdmsrl(MSR_EFER, state->efer);
++	rdmsrl(MSR_FS_BASE, state->fs);
++	rdmsrl(MSR_GS_BASE, state->gs);
++	state->task = current;
++	state->cpu = raw_smp_processor_id();
++}
++
++static unsigned long __init page_access(unsigned long address)
++{
++	unsigned int level;
++	pte_t *pte = lookup_address(address, &level);
++
++	return pte ? pte_val(*pte) & PAGE_ACCESS_MASK : 0;
++}
++
++/* The lease provider holds the validated generation throughout this callback. */
++static int __init check_view(const struct cooperative_view *view,
++			     const struct lixnu_boot_lease *lease)
++{
++	if (!lease->generation || view->generation != lease->generation)
++		return -ESTALE;
++	if (view->phys != lease->start ||
++	    (const void *)view->args != __va(lease->start) ||
++	    view->extent != sizeof(*view->args) || lease->size < view->extent)
++		return -ERANGE;
++	return xnu_x86_boot_args_validate(view->args);
++}
++
++int __init lixnu_bootkc_invoke_reader(void *backing, const struct lixnu_boot_lease *lease,
++				      unsigned long image_va)
++{
++	const unsigned long text = (unsigned long)xnu_x86_cooperative_read_boot_args;
++	const unsigned long text_page = text & PAGE_MASK;
++	const unsigned long text_direct = (unsigned long)__va(__pa_symbol(text_page));
++	const unsigned long args_page = (unsigned long)backing;
++	struct linux_cpu_state before, after;
++	struct cooperative_view view = {
++		.args = backing,
++		.phys = lease->start,
++		.extent = sizeof(*view.args),
++		.generation = lease->generation,
++	};
++	struct cooperative_view invalid = view;
++	int err;
++
++	/* The audited reader fits within this one aligned kernel text page. */
++	if (text != text_page || page_access(image_va) != _PAGE_PRESENT)
++		return -EACCES;
++	err = check_view(&view, lease);
++	if (err)
++		return err;
++	invalid.generation--;
++	if (check_view(&invalid, lease) != -ESTALE)
++		return -EIO;
++	invalid = view;
++	invalid.extent--;
++	if (check_view(&invalid, lease) != -ERANGE)
++		return -EIO;
++	invalid = view;
++	invalid.phys += PAGE_SIZE;
++	if (check_view(&invalid, lease) != -ERANGE)
++		return -EIO;
++
++	err = set_memory_ro(text_page, 1);
++	if (err)
++		return err;
++	err = set_memory_ro(args_page, 1);
++	if (err)
++		return err;
++	if (page_access(text) != _PAGE_PRESENT ||
++	    page_access(text_direct) != (_PAGE_PRESENT | _PAGE_NX) ||
++	    page_access(args_page) != (_PAGE_PRESENT | _PAGE_NX))
++		return -EACCES;
++
++	get_cpu();
++	read_linux_state(&before);
++	if (!(before.cr0 & X86_CR0_WP) || !(before.efer & EFER_NX)) {
++		put_cpu();
++		return -EOPNOTSUPP;
++	}
++	err = xnu_x86_cooperative_read_boot_args(view.args, view.extent);
++	read_linux_state(&after);
++	put_cpu();
++	if (memcmp(&before, &after, sizeof(before)))
++		return -EIO;
++	if (!err)
++		pr_info("LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=%u state=unchanged stale=refused extent=refused phys=refused\n",
++			before.cpu);
++	return err;
++}

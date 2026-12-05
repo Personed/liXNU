@@ -88,6 +88,18 @@ SUMS
   if [ -f arch/x86/kernel/lixnu_bootkc_handoff.c ]; then
     cp -- "$repo"/xnu-ko/x86_64_boot_{args,layout,memory_map}.{c,h} arch/x86/kernel/
   fi
+  if [ -f arch/x86/kernel/lixnu_bootkc_cooperative.c ]; then
+    reader_dir=arch/x86/kernel/lixnu-reader-include
+    mkdir -- "$reader_dir"
+    curl --fail --silent --show-error --location --retry 3 \
+      https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/pexpert/pexpert/i386/boot.h \
+      --output "$reader_dir/boot.h"
+    bash "$repo/tests/x86_64/test-x86-boot-args-source-pin.sh" "$reader_dir/boot.h"
+    printf '#include <linux/types.h>\n' > "$reader_dir/stdint.h"
+    printf '#include <linux/stddef.h>\n#include <linux/types.h>\n' > "$reader_dir/stddef.h"
+    printf '#include <linux/errno.h>\n' > "$reader_dir/errno.h"
+    cp -- "$repo"/xnu-ko/x86_64_cooperative_boot_reader.{c,h} arch/x86/kernel/
+  fi
 )
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig
 "$source_dir/scripts/config" --file "$build_dir/.config" \
@@ -133,3 +145,14 @@ done
 jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
 if (( jobs > 8 )); then jobs=8; fi
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 -j"$jobs" bzImage modules
+if [ -f "$source_dir/arch/x86/kernel/lixnu_bootkc_cooperative.c" ]; then
+  reader_symbol=$(nm -S "$build_dir/vmlinux" |
+    awk '$4 == "xnu_x86_cooperative_read_boot_args" { print $1, $2 }')
+  read -r reader_address reader_size <<< "$reader_symbol"
+  if [[ ! $reader_address =~ ^[[:xdigit:]]+000$ || ! $reader_size =~ ^[[:xdigit:]]+$ ]] ||
+     (( 16#$reader_size < 1 || 16#$reader_size > 128 )); then
+    echo 'The linked cooperative reader must fit inside one aligned text page' >&2
+    exit 1
+  fi
+  printf 'LIXNU_TEST_COOPERATIVE_READER_BYTES=%d\n' "$((16#$reader_size))"
+fi

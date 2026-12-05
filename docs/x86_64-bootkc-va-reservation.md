@@ -59,7 +59,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0011-lixnu-bootkc-stage-fixed-va.patch \
   patches/linux/x86_64/0012-lixnu-bootkc-live-rebases.patch \
   patches/linux/x86_64/0013-lixnu-bootkc-live-segment-permissions.patch \
-  patches/linux/x86_64/0014-lixnu-bootkc-live-handoff-data.patch
+  patches/linux/x86_64/0014-lixnu-bootkc-live-handoff-data.patch \
+  patches/linux/x86_64/0015-lixnu-bootkc-cooperative-reader.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -125,3 +126,29 @@ and corrupt firmware.
 The test executes no BootKC instructions. Platform EFI and device-tree
 data, the cooperative XNU entry, and permission transitions during
 bootstrap remain unverified.
+
+## Call the bounded cooperative reader
+
+The `0015-lixnu-bootkc-cooperative-reader.patch` links the reader from
+the public XNU 26.5 `boot.h` into Linux text. The kernel builder verifies
+the Apple header digest and ABI before compiling. The adapter runs while
+the physical lease and sealed BootKC mapping are active. It matches the
+host pointer, physical start, extent, and generation to the lease, then
+requires read-only text and argument pages. The argument page and the
+known Linux direct-map alias of the reader both retain NX.
+
+The adapter compares CR0, CR3, CR4, EFER, IDTR, GDTR, TR, FS and GS
+bases, IF and DF, CPU and task across the call. It exercises refusal for
+a stale generation, a shortened view, and a substituted physical
+address. After the call the kernel unmaps the BootKC and restores the
+argument page before scrubbing the lease. Guest init then runs a Linux
+syscall pinned to the recorded vCPU. The call site points to the linked
+reader. The BootKC's entry remains uncalled.
+
+The linked reader was 48 bytes on the local pinned Linux build. Both
+the Haswell-v1 TCG and Ryzen 5 4600G nested KVM guests returned to Linux
+on vCPU 1 with the observed state unchanged, executed the follow-up
+syscall there, and powered off. The positive serial log digests are
+`3c0b10005ba3b6ebbe34aba9219e941ed18a3ef5b2bb4f378daf7192f8af12a7` for TCG
+and `a934e43657e328372362f97f068400d662ed43edb8d0b4c8451b1281ee13792c` for
+nested KVM. The three negative boots also passed in each profile.

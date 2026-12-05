@@ -1,0 +1,21 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -75,2 +75,4 @@
+ obj-$(CONFIG_X86_64)	+= lixnu_bootkc_platform.o
++obj-$(CONFIG_X86_64)	+= lixnu_bootkc_xnu_efi.o
++CFLAGS_lixnu_bootkc_xnu_efi.o += -mgeneral-regs-only -I$(src)/lixnu-reader-include
+ CFLAGS_x86_64_cooperative_boot_reader.o += -O2 -falign-functions=4096 -mgeneral-regs-only -I$(src)/lixnu-reader-include
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -22,2 +22,3 @@
+ #define LIXNU_BOOTKC_METADATA_PAGES 5
++int __init lixnu_bootkc_invoke_efi(const void *view);
+ int __init lixnu_bootkc_verify_metadata_alias(const void *view, phys_addr_t base);
+diff --git a/arch/x86/kernel/lixnu_bootkc_cooperative.c b/arch/x86/kernel/lixnu_bootkc_cooperative.c
+--- a/arch/x86/kernel/lixnu_bootkc_cooperative.c
++++ b/arch/x86/kernel/lixnu_bootkc_cooperative.c
+@@ -124,0 +125,2 @@
++	if (!err)
++		err = lixnu_bootkc_invoke_efi(view.args);

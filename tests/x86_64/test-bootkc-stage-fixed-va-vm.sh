@@ -34,6 +34,11 @@ mount -t devtmpfs devtmpfs /dev
 mount -t proc proc /proc
 test "$(awk '/^vendor_id[[:space:]]*:/ { print $NF; exit }' /proc/cpuinfo)" = "$(cat /vendor)"
 test "$(uname -r)" = '6.12.0-lixnutest'
+cpu=$(dmesg | sed -n 's/.*LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=\([0-9][0-9]*\) state=.*/\1/p')
+if [ -n "$cpu" ]; then
+  test "$(taskset -c "$cpu" /bin/busybox uname -r)" = '6.12.0-lixnutest'
+  printf '<5>LIXNU_BOOTKC_COOPERATIVE_USER_RETURN cpu=%s\n' "$cpu" > /dev/kmsg
+fi
 # Keep the init marker in a single kernel record so asynchronous messages
 # cannot split it on the serial console.
 printf '<5>LIXNU_BOOTKC_STAGE_LINUX_INIT_PASS\n' > /dev/kmsg
@@ -62,6 +67,8 @@ run_case() {
          ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_REBASED words=401600 digest=verified' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_VA_SEALED rx=8660 ro_nx=3747 rw_nx=4094 gaps=3 aliases=verified' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_VA_HANDOFF args_pa=0x0*2000000 image_pa=0x0*2100000 first_usable=0x0*637b000 efi_entries=2 adt=verified' "$log" ||
+         ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=[0-9]+ state=unchanged stale=refused extent=refused phys=refused' "$log" ||
+         ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_USER_RETURN cpu=[0-9]+' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_RELEASED generation=1 unmapped=1 scrubbed=1' "$log"; then
         tail -35 "$log" >&2
         return 1
@@ -71,7 +78,7 @@ run_case() {
     wrong-placement) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-34' "$log" ;;
     corrupt) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-74' "$log" ;;
   esac
-  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_VA_(IMAGE_(MAPPED|REBASED|RELEASED)|SEALED|HANDOFF)' "$log"; then
+  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_(VA_(IMAGE_(MAPPED|REBASED|RELEASED)|SEALED|HANDOFF)|COOPERATIVE_RETURN)' "$log"; then
     echo "invalid input reached an image mapping or release in $name" >&2
     return 1
   fi

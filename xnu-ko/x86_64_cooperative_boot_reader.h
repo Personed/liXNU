@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: APSL-2.0 */
 #pragma once
 
+#ifdef __KERNEL__
+#include <linux/types.h>
+#else
 #include <stddef.h>
+#endif
 
 /*
  * Check the public XNU 26.5 i386 boot_args envelope. The caller owns the

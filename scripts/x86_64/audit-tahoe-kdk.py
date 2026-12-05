@@ -11,6 +11,7 @@ import plistlib
 import re
 import struct
 import subprocess
+import time
 from xml.etree import ElementTree
 
 PRODUCT_VERSION = "26.7.3"
@@ -23,7 +24,9 @@ KERNEL_IDENTITY = re.compile(
     rb"root:xnu_development-([0-9]+(?:\.[0-9]+){2,}(?:~[0-9]+)?)/DEVELOPMENT_X86_64\x00"
 )
 HIB_ENTRY_WINDOW_BYTES = 32
-MAX_KERNEL_DEBUG_CANDIDATES = 16
+MAX_UUID_CANDIDATES = 256
+MAX_MATCHING_DEBUG_CANDIDATES = 16
+UUID_SCAN_SECONDS = 90
 DWARF_DIE = re.compile(r"^0x[0-9a-f]+:( +)(DW_TAG_\w+|NULL)\s*$", re.MULTILINE)
 UUID_X86_64 = re.compile(
     r"^UUID:\s+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) \(x86_64\)",
@@ -118,13 +121,27 @@ def inspect_boot_args_debug(dwarfdump, kernel, package_root):
         candidates = []
         for debug in kernel_debug_candidates(package_root):
             candidates.append(debug)
-            if len(candidates) > MAX_KERNEL_DEBUG_CANDIDATES:
-                return {"status": "candidate_limit", "kernel_uuid": uuid}
+            if len(candidates) > MAX_UUID_CANDIDATES:
+                return {"status": "candidate_limit", "kernel_uuid": uuid,
+                        "debug_candidates_at_least": len(candidates)}
         matching = []
+        deadline = time.monotonic() + UUID_SCAN_SECONDS
         for debug in sorted(candidates):
-            uuid_output = dump(debug, "--uuid", timeout=15)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {"status": "uuid_scan_timeout", "kernel_uuid": uuid,
+                        "debug_candidates": len(candidates)}
+            try:
+                uuid_output = dump(debug, "--uuid", timeout=min(remaining, 15))
+            except subprocess.TimeoutExpired:
+                return {"status": "uuid_scan_timeout", "kernel_uuid": uuid,
+                        "debug_candidates": len(candidates)}
             if [item.upper() for item in UUID_X86_64.findall(uuid_output)] == [uuid]:
                 matching.append(debug)
+                if len(matching) > MAX_MATCHING_DEBUG_CANDIDATES:
+                    return {"status": "matching_candidate_limit", "kernel_uuid": uuid,
+                            "debug_candidates": len(candidates),
+                            "matching_debug_candidates_at_least": len(matching)}
         layout = boot_args_layout("\n".join(
             dump(debug, "--arch=x86_64", "--name=boot_args", "--show-children")
             for debug in [kernel, *matching]

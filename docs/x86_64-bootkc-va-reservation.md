@@ -43,6 +43,45 @@ through guest init, including the guard. Every guest powered off normally.
 The existing physical reservation and lease VM suite also passed on the
 same built kernel with the virtual reservation option absent.
 
-BootKC segment installation still requires binding the virtual span to the
-owned physical lease, assigning segment permissions, and auditing aliases
-and cleanup. The opt-in patch publishes no module interface.
+## Stage the exact Intel OTA BootKC in the fixed window
+
+The follow-up `0011-lixnu-bootkc-stage-fixed-va.patch` binds the virtual
+reservation to the existing 128 MiB physical lease. Prepare the stage
+image from the verified Intel 25G342 BootKC and its OTA inventory. The
+firmware input is the planner's pre-rebase image.
+
+```sh
+python3 tools/dev/x86_64/plan-bootkc-stage.py "$OTA_INVENTORY" \
+  --bootkc "$BOOTKC" --staged-image "$STAGED_BOOTKC" \
+  --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000
+bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
+  patches/linux/x86_64/0010-lixnu-bootkc-va-reservation.patch \
+  patches/linux/x86_64/0011-lixnu-bootkc-stage-fixed-va.patch
+bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
+  "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
+bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
+  "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" kvm-amd "$LOGS"
+```
+
+The guest enables the staging check with `lixnu_bootkc_stage=1`. The
+kernel verifies input length and digest before acquiring the physical
+lease. Under that generation it validates the reservation, maps the
+entire staging image as supervisor RW/NX, checks each leaf and its
+physical page, and verifies the digest through the fixed virtual address.
+It unmaps the staging image, checks the window and guard are empty, and
+scrubs the whole physical lease before releasing the generation. Failed
+cleanup retains the lease. The harness also exercises digest mismatch and
+a missing physical lease.
+
+The local Haswell-v1 TCG and Ryzen 5 4600G nested KVM guests each
+mapped all 16,504 pages and released generation 1 after cleanup.
+Both negative cases continued to Linux init without an image mapping.
+The positive serial log digests are
+`291e2c288706d42eb70ee045c367d1677569bbaa70f7c17076ef6fc592e80ace`
+for TCG and
+`72d0c3a87fb5c34a49e84bdfc91602d4696c1f6943682dc9719588b410257534`
+for nested KVM.
+
+This test uses the fixed address as a non-executable view of the whole
+pre-rebase image. A boot still requires per-segment permissions,
+runtime rebasing, bootstrap data and the cooperative XNU entry path.

@@ -66,6 +66,7 @@ run_case() {
       if ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_MAPPED pages=16504 generation=1 rw_nx=1 digest=verified' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_REBASED words=401600 digest=verified' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_VA_SEALED rx=8660 ro_nx=3747 rw_nx=4094 gaps=3 aliases=verified' "$log" ||
+         ! grep -E 'LIXNU_BOOTKC_PLATFORM efi_pa=0x0*2003000 acpi_tables=1 madt_cpus=2 crc=verified runtime=absent' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_VA_HANDOFF args_pa=0x0*2000000 image_pa=0x0*2100000 first_usable=0x0*637b000 efi_entries=2 adt=verified' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=[0-9]+ state=unchanged stale=refused extent=refused phys=refused' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_USER_RETURN cpu=[0-9]+' "$log" ||
@@ -78,7 +79,7 @@ run_case() {
     wrong-placement) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-34' "$log" ;;
     corrupt) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-74' "$log" ;;
   esac
-  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_(VA_(IMAGE_(MAPPED|REBASED|RELEASED)|SEALED|HANDOFF)|COOPERATIVE_RETURN)' "$log"; then
+  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_(VA_(IMAGE_(MAPPED|REBASED|RELEASED)|SEALED|HANDOFF)|COOPERATIVE_RETURN|PLATFORM)' "$log"; then
     echo "invalid input reached an image mapping or release in $name" >&2
     return 1
   fi

@@ -76,4 +76,11 @@ A pass requires all of the following for both `#PF` and `#GP`:
 - byte-for-byte restoration of IDTR state before cleanup;
 - successful module unload and guest shutdown in the disposable VM.
 
+The harness boots separate QEMU TCG guests for Haswell-v1 (GenuineIntel)
+and EPYC-v1 (AuthenticAMD). Before loading the modules, the guest checks
+that both vCPUs report the expected vendor. Each profile must complete
+both injections on each vCPU, report its own success marker, and power off.
+The CPU models provide repeatable virtual profiles. Physical Intel and AMD
+acceptance still requires the full native route on the corresponding hardware.
+
 Failure of any element blocks XNU entry work. Passing these tests is still only host-boundary evidence: it does not assign Linux's production exception ownership to XNU, validate XNU page tables, or prove that foreign kernel exceptions can be serviced safely.

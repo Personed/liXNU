@@ -58,6 +58,14 @@ The FKI host-backend build, XNU refusal-stub build, and `tests/x86_64/test-xnu-s
 
 This profile is nested virtualization for development checks. The guest's AMD-visible CPU and KVM path are virtualized by WSL2; the XNU target remains a refusal stub, and the host-state probe does not enter XNU. These results do not establish direct hosted-XNU execution, Linux host-integrity or shutdown behavior during XNU execution, physical AMD acceptance, Intel acceptance, or minimum host requirements.
 
+#### Local Windows 11 / WSL2 Debian 13.5 x86_64 QEMU 10 profile (2026-12-05)
+
+The tested source commit was `bb2c341e0e118369d13221d2f0c48bea0a80989d` (tree `c570a78041b01b0da9932ec08793432f34cfe82b`). The physical outer machine was Windows 11 Pro build `22000` with an AMD Ryzen 5 4600G and 15.9 GiB visible RAM. Work ran in Debian GNU/Linux 13.5 under WSL2, whose kernel was `6.18.58.1-microsoft-standard-WSL2`; `/dev/kvm` was readable and writable there. FKI and the x86_64 XNU refusal stub were built against Debian `6.12.118+deb13-amd64` headers with GCC 14.2. The disposable Linux guests booted Debian `6.12.118+deb13-amd64` with 2 vCPUs and 1,024 MiB under QEMU 10.0.13 (`1:10.0.13+ds-0+deb13u1`); the guest base page size was 4 KiB.
+
+The x86_64 FKI host-backend build and XNU refusal-stub build passed. `tests/x86_64/test-xnu-stub-vm.sh` passed its KVM and TCG refusal profiles. `tests/x86_64/test-boundary-probe-vm.sh` passed two TCG profiles and one KVM profile, including both owner/responder vCPU directions, Linux syscall-state restoration, timer delivery after restore, and clean guest power-off.
+
+This is nested WSL2 virtualization for development checks. The guest-visible AMD CPU and KVM path are mediated by WSL2; the XNU target remains a refusal stub, and the boundary probe does not enter XNU. These results do not establish native hosted-XNU execution, Linux host integrity or shutdown during XNU execution, physical AMD or Intel acceptance, or minimum host requirements.
+
 ## Direct ARM64 hosted-XNU profiles
 
 These profiles use the existing direct ARM64 Linux host path; they are separate from the

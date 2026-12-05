@@ -36,7 +36,7 @@ test "$(awk '/^vendor_id[[:space:]]*:/ { print $NF; exit }' /proc/cpuinfo)" = "$
 kptr=/proc/sys/kernel/kptr_restrict
 previous=$(cat "$kptr")
 printf '1\n' > "$kptr"
-if grep -F '0xffffff8002100000-0xffffff8006179000' /proc/vmallocinfo; then
+if grep -F '0xffffff8002100000-0xffffff8006373000' /proc/vmallocinfo; then
   echo LIXNU_BOOTKC_VA_TRACKED
 fi
 printf '%s\n' "$previous" > "$kptr"

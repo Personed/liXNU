@@ -64,6 +64,19 @@ This means the entry is not a normal Linux long-mode kernel call. A host impleme
 
 ## Boot arguments consumed early
 
+Compile the local wire types against the original header from the pinned
+source tree before using them in a hosted handoff:
+
+```sh
+bash tests/x86_64/test-x86-boot-args-source-pin.sh /path/to/xnu/pexpert/pexpert/i386/boot.h
+```
+
+The check verifies the header hash and compares the structure sizes,
+alignment, field offsets, field sizes and boot constants on x86_64. It
+covers `boot_args`, both video layouts and the EFI memory descriptor.
+For a future target source revision, review the layout before updating
+the header hash. A pass for this source pin verifies the public 26.5 layout.
+
 `pexpert/pexpert/i386/boot.h` defines a 4096-byte `boot_args`. Version 2 revision 0 is the base layout; revision 1 adds `KC_hdrs_vaddr` and the authenticated-root-volume fields. Early `vstart()` reads at least `Revision`, `Version`, `CommandLine`, the physical memory-map pointer/size/descriptor fields, `kaddr`, `ksize`, `efiRuntimeServices*`, `deviceTreeP`, `deviceTreeLength`, `kslide`, `PhysicalMemorySize`, and `KC_hdrs_vaddr` before or during platform and page-table initialization.
 
 `vstart()` treats a nonzero first argument as the BSP boot-argument physical address, computes the initial physical-free point as `kaddr + ksize`, and later converts the argument pointer with `ml_static_ptovirt()`. A null first argument is the non-boot-CPU protocol. PR #108's validation-only `boot_args` layout work is relevant input, but it does not by itself establish the physical memory map, kernel placement, or handoff state required here.

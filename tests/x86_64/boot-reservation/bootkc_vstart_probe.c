@@ -22,7 +22,10 @@
 #define VSTART_AFTER_HEADER	0x3c6abf
 #define VSTART_AP_PATH		0x3c69a6
 #define VSTART_SEED_STUB	0x3c69d0
-#define VSTART_BEFORE_CR3	0x3c7587
+#define VSTART_SAVE_PHYSMAPS	0x3c7573
+#define VSTART_SAVE_STUB	0x3c6ae6
+#define VSTART_RESUME_CR3	0x3c7581
+#define VSTART_STOP_CPU_DESC	0x3c759c
 #define VSTART_NO_FILESET	0x3c69b8
 #define VSTART_OUTER_HEADER	0x100000
 #define VSTART_OUTER_COMMANDS_END 0x10ea07
@@ -39,6 +42,7 @@
 #define VSTART_DEBUG_FLAGS	0x1329810
 #define VSTART_CPU_FACTOR	0x10e90b8
 #define VSTART_PT_GLOBALS	0x1248bf8
+#define VSTART_FIRST_AVAIL	0x1248c68
 #define VSTART_PHYSMAP_BASE	0x127e3b8
 #define VSTART_PHYSMAP_MAX	0x10df820
 #define VSTART_HIB_DESC		0xb000
@@ -104,10 +108,18 @@ static const u8 reject_fileset[][6] __initconst = {
 	{ 0x0f, 0x84, 0x36, 0xff, 0xff, 0xff },
 	{ 0x0f, 0x89, 0x25, 0xff, 0xff, 0xff },
 };
-static const u8 return_fileset[] __initconst = {
-	0xb8, 0x01, 0x00, 0x00, 0x00, /* mov $1,%eax */
+/* Jump over the native CR3 tail during the preparation/audit pass. */
+static const u8 save_physmaps[] __initconst = {
+	0xe9, 0x6e, 0xf5, 0xff, 0xff, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+};
+/* Original physmap stores with RIP displacements adjusted for the test stub. */
+static const u8 save_and_return[] __initconst = {
+	0x48, 0x89, 0x05, 0xcb, 0x78, 0xeb, 0x00,
+	0x48, 0x89, 0x1d, 0x2c, 0x8d, 0xd1, 0x00,
+	0xb8, 0x01, 0x00, 0x00, 0x00,
 	VSTART_RETURN_BYTES
 };
+static const u8 return_before_cpu_desc[] __initconst = { 0xc3 };
 static const u8 return_missing_fileset[] __initconst = {
 	0x31, 0xc0, /* xor %eax,%eax */
 	VSTART_RETURN_BYTES
@@ -136,7 +148,9 @@ static const struct {
 	{ 0x3c7652, zero_calls[7], sizeof(zero_calls[7]) },
 	{ 0x3c77a7, zero_calls[8], sizeof(zero_calls[8]) },
 	{ 0x3c6dfc, call_seed, sizeof(call_seed) },
-	{ VSTART_BEFORE_CR3, return_fileset, sizeof(return_fileset) },
+	{ VSTART_SAVE_PHYSMAPS, save_physmaps, sizeof(save_physmaps) },
+	{ VSTART_SAVE_STUB, save_and_return, sizeof(save_and_return) },
+	{ VSTART_STOP_CPU_DESC, return_before_cpu_desc, sizeof(return_before_cpu_desc) },
 	{ VSTART_NO_FILESET, return_missing_fileset, sizeof(return_missing_fileset) },
 };
 
@@ -157,7 +171,7 @@ struct vstart_platform_state {
 	u8 adt[0x20];
 	u8 debug_flags[4];
 	u8 cpu_factor[4];
-	u8 page_tables[0x70];
+	u8 page_tables[0x78];
 	u64 physmap_base;
 	u64 physmap_max;
 };
@@ -367,12 +381,15 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	u64 *kc_nonlink_end = (void *)(image + VSTART_KC_NONLINK_END);
 	u64 *physmap_base = (void *)(image + VSTART_PHYSMAP_BASE);
 	u64 *physmap_max = (void *)(image + VSTART_PHYSMAP_MAX);
+	const u64 *idle_pml4 = (void *)(image + VSTART_PT_GLOBALS);
+	u64 *first_avail = (void *)(image + VSTART_FIRST_AVAIL);
 	struct boot_idt_gate saved[VSTART_BSP_GATES];
 	struct vstart_fileset saved_kc;
 	struct vstart_platform_state saved_platform;
 	u64 saved_args, expected_header, expected_physmap, expected_hib;
 	unsigned int low, high;
 	u32 returned;
+	u64 observed_first_avail = 0;
 	unsigned int i;
 	int err = 0;
 
@@ -413,6 +430,8 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	expected_hib = 0xffff800000000000UL | ((u64)HIB_ROOT_SLOT << 39) | ((u64)high << 30);
 	expected_header = image + VSTART_OUTER_HEADER;
 	if (view->Version != 2 || !view->Revision ||
+	    strcmp(view->CommandLine, "-nomt_core") ||
+	    READ_ONCE(*first_avail) != 0 ||
 	    view->KC_hdrs_vaddr != (expected_header & ~LIXNU_BOOTKC_HIGH_ALIAS) ||
 	    view->PhysicalMemorySize != SZ_128M ||
 	    READ_ONCE(*(const u64 *)(image + VSTART_KC_KIND_MAP)) != 0)
@@ -467,11 +486,17 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 			err = -EBADMSG;
 		}
 	}
-	if (!err)
-		err = lixnu_bootkc_load_cr3(BOOTPT_PHYS + BOOTPT_PML4,
-					   expected_physmap + args, expected_hib,
-					   expected_hib + HIB_PAGES * PAGE_SIZE,
-					   get_unaligned_le64(view), get_unaligned_le64((void *)image));
+	if (!err && READ_ONCE(*idle_pml4) != (BOOTPT_VA + BOOTPT_PML4))
+		err = -EBADMSG;
+	if (!err) {
+		err = lixnu_bootkc_load_cr3(BOOTPT_PHYS + BOOTPT_PML4, expected_physmap + args,
+					   expected_hib, expected_hib + HIB_PAGES * PAGE_SIZE,
+					   get_unaligned_le64(view), get_unaligned_le64((void *)image),
+					   image + VSTART_RESUME_CR3);
+		observed_first_avail = READ_ONCE(*first_avail);
+		if (!err && observed_first_avail != BOOTPT_NEXT_FREE)
+			err = -EBADMSG;
+	}
 	memcpy(idt, saved, sizeof(saved));
 	memcpy((void *)(image + VSTART_PE_STATE), saved_platform.clocks_and_pe,
 	       sizeof(saved_platform.clocks_and_pe));
@@ -493,5 +518,8 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 		pr_info("LIXNU_BOOTKC_PHYSMAP adt=verified pages=%lu leaves=%lu next_free=%#lx physmap=%#llx hib=%#llx seed=%02x%02x checkpoint=before_cr3\n",
 			LIXNU_BOOTKC_BOOTPT_BYTES / PAGE_SIZE, BOOTPT_LEAF_ENTRIES,
 			BOOTPT_NEXT_FREE, expected_physmap, expected_hib, high, low);
+	if (!err)
+		pr_info("LIXNU_BOOTKC_VSTART_RESUMED entry=%#lx first_avail=%#llx checkpoint=before_cpu_desc\n",
+			image + VSTART_RESUME_CR3, observed_first_avail);
 	return err;
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include <linux/linkage.h>
 #include <asm/asm.h>
+#include <asm/nospec-branch.h>
 
 .text
 .p2align 6
@@ -30,3 +31,22 @@ SYM_FUNC_START(lixnu_bootkc_cr3_sample)
 	RET
 	_ASM_EXTABLE(1b, .Lfault)
 SYM_FUNC_END(lixnu_bootkc_cr3_sample)
+
+.p2align 6
+/* rdi: unchanged XNU tail starting with the PML4 load */
+SYM_FUNC_START(lixnu_bootkc_resume_vstart)
+	pushq %r12
+	pushq %r13
+	movq %rsp, %r13
+	movq %cr3, %r12
+	/* Enter the mid-function tail with vstart's normal call-site alignment. */
+	andq $-16, %rsp
+	subq $8, %rsp
+	CALL_NOSPEC rdi
+	movq %cr3, %rax
+	movq %r12, %cr3
+	movq %r13, %rsp
+	popq %r13
+	popq %r12
+	RET
+SYM_FUNC_END(lixnu_bootkc_resume_vstart)

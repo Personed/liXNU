@@ -59,7 +59,8 @@ cc -std=c11 -Wall -Wextra -Werror \
     -o "$work/xnu-macho-inspect"
 python3 "$script_dir/audit-tahoe-kdk.py" \
     "$work/expanded/KDK.pkg" "$work/report.json" \
-    --hib-inspector "$work/xnu-macho-inspect"
+    --hib-inspector "$work/xnu-macho-inspect" \
+    --dwarfdump "$(xcrun --find dwarfdump)"
 /usr/bin/hdiutil detach "$mount"
 mounted=false
 mv -- "$work/report.json" "$1"

@@ -56,6 +56,40 @@ requires an unavailable allocation interface, review a small in-tree Linux
 provider with an explicit reservation and cleanup contract. Require a
 conflicting-mapping negative for fixed placement.
 
+### Active Linux root observation
+
+The accepted Intel 25G342 OTA BootKC segment plan has a page-rounded span
+of `0x4078000` bytes starting at VM `0xffffff8000100000` before sliding.
+The VM probe checks that exact span at slides zero, `0x02000000`, and
+`0x06000000`. All three placements are in PML4 slot 511 and PDPT slot 0
+under four-level paging. The probe reads the active kernel CR3 and requires
+the entire PDPT entry to be zero. It also checks that the slot containing
+the Linux `schedule()` text is present in the same PDPT. The probe holds
+CPU affinity across the observation.
+
+Both local Debian `6.12.118+deb13-amd64` guests reported the slot empty
+and the Linux text control present, unloaded the module, and powered off.
+The Haswell-v1 TCG serial log has SHA-256
+`bd9060d8776eb86b80aaa995ce21ef9d942d4ab83ceffb86e91c7f6e286d4219`.
+The Ryzen 5 4600G nested KVM log has SHA-256
+`0c3a378a46a4623dc12f784d320dce5dc683ad609a8cb503090970e89e4e62ee`.
+
+```sh
+bash tests/x86_64/bootkc-va-window/test-vm.sh \
+  "$KDIR" "$KERNEL_IMAGE" "$BUSYBOX_STATIC" tcg-intel intel.log
+bash tests/x86_64/bootkc-va-window/test-vm.sh \
+  "$KDIR" "$KERNEL_IMAGE" "$BUSYBOX_STATIC" kvm-amd amd.log
+```
+
+These checks read the current kernel view. The required reservation would
+need a Linux-owned way to exclude competing allocations and keep the
+mapping in place for the lease. On the pinned Debian 6.12.118 headers,
+`vmap`, `vunmap`, `vmap_pfn`, and `free_vm_area` are exported.
+`__get_vm_area_caller`, which accepts explicit start and end bounds
+upstream, is absent from the module export table. An in-tree provider for a
+fixed aperture would need to establish that ownership before installing
+any mappings. [Linux v6.12 vmalloc implementation](https://github.com/torvalds/linux/blob/v6.12/mm/vmalloc.c)
+
 ### Local Linux module text measurement
 
 An out-of-tree Linux test module on Debian `6.12.118+deb13-amd64`

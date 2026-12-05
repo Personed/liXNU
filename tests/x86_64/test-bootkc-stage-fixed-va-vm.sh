@@ -53,7 +53,7 @@ run_case() {
   local name=$1 reserve=$2 log="$log_dir/$profile-$1.log"
   timeout 180 qemu-system-x86_64 -machine q35 -accel "$accel" -cpu "$cpu" -m 1024 -smp 2 \
     -nographic -monitor none -no-reboot -net none -kernel "$kernel" -initrd "$stage/initrd.gz" \
-    -append "console=ttyS0 no5lvl panic=1 lixnu_bootkc_va=1 lixnu_bootkc_stage=1 $reserve" \
+    -append "console=ttyS0 no5lvl nopcid nmi_watchdog=0 panic=1 lixnu_bootkc_va=1 lixnu_bootkc_stage=1 $reserve" \
     </dev/null >"$log" 2>&1
   if ! grep -Fq LIXNU_BOOTKC_STAGE_LINUX_INIT_PASS "$log" ||
      ! grep -Fq 'reboot: Power down' "$log" ||
@@ -72,6 +72,7 @@ run_case() {
          ! grep -F 'LIXNU_BOOTKC_XNU_EFI rsdp=0x2003090 physical=verified virtual=verified bad_crc=refused missing_guid=refused runtime=absent' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_TAHOE_EFI entry=0xffffff80024dd4c0 rsdp=0x2003090 ptovirt=verified globals=restored' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_PHYSMAP adt=verified pages=515 leaves=25458 next_free=0x637b000 physmap=0x[[:xdigit:]]+ hib=0x[[:xdigit:]]+ seed=[[:xdigit:]]{4} checkpoint=before_cr3' "$log" ||
+         ! grep -E 'LIXNU_BOOTKC_CR3 root=0x6371000 physmap=verified hib=verified fault=0x[[:xdigit:]]+ linux=restored' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_TAHOE_IMAGE digest=adjusted' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=[0-9]+ state=unchanged stale=refused extent=refused phys=refused view=0xffffff8002000000' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_USER_RETURN cpu=[0-9]+' "$log" ||
@@ -84,7 +85,7 @@ run_case() {
     wrong-placement) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-34' "$log" ;;
     corrupt) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-74' "$log" ;;
   esac
-  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_(VA_(IMAGE_(MAPPED|REBASED|RELEASED)|SEALED|HANDOFF)|COOPERATIVE_RETURN|PLATFORM|METADATA_ALIAS|XNU_EFI|TAHOE_(EFI|IMAGE)|PHYSMAP)' "$log"; then
+  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_(VA_(IMAGE_(MAPPED|REBASED|RELEASED)|SEALED|HANDOFF)|COOPERATIVE_RETURN|PLATFORM|METADATA_ALIAS|XNU_EFI|TAHOE_(EFI|IMAGE)|PHYSMAP|CR3)' "$log"; then
     echo "invalid input reached an image mapping or release in $name" >&2
     return 1
   fi

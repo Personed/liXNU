@@ -58,7 +58,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0010-lixnu-bootkc-va-reservation.patch \
   patches/linux/x86_64/0011-lixnu-bootkc-stage-fixed-va.patch \
   patches/linux/x86_64/0012-lixnu-bootkc-live-rebases.patch \
-  patches/linux/x86_64/0013-lixnu-bootkc-live-segment-permissions.patch
+  patches/linux/x86_64/0013-lixnu-bootkc-live-segment-permissions.patch \
+  patches/linux/x86_64/0014-lixnu-bootkc-live-handoff-data.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -97,13 +98,30 @@ The local Haswell-v1 TCG and Ryzen 5 4600G nested KVM guests each
 mapped 16,504 pages, applied 401,600 rebases, matched SHA-256
 `444b1777b3d97e565172c4a46241edee29d493e1b45f1d8fa0954462c0ca02ae`
 and verified 8,660 RX, 3,747 RO/NX, 4,094 RW/NX pages and 3 absent
-pages. Both released generation 1 after cleanup and powered off. Both
-negative cases continued to Linux init without an image mapping. The
-positive serial log digests are
-`19d700937c330762ee8a751e0c1f05db485c9f400444eac0c92e8ee6313e9862` for TCG
-and `5e54bf2dcae84886c0575eb0b2ae0477adb2a1c837f4918930e43f31c23cc0dc` for
+pages. Both validated the bootstrap data, released generation 1 after
+cleanup and powered off. The three negative cases continued to Linux
+init without an image mapping. The positive serial log digests are
+`34343054204c40d9d763e1b7e284b23d15fe18b2344dca886e68fd9f8c521d8d` for TCG
+and `4c8e12e44ea51b90817ccb4cf34478c4f8694d01035ff63428869a81a17135a6` for
 nested KVM.
 
-The test executes no BootKC instructions. A boot still requires
-bootstrap data, the cooperative XNU entry path and validation of any
-permission transitions the kernel needs after entry.
+The `0014-lixnu-bootkc-live-handoff-data.patch` requires the physical
+lease to start at `0x02000000` for the fixed image mapping. It places the
+BootKC 1 MiB into the lease, so its physical address `0x02100000`
+matches the fixed VA minus XNU's bootstrap high alias. It refuses a
+different physical placement before writing the lease. The Linux
+builder links the project's source-pinned boot arguments, layout and
+EFI-map helpers into the disposable kernel for this check.
+
+The first three pages of the lease hold public-XNU version 2,
+revision 1 `boot_args`, the two-descriptor owned EFI map, and a minimal
+Apple Device Tree root. The EFI map marks the metadata, staged image
+and public-source bootstrap budget reserved. Conventional memory
+starts at `0x0637b000` and ends at the end of the lease. The positive
+test checks those addresses and the tree's structural validity. The
+negative tests cover the absent lease, a different physical placement,
+and corrupt firmware.
+
+The test executes no BootKC instructions. Platform EFI and device-tree
+data, the cooperative XNU entry, and permission transitions during
+bootstrap remain unverified.

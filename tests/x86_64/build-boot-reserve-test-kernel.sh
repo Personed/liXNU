@@ -83,6 +83,11 @@ SUMS
   for patch_path in "${patch_files[@]}"; do
     patch -p1 --forward --batch < "$patch_path"
   done
+  # The optional handoff test links the same validated ABI helpers as the
+  # project. Keep the disposable Linux copy tied to this checkout.
+  if [ -f arch/x86/kernel/lixnu_bootkc_handoff.c ]; then
+    cp -- "$repo"/xnu-ko/x86_64_boot_{args,layout,memory_map}.{c,h} arch/x86/kernel/
+  fi
 )
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig
 "$source_dir/scripts/config" --file "$build_dir/.config" \

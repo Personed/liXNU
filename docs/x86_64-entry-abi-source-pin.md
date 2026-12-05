@@ -150,8 +150,20 @@ The OTA staging CI also invokes the C chain preflight on the downloaded
 collection after verifying the source and staged bytes. It constructs an
 uninstalled, synthetic owned page-table snapshot and checks the source chains
 against that snapshot. It compares the C walk's completed-word count with the
-independent Python inventory. This is an offline compatibility check: it does not
-install those tables, apply fixups, enter XNU, or validate host recovery.
+independent Python inventory. This preflight only inspects the synthetic
+snapshot and the collection.
+
+The staging planner's `--rehearse-fixups` option computes the format-11
+primary rebases in a separate non-executable copy. It verifies each original
+chain word at its staged destination and writes the slid primary base plus
+the decoded target offset. The report records the written-word count and
+the rebased image digest. The raw staging image retains the original encoded
+words for the C preflight and the kernel's rebase routine. The planner
+rechecks the headers and fixup payload after the rehearsal.
+For the Intel 25G342 OTA collection at slide `0x02000000`, the 401,600
+rebased words produced SHA-256
+`444b1777b3d97e565172c4a46241edee29d493e1b45f1d8fa0954462c0ca02ae`.
+The OTA workflow checks this digest separately from the raw staging digest.
 
 The Intel BootKC in the verified 25G342 OTA has an embedded `__TEXT` at VM `0xffffff80002e8000` and file offset `0xe8000`. Its `__HIB` starts at the earlier VM `0xffffff8000100000` and the later file offset `0x126c000`. A flat copy of the collection cannot preserve those relative locations. The outer fixup blob starts at file offset `0x406b928`. XNU looks it up by adding `0xd67928` to the slid outer `__LINKEDIT` VM address, which gives unslid VM `0xffffff800416b928`. The fixture uses these observed member and fixup offsets with synthetic outer `__TEXT`, slides, and page tables. It fails when only the flat-copy location remains mapped. [25G342 OTA inspection](https://github.com/Personed/liXNU/pull/222#issuecomment-7232007136) · [Pinned fixup address calculation](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h#L268-L294)
 

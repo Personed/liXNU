@@ -1,0 +1,234 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -67,6 +67,7 @@
+ obj-$(CONFIG_X86_64)	+= lixnu_bootkc_va.o
+ obj-$(CONFIG_X86_64)	+= lixnu_bootkc_stage.o
+ obj-$(CONFIG_X86_64)	+= lixnu_bootkc_rebase.o
++obj-$(CONFIG_X86_64)	+= lixnu_bootkc_permissions.o
+ obj-$(CONFIG_X86_ESPFIX64)	+= espfix_64.o
+ obj-$(CONFIG_SYSFS)	+= ksysfs.o
+ obj-y			+= bootflag.o e820.o
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -10,0 +11,3 @@
++int __init lixnu_bootkc_seal(const u8 *source, struct vm_struct *area,
++			    unsigned long direct, size_t size);
++int __init lixnu_bootkc_restore_direct(unsigned long direct, unsigned long pages);
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.c b/arch/x86/kernel/lixnu_bootkc_stage.c
+--- a/arch/x86/kernel/lixnu_bootkc_stage.c
++++ b/arch/x86/kernel/lixnu_bootkc_stage.c
+@@ -80,0 +81 @@
++	bool seal_attempted = false;
+@@ -114,0 +116,5 @@
++				if (!stage->result) {
++					seal_attempted = true;
++					stage->result = lixnu_bootkc_seal(stage->image->data, stage->area,
++									 (unsigned long)backing, size);
++				}
+@@ -121,0 +128,2 @@
++	if (seal_attempted && lixnu_bootkc_restore_direct((unsigned long)backing, count))
++		return -EACCES;
+diff --git a/arch/x86/kernel/lixnu_bootkc_permissions.c b/arch/x86/kernel/lixnu_bootkc_permissions.c
+new file mode 100644
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_bootkc_permissions.c
+@@ -0,0 +1,197 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/mm.h>
++#include <linux/unaligned.h>
++#include <linux/vmalloc.h>
++#include <asm/pgtable.h>
++#include <asm/set_memory.h>
++#include "lixnu_bootkc_stage.h"
++
++#define BOOTKC_BASE	0xffffff8000100000ULL
++#define BOOTKC_PAGES	16504
++#define OUTER_HEADER	0x100000UL
++#define HIB_BYTES	0x100000UL
++#define HIB_TEXT_PAGES	5
++
++#define BOOTKC_RO		1
++#define BOOTKC_RW	3
++#define BOOTKC_RX	5
++
++static int __init describe_pages(const u8 *source, size_t size, u8 *flags)
++{
++	const u8 *header = source + OUTER_HEADER;
++	const u8 *command = header + 32;
++	u32 remaining, ncmds;
++	unsigned int i;
++	bool hib = false;
++
++	if (size != BOOTKC_PAGES * PAGE_SIZE)
++		return -ENOEXEC;
++	ncmds = get_unaligned_le32(header + 16);
++	remaining = get_unaligned_le32(header + 20);
++	if (get_unaligned_le32(header) != 0xfeedfacf ||
++	    remaining > size - OUTER_HEADER - 32 || ncmds > remaining / 8)
++		return -ENOEXEC;
++	for (i = 0; i < ncmds; i++) {
++		u32 cmd, length;
++
++		if (remaining < 8)
++			return -ENOEXEC;
++		cmd = get_unaligned_le32(command);
++		length = get_unaligned_le32(command + 4);
++		if (length < 8 || length > remaining || (length & 7))
++			return -ENOEXEC;
++		if (cmd == 0x19) {
++			u64 va, bytes, from, to;
++			u32 prot;
++
++			if (length < 72)
++				return -ENOEXEC;
++			va = get_unaligned_le64(command + 24);
++			bytes = get_unaligned_le64(command + 32);
++			prot = get_unaligned_le32(command + 60);
++			if (!bytes)
++				goto advance;
++			if (va < BOOTKC_BASE || va - BOOTKC_BASE >= size ||
++			    bytes > size - (va - BOOTKC_BASE))
++				return -ENOEXEC;
++			from = PHYS_PFN(va - BOOTKC_BASE);
++			to = PFN_UP(va - BOOTKC_BASE + bytes);
++			if (memchr_inv(flags + from, 0, to - from))
++				return -ENOEXEC;
++			if (prot == 7 && !memcmp(command + 8, "__HIB\0", 6) &&
++			    !from && bytes == HIB_BYTES && !hib) {
++				/* The authenticated embedded __HIB.__text ends at +0x459c. */
++				memset(flags, BOOTKC_RX, HIB_TEXT_PAGES);
++				memset(flags + HIB_TEXT_PAGES, BOOTKC_RW,
++				       to - HIB_TEXT_PAGES);
++				hib = true;
++			} else {
++				if (prot != BOOTKC_RO && prot != BOOTKC_RW && prot != BOOTKC_RX)
++					return -ENOEXEC;
++				memset(flags + from, prot, to - from);
++			}
++		}
++advance:
++		command += length;
++		remaining -= length;
++	}
++	return !remaining && hib ? 0 : -ENOEXEC;
++}
++
++static unsigned long __init leaf(unsigned long va)
++{
++	unsigned int level;
++	pte_t *pte = lookup_address(va, &level);
++
++	return pte ? pte_val(*pte) : 0;
++}
++
++#define PERMISSION_MASK	(_PAGE_PRESENT | _PAGE_RW | _PAGE_NX | _PAGE_USER)
++
++static bool __init aliases_readonly_nx(unsigned long va, unsigned long direct,
++				       unsigned int pages)
++{
++	unsigned int p;
++
++	for (p = 0; p < pages; p++)
++		if ((leaf(va + p * PAGE_SIZE) & PERMISSION_MASK) != (_PAGE_PRESENT | _PAGE_NX) ||
++		    (leaf(direct + p * PAGE_SIZE) & PERMISSION_MASK) != (_PAGE_PRESENT | _PAGE_NX))
++			return false;
++	return true;
++}
++
++static int __init seal_runs(struct vm_struct *area, unsigned long direct,
++			   const u8 *flags)
++{
++	unsigned long start = (unsigned long)area->addr;
++	unsigned int i, j;
++	int err;
++
++	for (i = 0; i < BOOTKC_PAGES; i = j) {
++		unsigned long va = start + i * PAGE_SIZE;
++
++		for (j = i + 1; j < BOOTKC_PAGES && flags[j] == flags[i]; j++)
++			;
++		switch (flags[i]) {
++		case 0:
++			vm_area_unmap_pages(area, va, start + j * PAGE_SIZE);
++			break;
++		case BOOTKC_RO:
++		case BOOTKC_RX:
++			err = set_memory_ro(va, j - i);
++			if (err)
++				return err;
++			if (!aliases_readonly_nx(va, direct + i * PAGE_SIZE, j - i))
++				return -EACCES;
++			if (flags[i] == BOOTKC_RX) {
++				err = set_memory_x(va, j - i);
++				if (err)
++					return err;
++			}
++			break;
++		}
++	}
++	return 0;
++}
++
++static int __init verify_sealed(struct vm_struct *area, unsigned long direct,
++			       const u8 *flags)
++{
++	unsigned long start = (unsigned long)area->addr;
++	unsigned int count[6] = {}, i;
++	unsigned long expected, direct_expected;
++
++	for (i = 0; i < BOOTKC_PAGES; i++) {
++		unsigned long off = i * PAGE_SIZE;
++		unsigned long attrs = leaf(start + off) & PERMISSION_MASK;
++
++		count[flags[i]]++;
++		expected = flags[i] == BOOTKC_RX ? _PAGE_PRESENT : _PAGE_PRESENT | _PAGE_NX;
++		direct_expected = _PAGE_PRESENT | _PAGE_NX;
++		if (flags[i] == BOOTKC_RW) {
++			expected |= _PAGE_RW;
++			direct_expected |= _PAGE_RW;
++		}
++		if (!flags[i])
++			direct_expected |= _PAGE_RW;
++		if ((flags[i] ? attrs != expected : (attrs & _PAGE_PRESENT)) ||
++		    (leaf(direct + off) & PERMISSION_MASK) != direct_expected)
++			return -EACCES;
++	}
++	if (count[0] != 3 || count[BOOTKC_RO] != 3747 || count[BOOTKC_RW] != 4094 ||
++	    count[BOOTKC_RX] != 8660 || (leaf(start + BOOTKC_PAGES * PAGE_SIZE) & _PAGE_PRESENT))
++		return -EFAULT;
++	pr_info("LIXNU_BOOTKC_VA_SEALED rx=8660 ro_nx=3747 rw_nx=4094 gaps=3 aliases=verified\n");
++	return 0;
++}
++
++int __init lixnu_bootkc_seal(const u8 *source, struct vm_struct *area,
++			    unsigned long direct, size_t size)
++{
++	u8 *flags = kvzalloc(BOOTKC_PAGES, GFP_KERNEL);
++	int err;
++
++	if (!flags)
++		return -ENOMEM;
++	err = describe_pages(source, size, flags);
++	if (!err)
++		err = seal_runs(area, direct, flags);
++	if (!err)
++		err = verify_sealed(area, direct, flags);
++	kvfree(flags);
++	return err;
++}
++
++int __init lixnu_bootkc_restore_direct(unsigned long direct, unsigned long pages)
++{
++	unsigned long i;
++	int err = set_memory_rw(direct, pages);
++
++	if (err)
++		return err;
++	for (i = 0; i < pages; i++)
++		if ((leaf(direct + i * PAGE_SIZE) & PERMISSION_MASK) !=
++		    (_PAGE_PRESENT | _PAGE_RW | _PAGE_NX))
++			return -EACCES;
++	return 0;
++}

@@ -50,6 +50,14 @@ The separate local Debian 13/14 build and QEMU observations in #368 were not rec
 
 These Debian kernel and compiler profiles are test observations, not a general distribution support promise. Validate each claimed Linux distribution and CPU vendor independently, then repeat on representative physical Intel and AMD PCs.
 
+#### Local Windows 11 / WSL2 x86_64 development profile (2026-12-05)
+
+The tested source tree was `246bf5f7edf5d068eaf1f2c6c024ccd85d885810` (PR #486 head `0fa18b5`, merged as `95cb4a4` with the same tree). The physical outer machine reports Windows 11 Pro build `22000`, AMD Ryzen 5 4600G, and 15.9 GiB visible RAM. Work ran in Ubuntu 24.04 under WSL2 with kernel `6.18.58.1-microsoft-standard-WSL2`; the x86_64 FKI and XNU refusal-stub modules were built against Ubuntu `6.8.0-155-generic` headers. The disposable test guests booted Ubuntu Linux `6.8.0-155.155-generic` (`6.8.12`) with QEMU 8.2.2.
+
+The FKI host-backend build, XNU refusal-stub build, and `tests/x86_64/test-xnu-stub-vm.sh` passed. After starting this WSL2 distro, `/dev/kvm` was available: the stub VM run exercised a KVM guest as well as its TCG feature/vendor refusal profiles and exited successfully. `tests/x86_64/test-boundary-probe-vm.sh` passed its two TCG profiles and one KVM profile, including the task-continuation matrix on both vCPUs. The local fixture suites also passed: 18 x86_64 boundary-model scripts and 9 launcher/disk-safety scripts.
+
+This profile is nested virtualization for development checks. The guest's AMD-visible CPU and KVM path are virtualized by WSL2; the XNU target remains a refusal stub, and the host-state probe does not enter XNU. These results do not establish direct hosted-XNU execution, Linux host-integrity or shutdown behavior during XNU execution, physical AMD acceptance, Intel acceptance, or minimum host requirements.
+
 ## Direct ARM64 hosted-XNU profiles
 
 These profiles use the existing direct ARM64 Linux host path; they are separate from the

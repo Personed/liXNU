@@ -150,6 +150,7 @@ jobs:
             > "$work/BootKernelExtensions.kc"
           python3 tools/dev/x86_64/plan-bootkc-stage.py "$audit_report" \
             --bootkc "$work/BootKernelExtensions.kc" --staged-image "$work/staged.bin" \
+            --rehearse-fixups \
             --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000 \
             > "$work/staging-plan.json"
           python3 - "$audit_report" "$work/staging-plan.json" "$work/staged.bin" <<'PY'
@@ -164,6 +165,10 @@ jobs:
           assert inventory['source_digest_verified']
           assert plan['copy_rehearsal']['source_sha256'] == inventory['ota_boot_collection']['sha256']
           assert plan['copy_rehearsal']['staged_sha256'] == digest
+          rebases = plan['copy_rehearsal']['primary_fixup_rehearsal']
+          assert rebases['rebased_words'] == inventory['ota_boot_collection']['outer_chained_fixups']['chain_words']
+          assert rebases['rebased_sha256'] == '444b1777b3d97e565172c4a46241edee29d493e1b45f1d8fa0954462c0ca02ae'
+          print('Rebased image SHA-256:', rebases['rebased_sha256'])
           print('BootKC source SHA-256:', inventory['ota_boot_collection']['sha256'])
           print('Staged image SHA-256:', digest)
           print('Planned placements:', plan['placement_count'])

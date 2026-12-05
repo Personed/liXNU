@@ -52,6 +52,37 @@ def fixture():
 
 
 class OuterFixupTests(unittest.TestCase):
+    def test_rebases_only_the_staged_words_using_the_slid_primary_base(self):
+        source = fixture()
+        struct.pack_into("<Q", source, DATA_FILE + 12, 0x456)
+        staged = source[:0x1000] + source[DATA_FILE:DATA_FILE + 0x1000] + source[0x2000:]
+        original = bytes(staged)
+        slide = 0x02000000
+        expected = bytearray(staged)
+        struct.pack_into("<Q", expected, 0x1003, TEXT_VM + slide + 0x123)
+        struct.pack_into("<Q", expected, 0x100c, TEXT_VM + slide + 0x456)
+
+        output, count = INSPECTOR["rehearse_primary_fixups"](
+            source, staged, FIXUPS_FILE, FIXUPS_SIZE, slide=slide, staged_vm_base=TEXT_VM + slide,
+        )
+        self.assertEqual(count, 2)
+        self.assertEqual(output, expected)
+        self.assertEqual(staged, original)
+
+        staged[0x100c] ^= 1
+        corrupted = bytes(staged)
+        with self.assertRaisesRegex(ERROR, "staged chain word differs"):
+            INSPECTOR["rehearse_primary_fixups"](
+                source, staged, FIXUPS_FILE, FIXUPS_SIZE, slide=slide, staged_vm_base=TEXT_VM + slide,
+            )
+        self.assertEqual(staged, corrupted)
+
+        struct.pack_into("<I", source, 32 + 72 + 60, 5)
+        with self.assertRaisesRegex(ERROR, "non-executable"):
+            INSPECTOR["rehearse_primary_fixups"](
+                source, original, FIXUPS_FILE, FIXUPS_SIZE, slide=slide, staged_vm_base=TEXT_VM + slide,
+            )
+
     def test_inspects_unaligned_words_in_the_segment_file_range(self):
         image = fixture()
         original = bytes(image)

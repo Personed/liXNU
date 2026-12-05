@@ -121,6 +121,12 @@ SUMS
       cp -- "$repo/tests/x86_64/boot-reservation/bootkc_vstart_probe.c" \
         arch/x86/kernel/lixnu_bootkc_vstart.c
     fi
+    if grep -Fq 'lixnu_bootkc_cr3_bridge.o' arch/x86/kernel/Makefile; then
+      cp -- "$repo/tests/x86_64/boot-reservation/bootkc_cr3_bridge.c" \
+        arch/x86/kernel/lixnu_bootkc_cr3_bridge.c
+      cp -- "$repo/tests/x86_64/boot-reservation/bootkc_cr3_sample.S" \
+        arch/x86/kernel/lixnu_bootkc_cr3_sample.S
+    fi
   fi
 )
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig

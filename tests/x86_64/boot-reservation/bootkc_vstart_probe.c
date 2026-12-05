@@ -53,6 +53,7 @@
 #define BOOTPT_NEXT_FREE	(BOOTPT_PHYS + LIXNU_BOOTKC_BOOTPT_BYTES)
 #define BOOTPT_LEAF_ENTRIES	((BOOTPT_PHYS + 0x1fa000UL) / PAGE_SIZE)
 #define BOOTPT_PHYSMAP_PDPT	0x1fa000UL
+#define BOOTPT_PML4		0x1f9000UL
 #define BOOTPT_HIB_PDPT		0x200000UL
 #define PHYSMAP_GIB		5
 #define HIB_TEXT_PAGES		5
@@ -466,6 +467,11 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 			err = -EBADMSG;
 		}
 	}
+	if (!err)
+		err = lixnu_bootkc_load_cr3(BOOTPT_PHYS + BOOTPT_PML4,
+					   expected_physmap + args, expected_hib,
+					   expected_hib + HIB_PAGES * PAGE_SIZE,
+					   get_unaligned_le64(view), get_unaligned_le64((void *)image));
 	memcpy(idt, saved, sizeof(saved));
 	memcpy((void *)(image + VSTART_PE_STATE), saved_platform.clocks_and_pe,
 	       sizeof(saved_platform.clocks_and_pe));

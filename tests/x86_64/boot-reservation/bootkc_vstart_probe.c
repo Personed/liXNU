@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Cooperative BSP checkpoint for the digest-pinned 25G342 test image. */
+#include <crypto/sha2.h>
 #include <linux/mm.h>
 #include <asm/pgtable.h>
 #include "lixnu_bootkc_stage.h"
@@ -16,6 +17,8 @@
 #define VSTART_PHYSFREE		0x1248c10
 #define VSTART_SERIAL_CALL	0x3c6a51
 #define VSTART_AFTER_HEADER	0x3c6abf
+#define VSTART_AFTER_ADJUST	0x3c6bfa
+#define VSTART_ADJUST_RETURN	0x3c6c30
 #define VSTART_NO_FILESET	0x3c6bfe
 #define VSTART_OUTER_HEADER	0x100000
 #define VSTART_OUTER_COMMANDS_END 0x10ea07
@@ -25,6 +28,7 @@
 #define VSTART_KC_BASE_SLOT	0x12aa6f0
 #define VSTART_KC_HEADER_SLOT	0x12aa710
 #define VSTART_KC_SLIDE_SLOT	0x12aa730
+#define VSTART_KC_NONLINK_END	0x12aa6e8
 #define VSTART_BSP_GATES	32
 
 /* Undo the stack frame established by the unchanged vstart prologue. */
@@ -38,6 +42,11 @@ static const u8 map_boot_args[] __initconst = {
 	0x48, 0x09, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
 };
 static const u8 skip_serial[] __initconst = { 0x90, 0x90, 0x90, 0x90, 0x90 };
+/* Save the fileset header in vstart's local, then jump to its adjustment call. */
+static const u8 skip_rebase[] __initconst = {
+	0x48, 0x89, 0x5d, 0xd0, 0xe9, 0x1c, 0x01, 0x00, 0x00,
+};
+static const u8 jump_to_return[] __initconst = { 0xeb, 0x34, 0x90, 0x90 };
 static const u8 return_fileset[] __initconst = {
 	0xb8, 0x01, 0x00, 0x00, 0x00, /* mov $1,%eax */
 	VSTART_RETURN_BYTES
@@ -54,7 +63,9 @@ static const struct {
 } vstart_edits[] __initconst = {
 	{ VSTART_FIRST_LIDT, map_boot_args, sizeof(map_boot_args) },
 	{ VSTART_SERIAL_CALL, skip_serial, sizeof(skip_serial) },
-	{ VSTART_AFTER_HEADER, return_fileset, sizeof(return_fileset) },
+	{ VSTART_AFTER_HEADER, skip_rebase, sizeof(skip_rebase) },
+	{ VSTART_AFTER_ADJUST, jump_to_return, sizeof(jump_to_return) },
+	{ VSTART_ADJUST_RETURN, return_fileset, sizeof(return_fileset) },
 	{ VSTART_NO_FILESET, return_missing_fileset, sizeof(return_missing_fileset) },
 };
 
@@ -67,7 +78,22 @@ struct vstart_fileset {
 	u64 header;
 	u64 slide;
 	u64 base;
+	u64 nonlink_end;
 };
+
+bool __init lixnu_bootkc_adjusted_digest_matches(const u8 *image, size_t size)
+{
+	static const u8 expected[SHA256_DIGEST_SIZE] __initconst = {
+		0x11, 0x1e, 0x35, 0xb9, 0xf8, 0x48, 0x2d, 0xef,
+		0x8a, 0x68, 0x5a, 0xe0, 0xbf, 0x88, 0xee, 0xb7,
+		0x0a, 0xd0, 0x1e, 0xc9, 0xb7, 0x99, 0x0b, 0x61,
+		0xf5, 0x05, 0x79, 0xdc, 0xe9, 0x47, 0xee, 0x2f,
+	};
+	u8 digest[SHA256_DIGEST_SIZE];
+
+	sha256(image, size, digest);
+	return !memcmp(digest, expected, sizeof(digest));
+}
 
 int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source)
 {
@@ -136,9 +162,11 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	u64 *kc_header = (void *)(image + VSTART_KC_HEADER_SLOT);
 	u64 *kc_slide = (void *)(image + VSTART_KC_SLIDE_SLOT);
 	u64 *kc_base = (void *)(image + VSTART_KC_BASE_SLOT);
+	u64 *kc_nonlink_end = (void *)(image + VSTART_KC_NONLINK_END);
 	struct boot_idt_gate saved[VSTART_BSP_GATES];
 	struct vstart_fileset saved_kc;
 	u64 saved_args, saved_physfree, expected_physfree, expected_header;
+	u32 returned;
 	unsigned int i;
 	int err = 0;
 
@@ -152,18 +180,19 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	    !vstart_page_access(image + VSTART_FIX_DESC, _PAGE_PRESENT) ||
 	    !vstart_page_access(image + VSTART_FIX_DESC_END, _PAGE_PRESENT) ||
 	    !vstart_page_access(image + VSTART_BOOT_IDTR, _PAGE_PRESENT | _PAGE_NX) ||
-	    !vstart_page_access(image + VSTART_KERNEL_HEADER, _PAGE_PRESENT) ||
+	    !vstart_page_access(image + VSTART_KERNEL_HEADER, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
 	    !vstart_page_access(image + VSTART_KC_SETTER, _PAGE_PRESENT) ||
 	    !vstart_page_access(image + VSTART_KC_KIND_MAP, _PAGE_PRESENT) ||
-	    !vstart_page_access(image + VSTART_OUTER_HEADER, _PAGE_PRESENT | _PAGE_NX) ||
-	    !vstart_page_access(image + VSTART_OUTER_COMMANDS_END, _PAGE_PRESENT | _PAGE_NX) ||
+	    !vstart_page_access(image + VSTART_OUTER_HEADER, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
+	    !vstart_page_access(image + VSTART_OUTER_COMMANDS_END, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
 	    !vstart_page_access((unsigned long)view, _PAGE_PRESENT | _PAGE_NX) ||
 	    !vstart_page_access((unsigned long)idt, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
 	    !vstart_page_access((unsigned long)boot_args_slot, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
 	    !vstart_page_access((unsigned long)physfree, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
 	    !vstart_page_access((unsigned long)kc_header, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
 	    !vstart_page_access((unsigned long)kc_slide, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
-	    !vstart_page_access((unsigned long)kc_base, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX))
+	    !vstart_page_access((unsigned long)kc_base, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
+	    !vstart_page_access((unsigned long)kc_nonlink_end, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX))
 		return -EACCES;
 	for (i = 0; i < ARRAY_SIZE(vstart_edits); i++)
 		if (memcmp((void *)(image + vstart_edits[i].offset), vstart_edits[i].bytes,
@@ -182,12 +211,19 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	saved_kc.header = READ_ONCE(*kc_header);
 	saved_kc.slide = READ_ONCE(*kc_slide);
 	saved_kc.base = READ_ONCE(*kc_base);
-	if (vstart_prefix(args) != 1 ||
+	saved_kc.nonlink_end = READ_ONCE(*kc_nonlink_end);
+	returned = vstart_prefix(args);
+	if (returned != 1 ||
 	    READ_ONCE(*kc_header) != expected_header || READ_ONCE(*kc_slide) != view->kslide ||
 	    READ_ONCE(*kc_base) != image ||
+	    READ_ONCE(*kc_nonlink_end) != 0xffffff8005401000UL ||
 	    READ_ONCE(*boot_args_slot) != (unsigned long)view ||
 	    READ_ONCE(*physfree) != expected_physfree || !memcmp(idt, saved, sizeof(saved)))
 		err = -EIO;
+	if (err)
+		pr_info("LIXNU_BOOTKC_VSTART_REFUSED return=%u header=%#llx slide=%#llx base=%#llx nonlink_end=%#llx args=%#llx physfree=%#llx\n",
+			returned, READ_ONCE(*kc_header), READ_ONCE(*kc_slide), READ_ONCE(*kc_base),
+			READ_ONCE(*kc_nonlink_end), READ_ONCE(*boot_args_slot), READ_ONCE(*physfree));
 	for (i = 0; !err && i < ARRAY_SIZE(saved); i++)
 		if (!gate_matches(&saved[i], &idt[i]))
 			err = -EBADMSG;
@@ -197,8 +233,9 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	WRITE_ONCE(*kc_header, saved_kc.header);
 	WRITE_ONCE(*kc_slide, saved_kc.slide);
 	WRITE_ONCE(*kc_base, saved_kc.base);
+	WRITE_ONCE(*kc_nonlink_end, saved_kc.nonlink_end);
 	if (!err)
-		pr_info("LIXNU_BOOTKC_VSTART_HANDOFF entry=%#lx args=%pa gates=%u physfree=%#llx header=%#llx slide=%#llx base=%#lx checkpoint=after_pe_set_kc_header\n",
+		pr_info("LIXNU_BOOTKC_VSTART_HANDOFF entry=%#lx args=%pa gates=%u physfree=%#llx header=%#llx slide=%#llx base=%#lx checkpoint=after_macho_adjust\n",
 			image + VSTART_ENTRY, &args, VSTART_BSP_GATES, expected_physfree,
 			expected_header, (u64)view->kslide, image);
 	return err;

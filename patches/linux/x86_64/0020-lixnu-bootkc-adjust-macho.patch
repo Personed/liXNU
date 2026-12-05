@@ -1,0 +1,71 @@
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -26,0 +27 @@
++bool __init lixnu_bootkc_adjusted_digest_matches(const u8 *image, size_t size);
+diff --git a/arch/x86/kernel/lixnu_bootkc_permissions.c b/arch/x86/kernel/lixnu_bootkc_permissions.c
+--- a/arch/x86/kernel/lixnu_bootkc_permissions.c
++++ b/arch/x86/kernel/lixnu_bootkc_permissions.c
+@@ -80,0 +81,43 @@
++/* The source is the independently digest-verified, unmodified staging image. */
++static int __init mark_adjustment_pages(const u8 *source, size_t size, u8 *flags)
++{
++	const u8 *outer = source + OUTER_HEADER;
++	const u8 *command = outer + 32;
++	unsigned int i, members = 0;
++	u32 ncmds = get_unaligned_le32(outer + 16);
++
++	/* describe_pages() has validated all outer command bounds. */
++	memset(flags + PHYS_PFN(OUTER_HEADER), BOOTKC_RW,
++	       PFN_UP(32 + get_unaligned_le32(outer + 20)));
++	for (i = 0; i < ncmds; i++, command += get_unaligned_le32(command + 4)) {
++		u64 vm, offset, end;
++
++		if (get_unaligned_le32(command) != 0x80000035)
++			continue;
++		if (get_unaligned_le32(command + 4) < 32)
++			return -ENOEXEC;
++		vm = get_unaligned_le64(command + 8);
++		if (vm < BOOTKC_BASE || vm - BOOTKC_BASE > size - 32)
++			return -ERANGE;
++		offset = vm - BOOTKC_BASE;
++		if (get_unaligned_le32(source + offset) != 0xfeedfacf ||
++		    get_unaligned_le32(source + offset + 20) > size - offset - 32)
++			return -ENOEXEC;
++		end = offset + 32 + get_unaligned_le32(source + offset + 20);
++		while (offset < end) {
++			if (flags[PHYS_PFN(offset)] != BOOTKC_RX)
++				return -EACCES;
++			flags[PHYS_PFN(offset)] = BOOTKC_RW;
++			offset = PAGE_ALIGN(offset + 1);
++		}
++		members++;
++	}
++	if (members != 204)
++		return -ENOEXEC;
++	/* The aggregate member nlist span is pinned by the independent replay. */
++	if (memchr_inv(flags + 13212, BOOTKC_RO, 1000))
++		return -EACCES;
++	memset(flags + 13212, BOOTKC_RW, 1000);
++	return 0;
++}
++
+@@ -161,2 +204,2 @@
+-	if (count[0] != 3 || count[BOOTKC_RO] != 3747 || count[BOOTKC_RW] != 4094 ||
+-	    count[BOOTKC_RX] != 8660 || (leaf(start + BOOTKC_PAGES * PAGE_SIZE) & _PAGE_PRESENT))
++	if (count[0] != 3 || count[BOOTKC_RO] != 2732 || count[BOOTKC_RW] != 5314 ||
++	    count[BOOTKC_RX] != 8455 || (leaf(start + BOOTKC_PAGES * PAGE_SIZE) & _PAGE_PRESENT))
+@@ -164 +207 @@
+-	pr_info("LIXNU_BOOTKC_VA_SEALED rx=8660 ro_nx=3747 rw_nx=4094 gaps=3 aliases=verified\n");
++	pr_info("LIXNU_BOOTKC_VA_SEALED rx=8455 ro_nx=2732 rw_nx=5314 gaps=3 aliases=verified\n");
+@@ -176,0 +220,2 @@
++	if (!err)
++		err = mark_adjustment_pages(source, size, flags);
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.c b/arch/x86/kernel/lixnu_bootkc_stage.c
+--- a/arch/x86/kernel/lixnu_bootkc_stage.c
++++ b/arch/x86/kernel/lixnu_bootkc_stage.c
+@@ -210,2 +210,2 @@
+-		if (lixnu_bootkc_rebased_digest_matches(image, size))
+-			pr_info("LIXNU_BOOTKC_TAHOE_IMAGE digest=unchanged\n");
++		if (lixnu_bootkc_adjusted_digest_matches(image, size))
++			pr_info("LIXNU_BOOTKC_TAHOE_IMAGE digest=adjusted\n");

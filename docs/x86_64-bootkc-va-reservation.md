@@ -66,7 +66,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0018-lixnu-bootkc-live-xnu-efi.patch \
   patches/linux/x86_64/0019-lixnu-bootkc-vstart-prefix.patch \
   patches/linux/x86_64/0020-lixnu-bootkc-adjust-macho.patch \
-  patches/linux/x86_64/0021-lixnu-bootkc-initial-tables.patch
+  patches/linux/x86_64/0021-lixnu-bootkc-initial-tables.patch \
+  patches/linux/x86_64/0022-lixnu-bootkc-physmap.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -375,6 +376,33 @@ for Haswell TCG and
 `db32f95295a990a75ad86c2f6d1400e96351040c172ac8b2c5fe1c2102ccc9f5`
 for Ryzen nested KVM.
 
-The remaining `vstart` path includes randomized physmap construction
-and the switch to XNU-owned paging. Firmware runtime services and
+## Build the randomized physmap and hibernation alias
+
+The `0022-lixnu-bootkc-physmap.patch` profile extends the writable,
+non-executable page-table reserve to 515 pages and verifies the
+original XNU physmap construction through the point just before
+`mov %rax,%cr3`. The test supplies two seed bytes from Linux in place
+of the Apple early random provider. The original instructions choose
+the slot offsets and fill the five page directories with 2 MiB
+non-executable leaves covering 5 GiB. These are entries in an inactive
+root. The test does not read or write the physical RAM described by
+those leaves.
+
+The hosted path adjusts the unslid absolute HIB handler pointers before
+the native code redirects them into its separate hibernation alias.
+The probe checks the native output, the execute/read-only HIB text
+pages, the writable NX HIB data, both physmap bounds and all intermediate
+links. It restores the temporary HIB edits and tests the whole adjusted
+BootKC digest before scrubbing the lease.
+
+The Haswell TCG and Ryzen nested KVM runs selected different
+physmap and HIB bases. Both matched the adjusted BootKC digest,
+returned to Linux on the same vCPU and powered off. Positive serial
+log SHA-256 values are
+`4290a68299a20811719ef07a420a7ddad704cf5cd11c53be1eb60279038f06eb`
+for Haswell TCG and
+`0613c0b19a64e8b6f2e6e857109b9862978e3cd97620ff0b23846176fda45760`
+for Ryzen nested KVM.
+
+The actual switch to XNU-owned paging, firmware runtime services and
 the outer BootKC entry remain outside this profile.

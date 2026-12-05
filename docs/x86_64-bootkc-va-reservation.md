@@ -68,7 +68,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0020-lixnu-bootkc-adjust-macho.patch \
   patches/linux/x86_64/0021-lixnu-bootkc-initial-tables.patch \
   patches/linux/x86_64/0022-lixnu-bootkc-physmap.patch \
-  patches/linux/x86_64/0023-lixnu-bootkc-live-cr3.patch
+  patches/linux/x86_64/0023-lixnu-bootkc-live-cr3.patch \
+  patches/linux/x86_64/0024-lixnu-bootkc-resume-vstart.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -432,7 +433,32 @@ for Haswell TCG and
 `7d789a4bf12e910c8464da2d3a4552f1cd1438e93d4a49885229658a0765839a`
 for Ryzen nested KVM.
 
-This profile uses Linux's exception handler and returns from the
-assembly sample. Continued execution of `vstart` after the switch,
-XNU exception delivery, firmware runtime services and the outer BootKC
-entry remain untested.
+## Resume the original vstart tail under XNU paging
+
+The `0024-lixnu-bootkc-resume-vstart.patch` profile splits the
+preparation and resume passes. The first pass saves the physmap bounds
+through a checkpoint while Linux still owns CR3. After verifying the
+root and the Linux exception bridge, the second pass enters the
+original instructions at `0xffffff80024c7581`. The native
+`mov %rax,%cr3` loads the live XNU root, and XNU continues running
+under the bridged XNU mappings.
+
+The disposable boot arguments select the existing `-nomt_core` path,
+which makes `cpc_early_init` return without configuring CPC. The
+subsequent native store sets `first_avail` to `0x0637b000`. The test
+returns at `0xffffff80024c759c`, before fetching the bootstrap
+CPU descriptor, reads back the still-active XNU root, and restores
+Linux CR3. The saved `first_avail` value and the temporary text edits
+are restored before the whole BootKC digest check.
+
+Both local VM profiles reached the return, observed the expected
+`first_avail` and passed the subsequent same-vCPU Linux syscall and
+shutdown. The positive serial log SHA-256 values are
+`bc2eca62ac6a4f23fe9173d6b5ca74ca989296793423519c8b57f76ac72d4d52`
+for Haswell TCG and
+`5bf895166590585ae1362700e93ce89a3fe3067bcd2d0d1d848047767adb8559`
+for Ryzen nested KVM.
+
+The remaining stages include XNU CPU descriptor initialization and
+activation, XNU exception and syscall delivery, firmware runtime
+services, and execution via the outer BootKC entry.

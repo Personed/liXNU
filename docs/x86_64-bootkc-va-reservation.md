@@ -231,6 +231,34 @@ for Haswell TCG and
 `577b86cd3fde91ef588a025101330eab079d085c37237b35ddbefb0a203b8c97`
 for Ryzen nested KVM.
 
-The public routines run under Linux with its page tables. The 25G342
-BootKC entry, XNU-owned physmap and firmware runtime services remain
-outside this test.
+## Execute the firmware lookup from the 25G342 BootKC
+
+After verifying and sealing the exact staged image, the probe calls
+`ml_static_ptovirt` at `0xffffff80024cd340` and `efi_get_rsdp_physaddr`
+at `0xffffff80024dd4c0`. These are the slid addresses from the embedded
+x86_64 Mach-O symbol table (UUID `28267fd5-3e1e-3686-8a1c-e73e2466fcfb`).
+The audited lookup calls the collection's own CRC32 and GUID comparison
+code. The probe checks the code and data page permissions before
+calling the binary. It refuses Linux builds with kernel IBT or CFI
+enabled because this call site has no compatible landing contract.
+
+The probe saves the collection's `PE_state.bootArgs` slot and
+`physmap_base` and `physmap_max` values, then points them at the
+checked metadata view. Both implementations must agree on the RSDP
+for physical and virtual EFI pointers and return zero on a missing
+GUID or bad CRC. The probe restores all three slots and the EFI fixture.
+Linux checks the full relocated image digest through the direct map
+before unmapping and scrubbing. This includes the three gaps omitted
+from the fixed virtual mapping.
+
+Haswell-v1 TCG and Ryzen 5 4600G nested KVM both returned to Linux on
+the same vCPU, matched the relocated image digest and powered off.
+Positive serial log SHA-256 values are
+`2f27dcc3334b011265c40d6ca3b846fa36be4ea99f85f5158bdd0ba36bb7c799`
+for Haswell TCG and
+`c33aff928a6bb9df54a81416b7baaac201495fa3c212895747ce7d2f14641a36`
+for Ryzen nested KVM.
+
+The BootKC routines run with Linux owning the CPU and page tables.
+The `vstart` entry, XNU-owned physmap and firmware runtime services
+remain outside this test.

@@ -70,6 +70,8 @@ run_case() {
          ! grep -E 'LIXNU_BOOTKC_VA_HANDOFF args_pa=0x0*2000000 image_pa=0x0*2100000 first_usable=0x0*637b000 efi_entries=2 adt=verified' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_METADATA_ALIAS va=0xffffff8002000000 pages=5 guard=absent tables=verified' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_XNU_EFI rsdp=0x2003090 physical=verified virtual=verified bad_crc=refused missing_guid=refused runtime=absent' "$log" ||
+         ! grep -F 'LIXNU_BOOTKC_TAHOE_EFI entry=0xffffff80024dd4c0 rsdp=0x2003090 ptovirt=verified globals=restored' "$log" ||
+         ! grep -F 'LIXNU_BOOTKC_TAHOE_IMAGE digest=unchanged' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=[0-9]+ state=unchanged stale=refused extent=refused phys=refused view=0xffffff8002000000' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_USER_RETURN cpu=[0-9]+' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_RELEASED generation=1 unmapped=1 scrubbed=1' "$log"; then
@@ -81,7 +83,7 @@ run_case() {
     wrong-placement) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-34' "$log" ;;
     corrupt) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-74' "$log" ;;
   esac
-  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_(VA_(IMAGE_(MAPPED|REBASED|RELEASED)|SEALED|HANDOFF)|COOPERATIVE_RETURN|PLATFORM|METADATA_ALIAS|XNU_EFI)' "$log"; then
+  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_(VA_(IMAGE_(MAPPED|REBASED|RELEASED)|SEALED|HANDOFF)|COOPERATIVE_RETURN|PLATFORM|METADATA_ALIAS|XNU_EFI|TAHOE_(EFI|IMAGE))' "$log"; then
     echo "invalid input reached an image mapping or release in $name" >&2
     return 1
   fi

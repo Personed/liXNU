@@ -17,9 +17,9 @@
 #define VSTART_PHYSFREE		0x1248c10
 #define VSTART_SERIAL_CALL	0x3c6a51
 #define VSTART_AFTER_HEADER	0x3c6abf
-#define VSTART_AFTER_ADJUST	0x3c6bfa
-#define VSTART_ADJUST_RETURN	0x3c6c30
-#define VSTART_NO_FILESET	0x3c6bfe
+#define VSTART_AP_PATH		0x3c69a6
+#define VSTART_BEFORE_PHYSMAP	0x3c6dfc
+#define VSTART_NO_FILESET	0x3c69b8
 #define VSTART_OUTER_HEADER	0x100000
 #define VSTART_OUTER_COMMANDS_END 0x10ea07
 #define VSTART_KERNEL_HEADER	0x1e8000
@@ -30,6 +30,18 @@
 #define VSTART_KC_SLIDE_SLOT	0x12aa730
 #define VSTART_KC_NONLINK_END	0x12aa6e8
 #define VSTART_BSP_GATES	32
+#define VSTART_ADT_STATE	0x1af3f0
+#define VSTART_PE_STATE		0x12aa788
+#define VSTART_DEBUG_FLAGS	0x1329810
+#define VSTART_CPU_FACTOR	0x10e90b8
+#define VSTART_PT_GLOBALS	0x1248bf8
+
+#define BOOTPT_PHYS		0x06178000UL
+#define BOOTPT_VA		(LIXNU_BOOTKC_HIGH_ALIAS | BOOTPT_PHYS)
+#define BOOTPT_LEAVES		500
+#define BOOTPT_PDS		4
+#define BOOTPT_NEXT_FREE	(BOOTPT_PHYS + LIXNU_BOOTKC_BOOTPT_BYTES)
+#define BOOTPT_LEAF_ENTRIES	(BOOTPT_NEXT_FREE / PAGE_SIZE)
 
 /* Undo the stack frame established by the unchanged vstart prologue. */
 #define VSTART_RETURN_BYTES \
@@ -46,7 +58,27 @@ static const u8 skip_serial[] __initconst = { 0x90, 0x90, 0x90, 0x90, 0x90 };
 static const u8 skip_rebase[] __initconst = {
 	0x48, 0x89, 0x5d, 0xd0, 0xe9, 0x1c, 0x01, 0x00, 0x00,
 };
-static const u8 jump_to_return[] __initconst = { 0xeb, 0x34, 0x90, 0x90 };
+/*
+ * The BSP never takes the AP branch. In that space, translate the owned
+ * page-table PA before tail-calling the original early bzero.
+ */
+static const u8 zero_alias[] __initconst = {
+	0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0xff, 0xff,
+	0x48, 0x09, 0xc7, 0xe9, 0x48, 0xa7, 0xc3, 0xff,
+};
+static const u8 zero_calls[][5] __initconst = {
+	{ 0xe8, 0x76, 0xfd, 0xff, 0xff },
+	{ 0xe8, 0x53, 0xfd, 0xff, 0xff },
+	{ 0xe8, 0x2c, 0xfd, 0xff, 0xff },
+	{ 0xe8, 0x09, 0xfd, 0xff, 0xff },
+};
+/* Send the four unsupported BSP entry branches to the test's zero return. */
+static const u8 reject_fileset[][6] __initconst = {
+	{ 0x0f, 0x82, 0x50, 0xff, 0xff, 0xff },
+	{ 0x0f, 0x84, 0x46, 0xff, 0xff, 0xff },
+	{ 0x0f, 0x84, 0x36, 0xff, 0xff, 0xff },
+	{ 0x0f, 0x89, 0x25, 0xff, 0xff, 0xff },
+};
 static const u8 return_fileset[] __initconst = {
 	0xb8, 0x01, 0x00, 0x00, 0x00, /* mov $1,%eax */
 	VSTART_RETURN_BYTES
@@ -64,8 +96,16 @@ static const struct {
 	{ VSTART_FIRST_LIDT, map_boot_args, sizeof(map_boot_args) },
 	{ VSTART_SERIAL_CALL, skip_serial, sizeof(skip_serial) },
 	{ VSTART_AFTER_HEADER, skip_rebase, sizeof(skip_rebase) },
-	{ VSTART_AFTER_ADJUST, jump_to_return, sizeof(jump_to_return) },
-	{ VSTART_ADJUST_RETURN, return_fileset, sizeof(return_fileset) },
+	{ VSTART_AP_PATH, zero_alias, sizeof(zero_alias) },
+	{ 0x3c6a62, reject_fileset[0], sizeof(reject_fileset[0]) },
+	{ 0x3c6a6c, reject_fileset[1], sizeof(reject_fileset[1]) },
+	{ 0x3c6a7c, reject_fileset[2], sizeof(reject_fileset[2]) },
+	{ 0x3c6a8d, reject_fileset[3], sizeof(reject_fileset[3]) },
+	{ 0x3c6c2b, zero_calls[0], sizeof(zero_calls[0]) },
+	{ 0x3c6c4e, zero_calls[1], sizeof(zero_calls[1]) },
+	{ 0x3c6c75, zero_calls[2], sizeof(zero_calls[2]) },
+	{ 0x3c6c98, zero_calls[3], sizeof(zero_calls[3]) },
+	{ VSTART_BEFORE_PHYSMAP, return_fileset, sizeof(return_fileset) },
 	{ VSTART_NO_FILESET, return_missing_fileset, sizeof(return_missing_fileset) },
 };
 
@@ -79,6 +119,14 @@ struct vstart_fileset {
 	u64 slide;
 	u64 base;
 	u64 nonlink_end;
+};
+
+struct vstart_platform_state {
+	u8 clocks_and_pe[0x178];
+	u8 adt[0x20];
+	u8 debug_flags[4];
+	u8 cpu_factor[4];
+	u8 page_tables[0x68];
 };
 
 bool __init lixnu_bootkc_adjusted_digest_matches(const u8 *image, size_t size)
@@ -100,6 +148,7 @@ int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source)
 	unsigned int i;
 
 	BUILD_BUG_ON(sizeof(map_boot_args) != 0x3c6a2b - VSTART_FIRST_LIDT);
+	BUILD_BUG_ON(VSTART_AP_PATH + sizeof(zero_alias) != VSTART_NO_FILESET);
 	/* The caller has verified the complete original and rebased digests. */
 	if ((unsigned long)mapped != VSTART_IMAGE_VA)
 		return -ERANGE;
@@ -152,6 +201,45 @@ static bool __init gate_matches(const struct boot_idt_gate *input,
 	return output->low == low && output->high == handler >> 32;
 }
 
+static bool __init boot_tables_match(void)
+{
+	const u64 *entries = (const void *)BOOTPT_VA;
+	const unsigned long count = PAGE_SIZE / sizeof(*entries);
+	const unsigned long pd_start = BOOTPT_PHYS + BOOTPT_LEAVES * PAGE_SIZE;
+	const unsigned long pdpt_start = pd_start + BOOTPT_PDS * PAGE_SIZE;
+	unsigned long i;
+
+	for (i = 0; i < BOOTPT_LEAVES * count; i++)
+		if (entries[i] != (i < BOOTPT_LEAF_ENTRIES ? (i * PAGE_SIZE) | 3 : 0))
+			return false;
+	entries += BOOTPT_LEAVES * count;
+	for (i = 0; i < BOOTPT_PDS * count; i++)
+		if (entries[i] != (i < BOOTPT_LEAVES ? (BOOTPT_PHYS + i * PAGE_SIZE) | 3 : 0))
+			return false;
+	entries += BOOTPT_PDS * count;
+	for (i = 0; i < count; i++)
+		if (entries[i] != (i < BOOTPT_PDS ? (pd_start + i * PAGE_SIZE) | 3 : 0) ||
+		    entries[count + i] != (i == count - 1 ? pdpt_start | 3 : 0))
+			return false;
+	return true;
+}
+
+static bool __init adt_matches(unsigned long image, const struct xnu_x86_boot_args *view)
+{
+	int (*lookup)(void *, const char *, void **) = (void *)(image + 0xa669b0);
+	int (*get_property)(void *, const char *, const void **, u32 *) = (void *)(image + 0xa66d40);
+	const u64 *adt = (void *)(image + VSTART_ADT_STATE);
+	const void *name = NULL;
+	void *root = NULL;
+	u32 size = 0;
+
+	return adt[0] == (LIXNU_BOOTKC_HIGH_ALIAS | view->deviceTreeP) &&
+	       adt[1] == view->deviceTreeLength && adt[2] == adt[0] + adt[1] &&
+	       lookup(NULL, "/", &root) == 1 && (unsigned long)root == adt[0] &&
+	       get_property(root, "name", &name, &size) == 1 &&
+	       name == (void *)(adt[0] + 44) && size == 2 && !memcmp(name, "/", 2);
+}
+
 int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 {
 	u32 (*vstart_prefix)(phys_addr_t) = (void *)(image + VSTART_ENTRY);
@@ -165,7 +253,8 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	u64 *kc_nonlink_end = (void *)(image + VSTART_KC_NONLINK_END);
 	struct boot_idt_gate saved[VSTART_BSP_GATES];
 	struct vstart_fileset saved_kc;
-	u64 saved_args, saved_physfree, expected_physfree, expected_header;
+	struct vstart_platform_state saved_platform;
+	u64 saved_args, expected_header;
 	u32 returned;
 	unsigned int i;
 	int err = 0;
@@ -203,11 +292,20 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	    view->KC_hdrs_vaddr != (expected_header & ~LIXNU_BOOTKC_HIGH_ALIAS) ||
 	    READ_ONCE(*(const u64 *)(image + VSTART_KC_KIND_MAP)) != 0)
 		return -ENOEXEC;
-	expected_physfree = PAGE_ALIGN((u64)view->kaddr + view->ksize);
+	if (PAGE_ALIGN((u64)view->kaddr + view->ksize) != BOOTPT_PHYS)
+		return -ERANGE;
 
 	memcpy(saved, idt, sizeof(saved));
+	memcpy(saved_platform.clocks_and_pe, (void *)(image + VSTART_PE_STATE),
+	       sizeof(saved_platform.clocks_and_pe));
+	memcpy(saved_platform.adt, (void *)(image + VSTART_ADT_STATE), sizeof(saved_platform.adt));
+	memcpy(saved_platform.debug_flags, (void *)(image + VSTART_DEBUG_FLAGS),
+	       sizeof(saved_platform.debug_flags));
+	memcpy(saved_platform.cpu_factor, (void *)(image + VSTART_CPU_FACTOR),
+	       sizeof(saved_platform.cpu_factor));
+	memcpy(saved_platform.page_tables, (void *)(image + VSTART_PT_GLOBALS),
+	       sizeof(saved_platform.page_tables));
 	saved_args = READ_ONCE(*boot_args_slot);
-	saved_physfree = READ_ONCE(*physfree);
 	saved_kc.header = READ_ONCE(*kc_header);
 	saved_kc.slide = READ_ONCE(*kc_slide);
 	saved_kc.base = READ_ONCE(*kc_base);
@@ -218,7 +316,7 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	    READ_ONCE(*kc_base) != image ||
 	    READ_ONCE(*kc_nonlink_end) != 0xffffff8005401000UL ||
 	    READ_ONCE(*boot_args_slot) != (unsigned long)view ||
-	    READ_ONCE(*physfree) != expected_physfree || !memcmp(idt, saved, sizeof(saved)))
+	    READ_ONCE(*physfree) != BOOTPT_NEXT_FREE || !memcmp(idt, saved, sizeof(saved)))
 		err = -EIO;
 	if (err)
 		pr_info("LIXNU_BOOTKC_VSTART_REFUSED return=%u header=%#llx slide=%#llx base=%#llx nonlink_end=%#llx args=%#llx physfree=%#llx\n",
@@ -227,16 +325,34 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	for (i = 0; !err && i < ARRAY_SIZE(saved); i++)
 		if (!gate_matches(&saved[i], &idt[i]))
 			err = -EBADMSG;
+	if (!err) {
+		bool adt_ok = adt_matches(image, view);
+		bool tables_ok = boot_tables_match();
+
+		if (!adt_ok || !tables_ok) {
+			pr_info("LIXNU_BOOTKC_INITIAL_TABLES_REFUSED adt=%u tables=%u\n",
+				adt_ok, tables_ok);
+			err = -EBADMSG;
+		}
+	}
 	memcpy(idt, saved, sizeof(saved));
+	memcpy((void *)(image + VSTART_PE_STATE), saved_platform.clocks_and_pe,
+	       sizeof(saved_platform.clocks_and_pe));
+	memcpy((void *)(image + VSTART_ADT_STATE), saved_platform.adt, sizeof(saved_platform.adt));
+	memcpy((void *)(image + VSTART_DEBUG_FLAGS), saved_platform.debug_flags,
+	       sizeof(saved_platform.debug_flags));
+	memcpy((void *)(image + VSTART_CPU_FACTOR), saved_platform.cpu_factor,
+	       sizeof(saved_platform.cpu_factor));
+	memcpy((void *)(image + VSTART_PT_GLOBALS), saved_platform.page_tables,
+	       sizeof(saved_platform.page_tables));
 	WRITE_ONCE(*boot_args_slot, saved_args);
-	WRITE_ONCE(*physfree, saved_physfree);
 	WRITE_ONCE(*kc_header, saved_kc.header);
 	WRITE_ONCE(*kc_slide, saved_kc.slide);
 	WRITE_ONCE(*kc_base, saved_kc.base);
 	WRITE_ONCE(*kc_nonlink_end, saved_kc.nonlink_end);
 	if (!err)
-		pr_info("LIXNU_BOOTKC_VSTART_HANDOFF entry=%#lx args=%pa gates=%u physfree=%#llx header=%#llx slide=%#llx base=%#lx checkpoint=after_macho_adjust\n",
-			image + VSTART_ENTRY, &args, VSTART_BSP_GATES, expected_physfree,
-			expected_header, (u64)view->kslide, image);
+		pr_info("LIXNU_BOOTKC_INITIAL_TABLES entry=%#lx args=%pa gates=%u adt=verified pages=%lu leaves=%lu next_free=%#lx checkpoint=before_physmap\n",
+			image + VSTART_ENTRY, &args, VSTART_BSP_GATES,
+			LIXNU_BOOTKC_BOOTPT_BYTES / PAGE_SIZE, BOOTPT_LEAF_ENTRIES, BOOTPT_NEXT_FREE);
 	return err;
 }

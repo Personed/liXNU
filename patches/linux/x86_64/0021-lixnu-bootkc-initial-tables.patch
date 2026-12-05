@@ -1,0 +1,59 @@
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -22,0 +23 @@
++#define LIXNU_BOOTKC_BOOTPT_BYTES 0x1fa000UL
+diff --git a/arch/x86/kernel/lixnu_bootkc_va.c b/arch/x86/kernel/lixnu_bootkc_va.c
+--- a/arch/x86/kernel/lixnu_bootkc_va.c
++++ b/arch/x86/kernel/lixnu_bootkc_va.c
+@@ -12 +12 @@
+-#define BOOTKC_END	0xffffff8006178000UL
++#define BOOTKC_END	(0xffffff8006178000UL + LIXNU_BOOTKC_BOOTPT_BYTES)
+diff --git a/arch/x86/kernel/lixnu_bootkc_permissions.c b/arch/x86/kernel/lixnu_bootkc_permissions.c
+--- a/arch/x86/kernel/lixnu_bootkc_permissions.c
++++ b/arch/x86/kernel/lixnu_bootkc_permissions.c
+@@ -120,0 +121,4 @@
++	/* PE_init_platform records ADT bounds in this owned data page. */
++	if (flags[0x1af] != BOOTKC_RO)
++		return -EACCES;
++	flags[0x1af] = BOOTKC_RW;
+@@ -204 +208 @@
+-	if (count[0] != 3 || count[BOOTKC_RO] != 2732 || count[BOOTKC_RW] != 5314 ||
++	if (count[0] != 3 || count[BOOTKC_RO] != 2731 || count[BOOTKC_RW] != 5315 ||
+@@ -207 +211 @@
+-	pr_info("LIXNU_BOOTKC_VA_SEALED rx=8455 ro_nx=2732 rw_nx=5314 gaps=3 aliases=verified\n");
++	pr_info("LIXNU_BOOTKC_VA_SEALED rx=8455 ro_nx=2731 rw_nx=5315 gaps=3 aliases=verified\n");
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.c b/arch/x86/kernel/lixnu_bootkc_stage.c
+--- a/arch/x86/kernel/lixnu_bootkc_stage.c
++++ b/arch/x86/kernel/lixnu_bootkc_stage.c
+@@ -123,0 +124,2 @@
++	unsigned long pt_end = end + LIXNU_BOOTKC_BOOTPT_BYTES;
++	unsigned int pt_pages = LIXNU_BOOTKC_BOOTPT_BYTES >> PAGE_SHIFT;
+@@ -140 +142,2 @@
+-	    !IS_ALIGNED(size, PAGE_SIZE) || size > lease->size - SZ_1M ||
++	    !IS_ALIGNED(size, PAGE_SIZE) ||
++	    size > lease->size - SZ_1M - LIXNU_BOOTKC_BOOTPT_BYTES ||
+@@ -148 +151 @@
+-	if (!window_empty(start, end))
++	if (!window_empty(start, pt_end))
+@@ -191,0 +195,11 @@
++		for (i = 0; i < pt_pages; i++)
++			pages[i] = pfn_to_page(first_pfn + count + i);
++		stage->result = vm_area_map_pages(stage->area, end, pt_end, pages);
++		if (!stage->result &&
++		    (!mapped_pages_match(end, pt_pages, first_pfn + count) ||
++		     !window_empty(pt_end, pt_end)))
++			stage->result = -EFAULT;
++		if (!stage->result)
++			memset((void *)end, 0xa5, LIXNU_BOOTKC_BOOTPT_BYTES);
++	}
++	if (!stage->result) {
+@@ -195 +209 @@
+-	vm_area_unmap_pages(stage->area, start, end);
++	vm_area_unmap_pages(stage->area, start, pt_end);
+@@ -197 +211 @@
+-	if (!window_empty(start, end))
++	if (!window_empty(start, pt_end))
+@@ -234 +248 @@
+-	if (stage.image->size != get_vm_area_size(area))
++	if (stage.image->size != get_vm_area_size(area) - LIXNU_BOOTKC_BOOTPT_BYTES)

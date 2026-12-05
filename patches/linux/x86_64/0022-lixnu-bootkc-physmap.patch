@@ -1,0 +1,6 @@
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -23 +23 @@
+-#define LIXNU_BOOTKC_BOOTPT_BYTES 0x1fa000UL
++#define LIXNU_BOOTKC_BOOTPT_BYTES 0x203000UL

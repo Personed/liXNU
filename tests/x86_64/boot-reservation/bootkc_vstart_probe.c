@@ -2,6 +2,9 @@
 /* Cooperative BSP checkpoint for the digest-pinned 25G342 test image. */
 #include <crypto/sha2.h>
 #include <linux/mm.h>
+#include <linux/random.h>
+#include <linux/sizes.h>
+#include <linux/unaligned.h>
 #include <asm/pgtable.h>
 #include "lixnu_bootkc_stage.h"
 #include "x86_64_boot_args.h"
@@ -18,7 +21,8 @@
 #define VSTART_SERIAL_CALL	0x3c6a51
 #define VSTART_AFTER_HEADER	0x3c6abf
 #define VSTART_AP_PATH		0x3c69a6
-#define VSTART_BEFORE_PHYSMAP	0x3c6dfc
+#define VSTART_SEED_STUB	0x3c69d0
+#define VSTART_BEFORE_CR3	0x3c7587
 #define VSTART_NO_FILESET	0x3c69b8
 #define VSTART_OUTER_HEADER	0x100000
 #define VSTART_OUTER_COMMANDS_END 0x10ea07
@@ -35,13 +39,26 @@
 #define VSTART_DEBUG_FLAGS	0x1329810
 #define VSTART_CPU_FACTOR	0x10e90b8
 #define VSTART_PT_GLOBALS	0x1248bf8
+#define VSTART_PHYSMAP_BASE	0x127e3b8
+#define VSTART_PHYSMAP_MAX	0x10df820
+#define VSTART_HIB_DESC		0xb000
+#define VSTART_HIB_VECTORS	0x94000
+#define VSTART_SLIDE		SZ_32M
+#define VSTART_UNSLID_HIB	0xffffff8000100000UL
 
 #define BOOTPT_PHYS		0x06178000UL
 #define BOOTPT_VA		(LIXNU_BOOTKC_HIGH_ALIAS | BOOTPT_PHYS)
 #define BOOTPT_LEAVES		500
 #define BOOTPT_PDS		4
 #define BOOTPT_NEXT_FREE	(BOOTPT_PHYS + LIXNU_BOOTKC_BOOTPT_BYTES)
-#define BOOTPT_LEAF_ENTRIES	(BOOTPT_NEXT_FREE / PAGE_SIZE)
+#define BOOTPT_LEAF_ENTRIES	((BOOTPT_PHYS + 0x1fa000UL) / PAGE_SIZE)
+#define BOOTPT_PHYSMAP_PDPT	0x1fa000UL
+#define BOOTPT_HIB_PDPT		0x200000UL
+#define PHYSMAP_GIB		5
+#define HIB_TEXT_PAGES		5
+#define HIB_PAGES		176
+#define HIB_ROOT_SLOT		493
+#define PHYSMAP_ROOT_SLOT	509
 
 /* Undo the stack frame established by the unchanged vstart prologue. */
 #define VSTART_RETURN_BYTES \
@@ -71,7 +88,14 @@ static const u8 zero_calls[][5] __initconst = {
 	{ 0xe8, 0x53, 0xfd, 0xff, 0xff },
 	{ 0xe8, 0x2c, 0xfd, 0xff, 0xff },
 	{ 0xe8, 0x09, 0xfd, 0xff, 0xff },
+	{ 0xe8, 0x05, 0xfa, 0xff, 0xff },
+	{ 0xe8, 0xcf, 0xf9, 0xff, 0xff },
+	{ 0xe8, 0x74, 0xf3, 0xff, 0xff },
+	{ 0xe8, 0x4f, 0xf3, 0xff, 0xff },
+	{ 0xe8, 0xfa, 0xf1, 0xff, 0xff },
 };
+static const u8 call_seed[] __initconst = { 0xe8, 0xcf, 0xfb, 0xff, 0xff };
+static const u8 return_seed[] __initconst = { 0xb8, 0, 0, 0, 0, 0xc3 };
 /* Send the four unsupported BSP entry branches to the test's zero return. */
 static const u8 reject_fileset[][6] __initconst = {
 	{ 0x0f, 0x82, 0x50, 0xff, 0xff, 0xff },
@@ -105,7 +129,13 @@ static const struct {
 	{ 0x3c6c4e, zero_calls[1], sizeof(zero_calls[1]) },
 	{ 0x3c6c75, zero_calls[2], sizeof(zero_calls[2]) },
 	{ 0x3c6c98, zero_calls[3], sizeof(zero_calls[3]) },
-	{ VSTART_BEFORE_PHYSMAP, return_fileset, sizeof(return_fileset) },
+	{ 0x3c6f9c, zero_calls[4], sizeof(zero_calls[4]) },
+	{ 0x3c6fd2, zero_calls[5], sizeof(zero_calls[5]) },
+	{ 0x3c762d, zero_calls[6], sizeof(zero_calls[6]) },
+	{ 0x3c7652, zero_calls[7], sizeof(zero_calls[7]) },
+	{ 0x3c77a7, zero_calls[8], sizeof(zero_calls[8]) },
+	{ 0x3c6dfc, call_seed, sizeof(call_seed) },
+	{ VSTART_BEFORE_CR3, return_fileset, sizeof(return_fileset) },
 	{ VSTART_NO_FILESET, return_missing_fileset, sizeof(return_missing_fileset) },
 };
 
@@ -126,7 +156,9 @@ struct vstart_platform_state {
 	u8 adt[0x20];
 	u8 debug_flags[4];
 	u8 cpu_factor[4];
-	u8 page_tables[0x68];
+	u8 page_tables[0x70];
+	u64 physmap_base;
+	u64 physmap_max;
 };
 
 bool __init lixnu_bootkc_adjusted_digest_matches(const u8 *image, size_t size)
@@ -145,6 +177,8 @@ bool __init lixnu_bootkc_adjusted_digest_matches(const u8 *image, size_t size)
 
 int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source)
 {
+	u64 *desc = (void *)(mapped + VSTART_HIB_DESC);
+	u64 *vectors = (void *)(mapped + VSTART_HIB_VECTORS);
 	unsigned int i;
 
 	BUILD_BUG_ON(sizeof(map_boot_args) != 0x3c6a2b - VSTART_FIRST_LIDT);
@@ -158,8 +192,27 @@ int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source)
 		if (memcmp(mapped + offset, source + offset, vstart_edits[i].size))
 			return -EBADMSG;
 	}
+	if (memcmp(mapped + VSTART_SEED_STUB, source + VSTART_SEED_STUB, sizeof(return_seed)) ||
+	    memcmp(desc, source + VSTART_HIB_DESC, 64) ||
+	    memcmp(vectors, source + VSTART_HIB_VECTORS, PAGE_SIZE))
+		return -EBADMSG;
+	for (i = 0; i < PAGE_SIZE / sizeof(*vectors); i += 2)
+		if (vectors[i] < VSTART_UNSLID_HIB ||
+		    vectors[i] - VSTART_UNSLID_HIB >= HIB_TEXT_PAGES * PAGE_SIZE)
+			return -ENOEXEC;
+	if (desc[1] < VSTART_UNSLID_HIB || desc[1] - VSTART_UNSLID_HIB >= HIB_TEXT_PAGES * PAGE_SIZE ||
+	    desc[3] < VSTART_UNSLID_HIB || desc[3] - VSTART_UNSLID_HIB >= HIB_TEXT_PAGES * PAGE_SIZE)
+		return -ENOEXEC;
+
 	for (i = 0; i < ARRAY_SIZE(vstart_edits); i++)
 		memcpy(mapped + vstart_edits[i].offset, vstart_edits[i].bytes, vstart_edits[i].size);
+	memcpy(mapped + VSTART_SEED_STUB, return_seed, sizeof(return_seed));
+	put_unaligned_le16(get_random_u16(), mapped + VSTART_SEED_STUB + 1);
+	/* The staged HIB descriptor targets are still unslid. */
+	for (i = 0; i < PAGE_SIZE / sizeof(*vectors); i += 2)
+		vectors[i] += VSTART_SLIDE;
+	desc[1] += VSTART_SLIDE;
+	desc[3] += VSTART_SLIDE;
 	return 0;
 }
 
@@ -173,6 +226,9 @@ void __init lixnu_bootkc_restore_vstart(u8 *direct, const u8 *source)
 
 		memcpy(direct + offset, source + offset, vstart_edits[i].size);
 	}
+	memcpy(direct + VSTART_SEED_STUB, source + VSTART_SEED_STUB, sizeof(return_seed));
+	memcpy(direct + VSTART_HIB_DESC, source + VSTART_HIB_DESC, 64);
+	memcpy(direct + VSTART_HIB_VECTORS, source + VSTART_HIB_VECTORS, PAGE_SIZE);
 }
 
 static bool __init vstart_page_access(unsigned long address, unsigned long access)
@@ -201,7 +257,7 @@ static bool __init gate_matches(const struct boot_idt_gate *input,
 	return output->low == low && output->high == handler >> 32;
 }
 
-static bool __init boot_tables_match(void)
+static bool __init boot_tables_match(unsigned int physmap_slot)
 {
 	const u64 *entries = (const void *)BOOTPT_VA;
 	const unsigned long count = PAGE_SIZE / sizeof(*entries);
@@ -217,9 +273,66 @@ static bool __init boot_tables_match(void)
 		if (entries[i] != (i < BOOTPT_LEAVES ? (BOOTPT_PHYS + i * PAGE_SIZE) | 3 : 0))
 			return false;
 	entries += BOOTPT_PDS * count;
-	for (i = 0; i < count; i++)
+	for (i = 0; i < count; i++) {
+		u64 root = 0;
+
+		if (i == count - 1)
+			root = pdpt_start | 3;
+		else if (i == physmap_slot)
+			root = (BOOTPT_PHYS + BOOTPT_PHYSMAP_PDPT) | _PAGE_NX | 3;
+		else if (i == HIB_ROOT_SLOT)
+			root = (BOOTPT_PHYS + BOOTPT_HIB_PDPT) | 0x23;
 		if (entries[i] != (i < BOOTPT_PDS ? (pd_start + i * PAGE_SIZE) | 3 : 0) ||
-		    entries[count + i] != (i == count - 1 ? pdpt_start | 3 : 0))
+		    entries[count + i] != root)
+			return false;
+	}
+	return true;
+}
+
+static bool __init physmap_tables_match(unsigned int low, unsigned int high)
+{
+	const u64 *pdpt = (const void *)(BOOTPT_VA + BOOTPT_PHYSMAP_PDPT);
+	const u64 *hib = (const void *)(BOOTPT_VA + BOOTPT_HIB_PDPT);
+	const unsigned long pdpt_pa = BOOTPT_PHYS + BOOTPT_PHYSMAP_PDPT;
+	const unsigned long hib_pa = BOOTPT_PHYS + BOOTPT_HIB_PDPT;
+	const unsigned long count = PAGE_SIZE / sizeof(*pdpt);
+	unsigned int i;
+
+	for (i = 0; i < count; i++) {
+		u64 pd = i >= low && i < low + PHYSMAP_GIB ?
+			(pdpt_pa + (i - low + 1) * PAGE_SIZE) | _PAGE_NX | 3 : 0;
+		u64 hib_page = i < HIB_PAGES ?
+			(0x02100000UL + i * PAGE_SIZE) |
+			(i < HIB_TEXT_PAGES ? 1 : _PAGE_NX | 3) : 0;
+
+		if (pdpt[i] != pd ||
+		    hib[i] != (i == high ? (hib_pa + PAGE_SIZE) | 3 : 0) ||
+		    hib[count + i] != (i == 0 ? (hib_pa + 2 * PAGE_SIZE) | 0x23 : 0) ||
+		    hib[2 * count + i] != hib_page) {
+			pr_info("LIXNU_BOOTKC_PHYSMAP_TABLE_REFUSED index=%u pdpt=%#llx hib_pdpt=%#llx hib_pd=%#llx hib_pt=%#llx\n",
+				i, pdpt[i], hib[i], hib[count + i], hib[2 * count + i]);
+			return false;
+		}
+	}
+	pdpt += count;
+	for (i = 0; i < PHYSMAP_GIB * count; i++)
+		if (pdpt[i] != (((u64)i * SZ_2M) | _PAGE_NX | 0x83)) {
+			pr_info("LIXNU_BOOTKC_PHYSMAP_LEAF_REFUSED index=%u value=%#llx\n", i, pdpt[i]);
+			return false;
+		}
+	return true;
+}
+
+static bool __init hib_vectors_match(unsigned long image, u64 hib_base)
+{
+	const u64 *desc = (const void *)(image + VSTART_HIB_DESC);
+	const u64 *vectors = (const void *)(image + VSTART_HIB_VECTORS);
+	unsigned int i;
+
+	if (desc[1] != hib_base + 0x2800 || desc[3] != hib_base + 0x2a50)
+		return false;
+	for (i = 0; i < PAGE_SIZE / sizeof(*vectors); i += 2)
+		if (vectors[i] < hib_base || vectors[i] - hib_base >= HIB_TEXT_PAGES * PAGE_SIZE)
 			return false;
 	return true;
 }
@@ -251,10 +364,13 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	u64 *kc_slide = (void *)(image + VSTART_KC_SLIDE_SLOT);
 	u64 *kc_base = (void *)(image + VSTART_KC_BASE_SLOT);
 	u64 *kc_nonlink_end = (void *)(image + VSTART_KC_NONLINK_END);
+	u64 *physmap_base = (void *)(image + VSTART_PHYSMAP_BASE);
+	u64 *physmap_max = (void *)(image + VSTART_PHYSMAP_MAX);
 	struct boot_idt_gate saved[VSTART_BSP_GATES];
 	struct vstart_fileset saved_kc;
 	struct vstart_platform_state saved_platform;
-	u64 saved_args, expected_header;
+	u64 saved_args, expected_header, expected_physmap, expected_hib;
+	unsigned int low, high;
 	u32 returned;
 	unsigned int i;
 	int err = 0;
@@ -287,9 +403,17 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 		if (memcmp((void *)(image + vstart_edits[i].offset), vstart_edits[i].bytes,
 			   vstart_edits[i].size))
 			return -EBADMSG;
+	if (READ_ONCE(*(const u8 *)(image + VSTART_SEED_STUB)) != return_seed[0] ||
+	    memcmp((void *)(image + VSTART_SEED_STUB + 3), return_seed + 3, 3))
+		return -EBADMSG;
+	low = READ_ONCE(*(const u8 *)(image + VSTART_SEED_STUB + 1));
+	high = READ_ONCE(*(const u8 *)(image + VSTART_SEED_STUB + 2));
+	expected_physmap = 0xffff800000000000UL | ((u64)PHYSMAP_ROOT_SLOT << 39) | ((u64)low << 30);
+	expected_hib = 0xffff800000000000UL | ((u64)HIB_ROOT_SLOT << 39) | ((u64)high << 30);
 	expected_header = image + VSTART_OUTER_HEADER;
 	if (view->Version != 2 || !view->Revision ||
 	    view->KC_hdrs_vaddr != (expected_header & ~LIXNU_BOOTKC_HIGH_ALIAS) ||
+	    view->PhysicalMemorySize != SZ_128M ||
 	    READ_ONCE(*(const u64 *)(image + VSTART_KC_KIND_MAP)) != 0)
 		return -ENOEXEC;
 	if (PAGE_ALIGN((u64)view->kaddr + view->ksize) != BOOTPT_PHYS)
@@ -305,6 +429,8 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	       sizeof(saved_platform.cpu_factor));
 	memcpy(saved_platform.page_tables, (void *)(image + VSTART_PT_GLOBALS),
 	       sizeof(saved_platform.page_tables));
+	saved_platform.physmap_base = READ_ONCE(*physmap_base);
+	saved_platform.physmap_max = READ_ONCE(*physmap_max);
 	saved_args = READ_ONCE(*boot_args_slot);
 	saved_kc.header = READ_ONCE(*kc_header);
 	saved_kc.slide = READ_ONCE(*kc_slide);
@@ -327,11 +453,16 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 			err = -EBADMSG;
 	if (!err) {
 		bool adt_ok = adt_matches(image, view);
-		bool tables_ok = boot_tables_match();
+		bool tables_ok = boot_tables_match(PHYSMAP_ROOT_SLOT);
+		bool physmap_ok = READ_ONCE(*physmap_base) == expected_physmap &&
+				  READ_ONCE(*physmap_max) == expected_physmap + (u64)PHYSMAP_GIB * SZ_1G &&
+				  physmap_tables_match(low, high);
+		bool hib_ok = hib_vectors_match(image, expected_hib);
 
-		if (!adt_ok || !tables_ok) {
-			pr_info("LIXNU_BOOTKC_INITIAL_TABLES_REFUSED adt=%u tables=%u\n",
-				adt_ok, tables_ok);
+		if (!adt_ok || !tables_ok || !physmap_ok || !hib_ok) {
+			pr_info("LIXNU_BOOTKC_PHYSMAP_REFUSED adt=%u tables=%u physmap=%u hib=%u base=%#llx max=%#llx\n",
+				adt_ok, tables_ok, physmap_ok, hib_ok,
+				READ_ONCE(*physmap_base), READ_ONCE(*physmap_max));
 			err = -EBADMSG;
 		}
 	}
@@ -345,14 +476,16 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	       sizeof(saved_platform.cpu_factor));
 	memcpy((void *)(image + VSTART_PT_GLOBALS), saved_platform.page_tables,
 	       sizeof(saved_platform.page_tables));
+	WRITE_ONCE(*physmap_base, saved_platform.physmap_base);
+	WRITE_ONCE(*physmap_max, saved_platform.physmap_max);
 	WRITE_ONCE(*boot_args_slot, saved_args);
 	WRITE_ONCE(*kc_header, saved_kc.header);
 	WRITE_ONCE(*kc_slide, saved_kc.slide);
 	WRITE_ONCE(*kc_base, saved_kc.base);
 	WRITE_ONCE(*kc_nonlink_end, saved_kc.nonlink_end);
 	if (!err)
-		pr_info("LIXNU_BOOTKC_INITIAL_TABLES entry=%#lx args=%pa gates=%u adt=verified pages=%lu leaves=%lu next_free=%#lx checkpoint=before_physmap\n",
-			image + VSTART_ENTRY, &args, VSTART_BSP_GATES,
-			LIXNU_BOOTKC_BOOTPT_BYTES / PAGE_SIZE, BOOTPT_LEAF_ENTRIES, BOOTPT_NEXT_FREE);
+		pr_info("LIXNU_BOOTKC_PHYSMAP adt=verified pages=%lu leaves=%lu next_free=%#lx physmap=%#llx hib=%#llx seed=%02x%02x checkpoint=before_cr3\n",
+			LIXNU_BOOTKC_BOOTPT_BYTES / PAGE_SIZE, BOOTPT_LEAF_ENTRIES,
+			BOOTPT_NEXT_FREE, expected_physmap, expected_hib, high, low);
 	return err;
 }

@@ -56,6 +56,30 @@ requires an unavailable allocation interface, review a small in-tree Linux
 provider with an explicit reservation and cleanup contract. Require a
 conflicting-mapping negative for fixed placement.
 
+### Local Linux module text measurement
+
+An out-of-tree Linux test module on Debian `6.12.118+deb13-amd64`
+(`CONFIG_STRICT_MODULE_RWX=y`) located the backing page of a function in its
+normal ELF text with `vmalloc_to_page()`. It found the Linux direct-map
+address with `page_address()`, verified the same backing page with
+`virt_to_page()`, and read both leaf permissions with `lookup_address()`
+from its module init function. Both VMs used QEMU 10.0.13, 2 vCPUs, 1 GiB RAM
+and four-level paging.
+
+| Local QEMU profile | Module text leaf | Direct-map leaf | Exit |
+| --- | --- | --- | --- |
+| TCG, Haswell-v1 | 4 KiB, RO, executable | 4 KiB, RO, NX | Module unloaded, guest powered off, QEMU exited |
+| Nested KVM, host Ryzen 5 4600G | 4 KiB, RO, executable | 4 KiB, RO, NX | Module unloaded, guest powered off, QEMU exited |
+
+The serial logs reached `LIXNU_MODULE_PERMISSIONS_UNLOADED` and
+`reboot: Power down`. Their SHA-256 digests are
+`f6169c886c14a8699e906be9b8afb36f18ca04e61dc43193141525e760fe89f3` for TCG
+and `a70f2072a59440595ada9badf4c0659929f936edc2a3a843a8129e2210e99016` for
+KVM. Both logs are retained locally. This records two leaf permissions for
+one backing page in each guest. The proposed reader was absent. The results
+leave other aliases, effective permission enforcement, and the reader's
+eventual execution and cleanup to be verified.
+
 ## First call and return
 
 Use the x86_64 kernel calling convention for a separate assembly adapter.

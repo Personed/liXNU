@@ -57,7 +57,8 @@ python3 tools/dev/x86_64/plan-bootkc-stage.py "$OTA_INVENTORY" \
 bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0010-lixnu-bootkc-va-reservation.patch \
   patches/linux/x86_64/0011-lixnu-bootkc-stage-fixed-va.patch \
-  patches/linux/x86_64/0012-lixnu-bootkc-live-rebases.patch
+  patches/linux/x86_64/0012-lixnu-bootkc-live-rebases.patch \
+  patches/linux/x86_64/0013-lixnu-bootkc-live-segment-permissions.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -76,7 +77,18 @@ declared protections, original word and bounds before writing, then
 requires the offline rehearsal's full-image digest. This step runs
 with the staged pages still RW/NX.
 
-The kernel unmaps the staging image, checks the window and guard are empty, and
+The `0013-lixnu-bootkc-live-segment-permissions.patch` enforces the
+page-rounded outer Mach-O protections after rebasing. For this exact
+image, the outer `__HIB` is declared RWX. The embedded kernel's
+`__HIB.__text` occupies the first five pages, which the test makes RX.
+The remaining `__HIB` pages stay RW/NX. The test removes three gaps in the
+outer segment coverage. It makes all executable candidates and their
+known direct-map aliases read-only before clearing NX on the fixed
+image mapping. It checks the final fixed and direct-map permissions
+page by page.
+
+The kernel unmaps the image, checks the window and guard are empty,
+restores direct-map write access, and
 scrubs the whole physical lease before releasing the generation. Failed
 cleanup retains the lease. The harness also exercises digest mismatch and
 a missing physical lease.
@@ -84,12 +96,14 @@ a missing physical lease.
 The local Haswell-v1 TCG and Ryzen 5 4600G nested KVM guests each
 mapped 16,504 pages, applied 401,600 rebases, matched SHA-256
 `444b1777b3d97e565172c4a46241edee29d493e1b45f1d8fa0954462c0ca02ae`
-and released generation 1 after cleanup. Both negative cases continued
-to Linux init without an image mapping. The positive serial log digests
-are `14cda671cd38867b5b3b28ab7db3520c08661ff1570e8b575f8b7777fe9793af` for
-TCG and `2043b9f93b3fb346aa7c87cb844bee5c1e04c975be74068877a771d3845f206f`
-for nested KVM.
+and verified 8,660 RX, 3,747 RO/NX, 4,094 RW/NX pages and 3 absent
+pages. Both released generation 1 after cleanup and powered off. Both
+negative cases continued to Linux init without an image mapping. The
+positive serial log digests are
+`19d700937c330762ee8a751e0c1f05db485c9f400444eac0c92e8ee6313e9862` for TCG
+and `5e54bf2dcae84886c0575eb0b2ae0477adb2a1c837f4918930e43f31c23cc0dc` for
+nested KVM.
 
-This test uses the fixed address as a non-executable view of the whole
-image. A boot still requires per-segment permissions, bootstrap data
-and the cooperative XNU entry path.
+The test executes no BootKC instructions. A boot still requires
+bootstrap data, the cooperative XNU entry path and validation of any
+permission transitions the kernel needs after entry.

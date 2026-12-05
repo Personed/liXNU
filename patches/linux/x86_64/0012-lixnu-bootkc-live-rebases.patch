@@ -1,0 +1,186 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -66,6 +66,7 @@
+ obj-$(CONFIG_X86_64)	+= lixnu_boot_reserve.o
+ obj-$(CONFIG_X86_64)	+= lixnu_bootkc_va.o
+ obj-$(CONFIG_X86_64)	+= lixnu_bootkc_stage.o
++obj-$(CONFIG_X86_64)	+= lixnu_bootkc_rebase.o
+ obj-$(CONFIG_X86_ESPFIX64)	+= espfix_64.o
+ obj-$(CONFIG_SYSFS)	+= ksysfs.o
+ obj-y			+= bootflag.o e820.o
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -8,0 +9,2 @@
++#include <linux/types.h>
++int __init lixnu_bootkc_rebase_image(const u8 *source, u8 *mapped, size_t size);
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.c b/arch/x86/kernel/lixnu_bootkc_stage.c
+--- a/arch/x86/kernel/lixnu_bootkc_stage.c
++++ b/arch/x86/kernel/lixnu_bootkc_stage.c
+@@ -113 +113,2 @@
+-				stage->result = 0;
++				stage->result = lixnu_bootkc_rebase_image(stage->image->data,
++								 (u8 *)start, size);
+diff --git a/arch/x86/kernel/lixnu_bootkc_rebase.c b/arch/x86/kernel/lixnu_bootkc_rebase.c
+new file mode 100644
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_bootkc_rebase.c
+@@ -0,0 +1,157 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <crypto/sha2.h>
++#include <linux/mm.h>
++#include <linux/unaligned.h>
++#include "lixnu_bootkc_stage.h"
++
++#define BOOTKC_SIZE		0x4078000UL
++#define BOOTKC_BASE		0xffffff8000100000ULL
++#define OUTER_HEADER		0x100000UL
++#define OUTER_FIXUPS		0x406b928UL
++#define FIXUP_BYTES		0x8caaUL
++#define CACHE_SEGMENTS		621
++#define FIXUP_WORDS		401600
++#define FIXUP_TARGET_MASK	GENMASK_ULL(29, 0)
++
++static const u8 rebased_digest[SHA256_DIGEST_SIZE] __initconst = {
++	0x44, 0x4b, 0x17, 0x77, 0xb3, 0xd9, 0x7e, 0x56,
++	0x51, 0x72, 0xc4, 0xa4, 0x62, 0x41, 0xed, 0xee,
++	0x29, 0xd4, 0x93, 0xe1, 0xb4, 0x5f, 0x1d, 0x8f,
++	0xa0, 0x95, 0x44, 0x62, 0xc0, 0xca, 0x02, 0xae,
++};
++
++/* Decode from the immutable input. The output can contain modified chain words. */
++static int __init rebase_segment(const u8 *source, u8 *mapped,
++				 const u8 *command, const u8 *record,
++				 unsigned long record_bytes, unsigned int *words)
++{
++	u64 vm = get_unaligned_le64(command + 24);
++	u64 vm_bytes = get_unaligned_le64(command + 32);
++	u64 backed = get_unaligned_le64(command + 48);
++	u32 record_size;
++	u16 pages;
++	unsigned long segment, previous_end = 0;
++	unsigned int i;
++
++	if (vm < BOOTKC_BASE || vm - BOOTKC_BASE > BOOTKC_SIZE || backed > vm_bytes ||
++	    vm_bytes > BOOTKC_SIZE - (vm - BOOTKC_BASE) || backed < sizeof(u64) ||
++	    record_bytes < 22)
++		return -ENOEXEC;
++	segment = vm - BOOTKC_BASE;
++	record_size = get_unaligned_le32(record);
++	pages = get_unaligned_le16(record + 20);
++	if (!pages || pages > DIV_ROUND_UP(vm_bytes, PAGE_SIZE) ||
++	    record_size < 22U + 2U * pages || record_size > record_bytes ||
++	    get_unaligned_le16(record + 4) != PAGE_SIZE ||
++	    get_unaligned_le16(record + 6) != 11 ||
++	    get_unaligned_le64(record + 8) != vm - (BOOTKC_BASE + OUTER_HEADER))
++		return -ENOEXEC;
++
++	for (i = 0; i < pages; i++) {
++		u16 page_start = get_unaligned_le16(record + 22 + 2 * i);
++		unsigned long off, page_end;
++
++		if (page_start == 0xffff)
++			continue;
++		if (page_start >= PAGE_SIZE || get_unaligned_le32(command + 60) != 3)
++			return -ENOEXEC;
++		off = i * PAGE_SIZE + page_start;
++		page_end = (i + 1) * PAGE_SIZE;
++		for (;;) {
++			u64 word, target;
++			unsigned int step;
++			unsigned long location = segment + off;
++
++			if (off < previous_end || off > backed - sizeof(u64) ||
++			    *words >= FIXUP_WORDS ||
++			    (location < OUTER_FIXUPS + FIXUP_BYTES &&
++			     OUTER_FIXUPS < location + sizeof(u64)))
++				return -ENOEXEC;
++			word = get_unaligned_le64(source + location);
++			target = word & FIXUP_TARGET_MASK;
++			step = (word >> 51) & 0xfff;
++			if ((word & (BIT_ULL(63) | GENMASK_ULL(31, 30))) ||
++			    target >= BOOTKC_SIZE ||
++			    (step && (step < sizeof(u64) || step >= page_end - off)) ||
++			    get_unaligned_le64(mapped + location) != word)
++				return -ENOEXEC;
++			put_unaligned_le64((unsigned long)mapped + target, mapped + location);
++			(*words)++;
++			previous_end = off + sizeof(u64);
++			if (!step)
++				break;
++			off += step;
++		}
++	}
++	return 0;
++}
++
++int __init lixnu_bootkc_rebase_image(const u8 *source, u8 *mapped, size_t size)
++{
++	const u8 *header = source + OUTER_HEADER, *payload = source + OUTER_FIXUPS;
++	const u8 *starts, *command;
++	u32 starts_offset, imports, symbols, starts_bytes, ncmds, command_bytes;
++	unsigned int i, segments = 0, words = 0;
++	u8 digest[SHA256_DIGEST_SIZE];
++
++	/* The caller has authenticated this exact pre-rebase profile and verified its PTEs. */
++	if (size != BOOTKC_SIZE || get_unaligned_le32(header) != 0xfeedfacf ||
++	    get_unaligned_le32(header + 4) != 0x01000007 || get_unaligned_le32(header + 12) != 12 ||
++	    get_unaligned_le32(payload) || get_unaligned_le32(payload + 16) ||
++	    get_unaligned_le32(payload + 20) > 3 || get_unaligned_le32(payload + 24))
++		return -ENOEXEC;
++
++	starts_offset = get_unaligned_le32(payload + 4);
++	imports = get_unaligned_le32(payload + 8);
++	symbols = get_unaligned_le32(payload + 12);
++	starts_bytes = imports ? imports : FIXUP_BYTES;
++	if (starts_offset < 28 || (starts_offset & 3) || starts_offset > starts_bytes ||
++	    starts_bytes > FIXUP_BYTES || ((imports || symbols) &&
++	    (symbols < imports || symbols > FIXUP_BYTES)) ||
++	    starts_bytes - starts_offset < 4 * (CACHE_SEGMENTS + 1))
++		return -ENOEXEC;
++	starts_bytes -= starts_offset;
++	starts = payload + starts_offset;
++	if (get_unaligned_le32(starts) != CACHE_SEGMENTS)
++		return -ENOEXEC;
++
++	ncmds = get_unaligned_le32(header + 16);
++	command_bytes = get_unaligned_le32(header + 20);
++	if (command_bytes > BOOTKC_SIZE - OUTER_HEADER - 32 || ncmds > command_bytes / 8)
++		return -ENOEXEC;
++	command = header + 32;
++	for (i = 0; i < ncmds; i++) {
++		u32 cmd, cmdsize, offset;
++		int err;
++
++		if (command_bytes < 8)
++			return -ENOEXEC;
++		cmd = get_unaligned_le32(command);
++		cmdsize = get_unaligned_le32(command + 4);
++		if (cmdsize < 8 || (cmdsize & 7) || cmdsize > command_bytes)
++			return -ENOEXEC;
++		if (cmd == 0x19) {
++			if (cmdsize < 72 || segments == CACHE_SEGMENTS)
++				return -ENOEXEC;
++			offset = get_unaligned_le32(starts + 4 * ++segments);
++			if (offset) {
++				if (offset < 4 * (CACHE_SEGMENTS + 1) || offset >= starts_bytes ||
++				    (offset & 1))
++					return -ENOEXEC;
++				err = rebase_segment(source, mapped, command, starts + offset,
++						     starts_bytes - offset, &words);
++				if (err)
++					return err;
++			}
++		}
++		command += cmdsize;
++		command_bytes -= cmdsize;
++	}
++	if (command_bytes || segments != CACHE_SEGMENTS || words != FIXUP_WORDS)
++		return -ENOEXEC;
++	sha256(mapped, size, digest);
++	if (memcmp(digest, rebased_digest, sizeof(digest)))
++		return -EBADMSG;
++	pr_info("LIXNU_BOOTKC_VA_IMAGE_REBASED words=%u digest=verified\n", words);
++	return 0;
++}

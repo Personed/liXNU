@@ -8,7 +8,7 @@ import struct
 
 MACH_HEADER_64 = struct.Struct("<8I")
 LOAD_COMMAND = struct.Struct("<2I")
-SEGMENT_PREFIX = struct.Struct("<II16s4Q")
+SEGMENT_COMMAND_64 = struct.Struct("<II16s4Q4I")
 FIXUPS_HEADER = struct.Struct("<7I")
 STARTS_SEGMENT = struct.Struct("<IHHQIH")
 U16 = struct.Struct("<H")
@@ -45,12 +45,14 @@ def outer_segments(image):
         if size < LOAD_COMMAND.size or size % 8 or size > end - cursor:
             raise FixupError("invalid outer load command extent")
         if command == LC_SEGMENT_64:
-            if size < 72:
+            if size < SEGMENT_COMMAND_64.size:
                 raise FixupError("truncated outer segment command")
-            _, _, name, vmaddr, vmsize, fileoff, filesize = SEGMENT_PREFIX.unpack_from(image, cursor)
+            _, _, name, vmaddr, vmsize, fileoff, filesize, _, initprot, _, _ = (
+                SEGMENT_COMMAND_64.unpack_from(image, cursor)
+            )
             if vmaddr + vmsize > 1 << 64 or fileoff + filesize > len(image):
                 raise FixupError("outer segment range exceeds its address space")
-            segments.append((name.rstrip(b"\x00"), vmaddr, vmsize, fileoff, filesize))
+            segments.append((name.rstrip(b"\x00"), vmaddr, vmsize, fileoff, filesize, initprot))
         cursor += size
     if cursor != end:
         raise FixupError("outer load command count does not match its extent")
@@ -62,7 +64,7 @@ def target_layout(segments):
     mapped_events = Counter()
     backed_events = Counter()
     ends = set()
-    for _, vmaddr, vmsize, _, filesize in segments:
+    for _, vmaddr, vmsize, _, filesize, _ in segments:
         if not vmsize:
             continue
         end = vmaddr + vmsize
@@ -133,7 +135,7 @@ def inspect_outer_fixups(image, dataoff, datasize, *, require_primary_file_backe
         raise FixupError("outer starts table does not cover the segment command order")
 
     records = []
-    for index, (_, vmaddr, vmsize, fileoff, filesize) in enumerate(segments):
+    for index, (_, vmaddr, vmsize, fileoff, filesize, initprot) in enumerate(segments):
         record_offset, = U32.unpack_from(image, starts_file_offset + U32.size * (index + 1))
         if not record_offset:
             continue
@@ -154,7 +156,8 @@ def inspect_outer_fixups(image, dataoff, datasize, *, require_primary_file_backe
         if (segment_offset != ((vmaddr - text_address) & MAX_U64)
             or not 0 < page_count <= (vmsize + page_size - 1) // page_size):
             raise FixupError("outer starts record does not match its segment's VM extent")
-        records.append((record_offset, size, page_size, page_count, fileoff, min(vmsize, filesize)))
+        records.append((record_offset, size, page_size, page_count, fileoff,
+                        min(vmsize, filesize), initprot))
 
     if not records:
         raise FixupError("outer starts table has no chained records")
@@ -167,9 +170,10 @@ def inspect_outer_fixups(image, dataoff, datasize, *, require_primary_file_backe
     cache_levels = Counter()
     page_sizes = Counter()
     target_counts = Counter()
+    destination_protections = Counter()
     chains = pointer_count = authenticated = 0
     max_chain = page_split_words = 0
-    for record_offset, _, page_size, page_count, fileoff, file_backed_size in records:
+    for record_offset, _, page_size, page_count, fileoff, file_backed_size, initprot in records:
         page_sizes[page_size] += 1
         page_starts = starts_file_offset + record_offset + STARTS_SEGMENT.size
         previous_word_end = 0
@@ -195,6 +199,9 @@ def inspect_outer_fixups(image, dataoff, datasize, *, require_primary_file_backe
                 word, = U64.unpack_from(image, fileoff + word_offset)
                 previous_word_end = word_end
                 chain_length += 1
+                # Record the Mach-O declaration at the write destination.
+                # This is independent of the pointer target and live PTE permissions.
+                destination_protections[initprot] += 1
                 cache_level = (word >> 30) & 3
                 is_authenticated = word >> 63
                 cache_levels[cache_level] += 1
@@ -229,6 +236,9 @@ def inspect_outer_fixups(image, dataoff, datasize, *, require_primary_file_backe
         "page_size_segments": dict(sorted(page_sizes.items())),
         "chains": chains,
         "chain_words": pointer_count,
+        "destination_words_by_initprot": {
+            f"0x{bits:x}": words for bits, words in sorted(destination_protections.items())
+        },
         "page_split_terminal_words": page_split_words,
         "max_words_per_chain": max_chain,
         "cache_level_words": dict(sorted(cache_levels.items())),

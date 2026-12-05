@@ -63,6 +63,7 @@ class OuterFixupTests(unittest.TestCase):
             "page_size_segments": {4096: 1},
             "chains": 1,
             "chain_words": 2,
+            "destination_words_by_initprot": {"0x3": 2},
             "page_split_terminal_words": 0,
             "max_words_per_chain": 2,
             "cache_level_words": {0: 1, 2: 1},
@@ -71,6 +72,15 @@ class OuterFixupTests(unittest.TestCase):
             "target_words": {"file_backed": 1, "other_cache": 1},
         })
         self.assertEqual(image, original)
+
+    def test_destination_protection_is_from_chain_segment_not_target(self):
+        image = fixture()
+        # The first word points into outer __TEXT, but both writes land in
+        # the independently tagged __DATA segment.
+        struct.pack_into("<I", image, 32 + 72 + 60, 5)
+        report = INSPECT(image, FIXUPS_FILE, FIXUPS_SIZE)
+        self.assertEqual(report["destination_words_by_initprot"], {"0x5": 2})
+        self.assertEqual(report["target_words"], {"file_backed": 1, "other_cache": 1})
 
     def test_chain_word_and_c_target_use_the_same_collection(self):
         harness = runpy.run_path(str(ROOT / "tests/x86_64/test-bootkc-planner-preflight.py"))

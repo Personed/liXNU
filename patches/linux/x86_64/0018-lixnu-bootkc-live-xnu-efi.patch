@@ -9,13 +9,45 @@ diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
 diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
 --- a/arch/x86/kernel/lixnu_bootkc_stage.h
 +++ b/arch/x86/kernel/lixnu_bootkc_stage.h
-@@ -22,2 +22,3 @@
+@@ -22,2 +22,4 @@
  #define LIXNU_BOOTKC_METADATA_PAGES 5
-+int __init lixnu_bootkc_invoke_efi(const void *view);
++int __init lixnu_bootkc_invoke_efi(const void *view, unsigned long image);
++bool __init lixnu_bootkc_rebased_digest_matches(const u8 *image, size_t size);
  int __init lixnu_bootkc_verify_metadata_alias(const void *view, phys_addr_t base);
 diff --git a/arch/x86/kernel/lixnu_bootkc_cooperative.c b/arch/x86/kernel/lixnu_bootkc_cooperative.c
 --- a/arch/x86/kernel/lixnu_bootkc_cooperative.c
 +++ b/arch/x86/kernel/lixnu_bootkc_cooperative.c
 @@ -124,0 +125,2 @@
 +	if (!err)
-+		err = lixnu_bootkc_invoke_efi(view.args);
++		err = lixnu_bootkc_invoke_efi(view.args, image_va);
+diff --git a/arch/x86/kernel/lixnu_bootkc_rebase.c b/arch/x86/kernel/lixnu_bootkc_rebase.c
+--- a/arch/x86/kernel/lixnu_bootkc_rebase.c
++++ b/arch/x86/kernel/lixnu_bootkc_rebase.c
+@@ -22,0 +23,10 @@
++bool __init lixnu_bootkc_rebased_digest_matches(const u8 *image, size_t size)
++{
++	u8 digest[SHA256_DIGEST_SIZE];
++
++	if (size != BOOTKC_SIZE)
++		return false;
++	sha256(image, size, digest);
++	return !memcmp(digest, rebased_digest, sizeof(digest));
++}
++
+@@ -95 +104,0 @@
+-	u8 digest[SHA256_DIGEST_SIZE];
+@@ -152,2 +161 @@
+-	sha256(mapped, size, digest);
+-	if (memcmp(digest, rebased_digest, sizeof(digest)))
++	if (!lixnu_bootkc_rebased_digest_matches(mapped, size))
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.c b/arch/x86/kernel/lixnu_bootkc_stage.c
+--- a/arch/x86/kernel/lixnu_bootkc_stage.c
++++ b/arch/x86/kernel/lixnu_bootkc_stage.c
+@@ -188,0 +189,7 @@
++	if (!stage->result) {
++		/* The direct map includes the three gaps absent from the fixed VA. */
++		if (lixnu_bootkc_rebased_digest_matches(image, size))
++			pr_info("LIXNU_BOOTKC_TAHOE_IMAGE digest=unchanged\n");
++		else
++			stage->result = -EBADMSG;
++	}

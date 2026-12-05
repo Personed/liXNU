@@ -64,7 +64,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0016-lixnu-bootkc-live-platform-tables.patch \
   patches/linux/x86_64/0017-lixnu-bootkc-live-metadata-alias.patch \
   patches/linux/x86_64/0018-lixnu-bootkc-live-xnu-efi.patch \
-  patches/linux/x86_64/0019-lixnu-bootkc-vstart-prefix.patch
+  patches/linux/x86_64/0019-lixnu-bootkc-vstart-prefix.patch \
+  patches/linux/x86_64/0020-lixnu-bootkc-adjust-macho.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -309,6 +310,40 @@ for Haswell TCG and
 `2efc836e61778bcb5d170bddcd9bf260fa9fbe0c05285db2406569de0e894ed4`
 for Ryzen nested KVM.
 
-The remaining `vstart` work includes final Mach-O adjustments and
+## Apply the Mach-O address adjustments
+
+The `0020-lixnu-bootkc-adjust-macho.patch` profile takes the original
+`vstart` address-adjustment path immediately after primary collection
+registration. Its branch bypasses the chained-fixup walk because
+Linux already verified all 401,600 primary rebases on the staged
+image. The probe lets the XNU routine update the outer and member
+headers and the member symbol tables, then returns before
+`PE_init_platform`.
+
+The permission pass makes the outer load commands, the headers of
+204 members, and the audited member symbol-table span writable and
+non-executable. The total is 1,220 pages. All other page classes and
+guard gaps are checked against the sealed layout. The modified
+collection reports a highest non-`__LINKEDIT` address of
+`0xffffff8005401000`.
+
+An independent userspace replay first verified the rebased digest,
+then adjusted 259,681 fields by the slide: 204 fileset addresses,
+1,451 segment addresses, 2,181 section addresses and 255,845 symbol
+values. The full expected adjusted SHA-256 is
+`111e35b9f8482def8a685ae0bf88eeb70ad01ec9b7990b61f50579dce947ee2f`.
+The VM probe restores the temporary code and saved XNU globals,
+checks that digest, then scrubs the image. The digest covers the
+relocated chain words as well as the adjusted addresses.
+
+Haswell-v1 TCG and Ryzen 5 4600G nested KVM both matched the adjusted
+digest, passed the same-vCPU Linux return check and powered off.
+Positive serial log SHA-256 values are
+`4f19df0afaa1d75a92bbb54496ce3be6a03e165de09205387e1cb52408ab6d3c`
+for Haswell TCG and
+`71f7ac60ea42c2df688507c7f2b1efc0508234a6f169f39c1ba4c35571ae649d`
+for Ryzen nested KVM.
+
+The remaining `vstart` path includes platform initialization and
 XNU-owned paging. Firmware runtime services and the outer BootKC
-entry also remain outside this test.
+entry are also untested in this profile.

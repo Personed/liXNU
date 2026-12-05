@@ -84,7 +84,8 @@ jobs:
             patches/linux/x86_64/0016-lixnu-bootkc-live-platform-tables.patch \
             patches/linux/x86_64/0017-lixnu-bootkc-live-metadata-alias.patch \
             patches/linux/x86_64/0018-lixnu-bootkc-live-xnu-efi.patch \
-            patches/linux/x86_64/0019-lixnu-bootkc-vstart-prefix.patch
+            patches/linux/x86_64/0019-lixnu-bootkc-vstart-prefix.patch \
+            patches/linux/x86_64/0020-lixnu-bootkc-adjust-macho.patch
       - name: Verify the reservation and lease in disposable VMs
         run: bash tests/x86_64/test-boot-reserve-vm.sh "$RUNNER_TEMP/linux-build" "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)"
       - name: Verify lease-backed BootKC staging in disposable VMs

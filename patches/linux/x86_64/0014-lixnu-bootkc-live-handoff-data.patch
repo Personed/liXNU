@@ -1,0 +1,139 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -68,6 +68,9 @@
+ obj-$(CONFIG_X86_64)	+= lixnu_bootkc_stage.o
+ obj-$(CONFIG_X86_64)	+= lixnu_bootkc_rebase.o
+ obj-$(CONFIG_X86_64)	+= lixnu_bootkc_permissions.o
++obj-$(CONFIG_X86_64)	+= lixnu_bootkc_handoff.o
++obj-$(CONFIG_X86_64)	+= x86_64_boot_args.o x86_64_boot_layout.o
++obj-$(CONFIG_X86_64)	+= x86_64_boot_memory_map.o
+ obj-$(CONFIG_X86_ESPFIX64)	+= espfix_64.o
+ obj-$(CONFIG_SYSFS)	+= ksysfs.o
+ obj-y			+= bootflag.o e820.o
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -13,0 +14,2 @@
++int __init lixnu_bootkc_build_handoff(void *backing, phys_addr_t lease_pa,
++				     size_t lease_size, size_t image_size);
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.c b/arch/x86/kernel/lixnu_bootkc_stage.c
+--- a/arch/x86/kernel/lixnu_bootkc_stage.c
++++ b/arch/x86/kernel/lixnu_bootkc_stage.c
+@@ -76 +76,4 @@
+-	unsigned long count = size >> PAGE_SHIFT, first_pfn = PHYS_PFN(lease->start);
++	const phys_addr_t image_pa = lease->start + SZ_1M;
++	unsigned long count = size >> PAGE_SHIFT;
++	unsigned long first_pfn = PHYS_PFN(image_pa);
++	unsigned long lease_pfn = PHYS_PFN(lease->start);
+@@ -79 +82 @@
+-	void *backing;
++	u8 *backing, *image;
+@@ -86 +89,2 @@
+-	    !IS_ALIGNED(size, PAGE_SIZE) || size > lease->size)
++	    !IS_ALIGNED(size, PAGE_SIZE) || size > lease->size - SZ_1M ||
++	    start != 0xffffff8000000000ULL + image_pa)
+@@ -91 +95 @@
+-		if (!pfn_valid(first_pfn + i) || !PageReserved(pfn_to_page(first_pfn + i)))
++		if (!pfn_valid(lease_pfn + i) || !PageReserved(pfn_to_page(lease_pfn + i)))
+@@ -105 +109,2 @@
+-	memcpy(backing, stage->image->data, size);
++	image = backing + SZ_1M;
++	memcpy(image, stage->image->data, size);
+@@ -119 +124 @@
+-									 (unsigned long)backing, size);
++									 (unsigned long)image, size);
+@@ -123,0 +129,3 @@
++	if (!stage->result)
++		stage->result = lixnu_bootkc_build_handoff(backing, lease->start,
++							  lease->size, size);
+@@ -128 +136 @@
+-	if (seal_attempted && lixnu_bootkc_restore_direct((unsigned long)backing, count))
++	if (seal_attempted && lixnu_bootkc_restore_direct((unsigned long)image, count))
+diff --git a/arch/x86/kernel/lixnu_bootkc_handoff.c b/arch/x86/kernel/lixnu_bootkc_handoff.c
+new file mode 100644
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_bootkc_handoff.c
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/mm.h>
++#include <linux/sizes.h>
++#include <linux/unaligned.h>
++#include "lixnu_bootkc_stage.h"
++#include "x86_64_boot_layout.h"
++#include "x86_64_boot_memory_map.h"
++
++#define BOOTSTRAP_BUDGET	0x203000UL
++#define PUBLIC_XNU_NKPT		500U
++
++/* Structurally valid root node for the public-source ADT validator. */
++struct bootkc_test_adt {
++	u32 properties;
++	u32 children;
++	char name[32];
++	u32 length;
++	char value[4];
++};
++
++int __init lixnu_bootkc_build_handoff(void *backing, phys_addr_t lease_pa,
++				     size_t lease_size, size_t image_size)
++{
++	struct xnu_x86_boot_args *args = backing;
++	struct xnu_x86_efi_memory_range *map = backing + PAGE_SIZE;
++	struct bootkc_test_adt *tree = backing + 2 * PAGE_SIZE;
++	const unsigned long map_size = XNU_X86_OWNED_EFI_MAP_ENTRIES * sizeof(*map);
++	const phys_addr_t image_pa = lease_pa + SZ_1M;
++	const phys_addr_t first_usable = image_pa + image_size + BOOTSTRAP_BUDGET;
++	const struct xnu_x86_boot_args_core core = {
++		.command_line = "",
++		.memory_map_pa = lease_pa + PAGE_SIZE,
++		.memory_map_size = map_size,
++		.memory_map_descriptor_size = sizeof(*map),
++		.memory_map_descriptor_version = XNU_X86_EFI_DESCRIPTOR_VERSION,
++		.device_tree_pa = lease_pa + 2 * PAGE_SIZE,
++		.device_tree_size = sizeof(*tree),
++		.kernel_pa = image_pa,
++		.kernel_size = image_size,
++		.boot_mem_start = lease_pa,
++		.boot_mem_size = lease_size,
++		.physical_memory_size = lease_size,
++	};
++	const struct xnu_x86_boot_layout layout = {
++		.carveout_pa = lease_pa,
++		.carveout_size = lease_size,
++		.boot_args_pa = lease_pa,
++		.bootstrap_bytes = BOOTSTRAP_BUDGET,
++		.hib_bytes = SZ_1M,
++		.idle_kernel_pt_pages = PUBLIC_XNU_NKPT,
++	};
++	int err;
++
++	BUILD_BUG_ON(sizeof(*args) != PAGE_SIZE);
++	BUILD_BUG_ON(sizeof(*tree) != 48);
++	err = xnu_x86_boot_args_build_core(args, &core);
++	if (err)
++		return err;
++	args->Revision = XNU_X86_BOOT_ARGS_MAX_REVISION;
++	args->kslide = SZ_32M;
++	args->KC_hdrs_vaddr = image_pa + SZ_1M;
++	if (get_unaligned_le32(backing + SZ_2M) != 0xfeedfacf)
++		return -ENOEXEC;
++	*tree = (struct bootkc_test_adt) {
++		.properties = 1,
++		.name = "name",
++		.length = 2,
++		.value = "/",
++	};
++	err = xnu_x86_boot_device_tree_validate(args, tree, sizeof(*tree));
++	if (!err)
++		err = xnu_x86_boot_memory_map_build_owned(args, &layout, map, map_size);
++	if (err)
++		return err;
++	if (map[0].Type != 0 || map[0].PhysicalStart != lease_pa ||
++	    map[1].Type != 7 || map[1].PhysicalStart != first_usable ||
++	    map[1].PhysicalStart + (map[1].NumberOfPages << PAGE_SHIFT) != lease_pa + lease_size)
++		return -EFAULT;
++	pr_info("LIXNU_BOOTKC_VA_HANDOFF args_pa=%pa image_pa=%pa first_usable=%pa efi_entries=2 adt=verified\n",
++		&lease_pa, &image_pa, &first_usable);
++	return 0;
++}

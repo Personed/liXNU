@@ -589,6 +589,37 @@ the XNU CPU cache and clock globals before verifying the BootKC digest.
 | Ryzen nested KVM | 3692934 | 999637 | `7a7b39e82c9f16c8f76690ae37b6bcec4da7452c40ff6757885df3ef0b516e20` |
 
 Both valid guests verified the adjusted BootKC digest, ran the
-same-vCPU Linux syscall and powered off. XNU exception delivery, entry
-from a user-mode syscall, firmware runtime services and execution via
-the outer BootKC entry remain pending.
+same-vCPU Linux syscall and powered off.
+
+### Trace early startup and order the STARTUP table
+
+The next pass records `i386_init` and `kernel_startup_bootstrap`
+through the original trace routine. The test verifies both event
+payloads and their increasing XNU nanotime timestamps. It skips the
+optional Intel performance trace and leaves machine-check setup under
+Linux control during hosted execution.
+
+At `0xffffff8002ba81f3`, the original startup routine sorts 3,274
+records. The probe verifies subsystem and rank order and compares a
+canonical digest of the full records before and after the native sort.
+This detects missing, duplicated or altered entries even when the sort
+reorders ties. The startup routine returns at the test checkpoint before
+static-if and startup callbacks. The enclosing `i386_init` checkpoint
+at `0xffffff8002bb16d2` returns to Linux.
+
+Linux retains the sealed permissions on the fixed BootKC mapping.
+Teardown restores the table and trace data from the verified staging
+image after removing that mapping, then verifies the adjusted BootKC
+digest.
+
+Both VM profiles verified the startup stage, ran the same-vCPU Linux
+syscall after return, and powered off. The positive serial log SHA-256
+values are
+`b0de3b53a3516f968f000fdd321b29ad59836363d16e2ade20cc3d451ffec270`
+for Haswell TCG and
+`532f37ce59ab8ac835fd61dad78240980659d010d29c4f34657fb5c7375f6c4b`
+for Ryzen nested KVM.
+
+Startup callback execution, XNU exception delivery, entry from a
+user-mode syscall, firmware runtime services and execution via the
+outer BootKC entry remain pending.

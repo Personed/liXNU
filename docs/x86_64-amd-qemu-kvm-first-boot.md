@@ -24,7 +24,7 @@ that target.
   revision lists families 15h, 16h, 17h, and 19h; meeting the feature floor
   alone does not establish AMD patch support for another family.
 - QEMU 10 or newer, `qemu-img`, OVMF 4 MiB firmware, `flock`, `sgdisk` from
-  `gdisk`, and `mtools` (`mformat`, `mmd`, `mcopy`, and `mdir`).
+  `gdisk`, and `mtools` (`mformat`, `mmd`, `mcopy`, `mdir`, and `mtype`).
 - A graphical Linux session for the default GTK display. `QEMU_DISPLAY=sdl` can
   select SDL when that backend is installed.
 - This launcher profile uses basic virtual VGA without 3D acceleration or a
@@ -232,8 +232,13 @@ files.
 ```
 
 The first disk is a sparse 4 GiB GPT/FAT32 UEFI boot source with OpenCore and
-the Recovery image. The second disk is a new writable 100 GiB installation
-target. The launcher creates a persistent overlay for the boot source, but
+the Recovery image. Before publishing the disk, the packager reads the
+recovery files from the temporary FAT image and compares every DMG chunk to
+its SHA-256 digest in the chunklist. The pinned `macrecovery.py` download step
+verifies the Apple signature on the chunklist.
+
+The second disk is a new writable 100 GiB installation target. The launcher
+creates a persistent overlay for the boot source, but
 writes directly to `INSTALL_DISK`; always point it at a new, disposable qcow2
 file. Both output images are private to the current user (mode `0600`): the
 recovery disk contains the generated SMBIOS config, and the install target may

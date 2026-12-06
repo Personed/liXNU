@@ -89,7 +89,8 @@ jobs:
             patches/linux/x86_64/0021-lixnu-bootkc-initial-tables.patch \
             patches/linux/x86_64/0022-lixnu-bootkc-physmap.patch \
             patches/linux/x86_64/0023-lixnu-bootkc-live-cr3.patch \
-            patches/linux/x86_64/0024-lixnu-bootkc-resume-vstart.patch
+            patches/linux/x86_64/0024-lixnu-bootkc-resume-vstart.patch \
+            patches/linux/x86_64/0025-lixnu-bootkc-activate-cpu.patch
       - name: Verify the reservation and lease in disposable VMs
         run: bash tests/x86_64/test-boot-reserve-vm.sh "$RUNNER_TEMP/linux-build" "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" "$(command -v busybox)"
       - name: Verify lease-backed BootKC staging in disposable VMs

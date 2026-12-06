@@ -20,10 +20,93 @@ struct bootkc_cr3_sample {
 	u64 fault_addr;
 };
 
+/* Fixed layout shared with lixnu_bootkc_activate_cpu in bootkc_cr3_sample.S. */
+struct bootkc_desc_switch {
+	struct desc_ptr linux_idt;
+	struct desc_ptr linux_gdt;
+	struct desc_ptr restore_gdt;
+	u16 linux_tr;
+	u16 linux_ldt;
+	u64 linux_gs;
+	u64 linux_kernel_gs;
+	u64 xnu_gs;
+	u64 xnu_kernel_gs;
+	struct desc_ptr xnu_idt;
+	struct desc_ptr xnu_gdt;
+	u16 xnu_tr;
+	u16 xnu_ldt;
+};
+
 void lixnu_bootkc_cr3_sample(unsigned long root, unsigned long physmap,
 			     unsigned long hib, unsigned long fault,
 			     struct bootkc_cr3_sample *sample);
 unsigned long lixnu_bootkc_resume_vstart(unsigned long entry);
+unsigned long lixnu_bootkc_activate_cpu(unsigned long root, unsigned long cpu,
+				      unsigned long entry, struct bootkc_desc_switch *state);
+
+int __init lixnu_bootkc_activate_descriptors(unsigned long root, unsigned long cpu,
+					    unsigned long entry, unsigned long gdt,
+					    unsigned long idt)
+{
+	struct desc_struct shadow[GDT_ENTRIES];
+	struct bootkc_desc_switch state = {};
+	tss_desc *tss = (void *)&shadow[GDT_ENTRY_TSS];
+	u64 gs, kernel_gs;
+	u16 ldt;
+
+	static_assert(offsetof(struct bootkc_desc_switch, linux_idt) == 0);
+	static_assert(offsetof(struct bootkc_desc_switch, linux_gdt) == 10);
+	static_assert(offsetof(struct bootkc_desc_switch, restore_gdt) == 20);
+	static_assert(offsetof(struct bootkc_desc_switch, linux_tr) == 30);
+	static_assert(offsetof(struct bootkc_desc_switch, linux_ldt) == 32);
+	static_assert(offsetof(struct bootkc_desc_switch, linux_gs) == 40);
+	static_assert(offsetof(struct bootkc_desc_switch, linux_kernel_gs) == 48);
+	static_assert(offsetof(struct bootkc_desc_switch, xnu_gs) == 56);
+	static_assert(offsetof(struct bootkc_desc_switch, xnu_kernel_gs) == 64);
+	static_assert(offsetof(struct bootkc_desc_switch, xnu_idt) == 72);
+	static_assert(offsetof(struct bootkc_desc_switch, xnu_gdt) == 82);
+	static_assert(offsetof(struct bootkc_desc_switch, xnu_tr) == 92);
+	static_assert(offsetof(struct bootkc_desc_switch, xnu_ldt) == 94);
+
+	if (!irqs_disabled())
+		return -EOPNOTSUPP;
+	store_idt(&state.linux_idt);
+	native_store_gdt(&state.linux_gdt);
+	state.linux_tr = native_store_tr();
+	asm volatile("sldt %0" : "=m" (state.linux_ldt));
+	if (state.linux_gdt.size != sizeof(shadow) - 1 ||
+	    state.linux_tr != GDT_ENTRY_TSS * sizeof(shadow[0]) || state.linux_ldt)
+		return -EOPNOTSUPP;
+	memcpy(shadow, (const void *)state.linux_gdt.address, sizeof(shadow));
+	if (!tss->p || tss->type != 0xb)
+		return -EBADMSG;
+	tss->type = 9;
+	state.restore_gdt.size = state.linux_gdt.size;
+	state.restore_gdt.address = (unsigned long)shadow;
+	rdmsrl(MSR_GS_BASE, state.linux_gs);
+	rdmsrl(MSR_KERNEL_GS_BASE, state.linux_kernel_gs);
+
+	if (lixnu_bootkc_activate_cpu(root, cpu, entry, &state) != root)
+		return -EIO;
+	rdmsrl(MSR_GS_BASE, gs);
+	rdmsrl(MSR_KERNEL_GS_BASE, kernel_gs);
+	asm volatile("sldt %0" : "=m" (ldt));
+	if (gs != state.linux_gs || kernel_gs != state.linux_kernel_gs ||
+	    ldt != state.linux_ldt ||
+	    memcmp(shadow, (const void *)state.linux_gdt.address, sizeof(shadow)))
+		return -EIO;
+	if (state.xnu_idt.address != idt || state.xnu_idt.size != 0x1000 ||
+	    state.xnu_gdt.address != gdt || state.xnu_gdt.size != 0x97 ||
+	    state.xnu_ldt != 0x30 || state.xnu_tr != 0x40 ||
+	    state.xnu_gs != cpu || state.xnu_kernel_gs != cpu) {
+		pr_info("LIXNU_BOOTKC_DESC_LOAD_REFUSED idt=%#lx:%#x gdt=%#lx:%#x ldt=%#x tr=%#x gs=%#llx kernel_gs=%#llx\n",
+			state.xnu_idt.address, state.xnu_idt.size, state.xnu_gdt.address,
+			state.xnu_gdt.size, state.xnu_ldt, state.xnu_tr, state.xnu_gs,
+			state.xnu_kernel_gs);
+		return -EBADMSG;
+	}
+	return 0;
+}
 
 static bool __init inherited_address(unsigned long va, const unsigned long *top,
 				     const unsigned long *kernel)
@@ -68,7 +151,9 @@ static bool __init linux_bridge_ready(const unsigned long *top, const unsigned l
 	       inherited_address((unsigned long)lixnu_bootkc_resume_vstart, top, kernel) &&
 	       inherited_address((unsigned long)lixnu_bootkc_resume_vstart + 63, top, kernel) &&
 	       inherited_address((unsigned long)lixnu_bootkc_cr3_sample, top, kernel) &&
-	       inherited_address((unsigned long)lixnu_bootkc_cr3_sample + 127, top, kernel);
+	       inherited_address((unsigned long)lixnu_bootkc_cr3_sample + 127, top, kernel) &&
+	       inherited_address((unsigned long)lixnu_bootkc_activate_cpu, top, kernel) &&
+	       inherited_address((unsigned long)lixnu_bootkc_activate_cpu + 255, top, kernel);
 }
 
 static bool __init linux_alias_present(unsigned long addr)
@@ -81,7 +166,8 @@ static bool __init linux_alias_present(unsigned long addr)
 
 int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physmap_va,
 				unsigned long hib_va, unsigned long fault_va,
-				u64 args_word, u64 hib_word, unsigned long tail)
+				u64 args_word, u64 hib_word, unsigned long tail,
+				int (*activate_bsp)(unsigned long root, unsigned long hib))
 {
 	const unsigned int last = PTRS_PER_PGD - 1;
 	const unsigned long unsupported = X86_CR4_PCIDE | X86_CR4_LA57;
@@ -138,6 +224,8 @@ int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physma
 	    sample.physmap_word == args_word && sample.hib_word == hib_word &&
 	    sample.fault_root == xnu_root_pa && sample.fault_addr == fault_va)
 		observed_tail_root = lixnu_bootkc_resume_vstart(tail);
+	if (observed_tail_root == xnu_root_pa && __read_cr3() == linux_root_value)
+		err = activate_bsp(xnu_root_pa, hib_va);
 	write_cr2(linux_cr2);
 	store_idt(&idt_after);
 	native_store_gdt(&gdt_after);

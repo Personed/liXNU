@@ -26,6 +26,7 @@
 #define VSTART_SAVE_STUB	0x3c6ae6
 #define VSTART_RESUME_CR3	0x3c7581
 #define VSTART_CPU_DESC_INIT	0x3ba080
+#define VSTART_CPU_DESC_LOAD	0x3babe0
 #define VSTART_STOP_CPU_DESC	0x3c75d2
 #define VSTART_NO_FILESET	0x3c69b8
 #define VSTART_OUTER_HEADER	0x100000
@@ -191,6 +192,7 @@ struct vstart_platform_state {
 /* The write set of the original vstart tail and cpu_desc_init BSP branch. */
 static struct bsp_snapshot {
 	u64 cpu0;
+	u64 cpu_self;
 	u8 master_ptr[0x20];
 	u8 cpu[0x70];
 	u64 ncpus_lock;
@@ -208,6 +210,7 @@ static const struct {
 	unsigned int size;
 } bsp_writes[] __initconst = {
 	BSP_WRITE(VSTART_CPU0_PTR, cpu0),
+	BSP_WRITE(VSTART_MASTER_CPU, cpu_self),
 	BSP_WRITE(VSTART_MASTER_PTR, master_ptr),
 	BSP_WRITE(VSTART_MASTER_CPU + 0x250, cpu),
 	BSP_WRITE(VSTART_NCPUS_LOCK, ncpus_lock),
@@ -464,37 +467,61 @@ static bool __init bsp_descriptors_match(unsigned long image, u64 hib_base)
 	return true;
 }
 
+static int __init activate_bsp(unsigned long root, unsigned long hib)
+{
+	const unsigned long image = VSTART_IMAGE_VA;
+	const u64 *gdt = (void *)(image + VSTART_MASTER_GDT);
+	const u64 *first_avail = (void *)(image + VSTART_FIRST_AVAIL);
+	int err;
+
+	if (READ_ONCE(*first_avail) != BOOTPT_NEXT_FREE || !bsp_descriptors_match(image, hib))
+		return -EBADMSG;
+	err = lixnu_bootkc_activate_descriptors(root, image + VSTART_MASTER_CPU,
+					      image + VSTART_CPU_DESC_LOAD,
+					      hib + VSTART_MASTER_GDT, hib + VSTART_HIB_VECTORS);
+	if (err)
+		return err;
+	/* LTR writes back the busy TSS type through the guest's GDT alias. */
+	if (!bsp_descriptor_matches(gdt + 8, hib + VSTART_MASTER_TSS, 0x8b, 0x67))
+		return -EBADMSG;
+	return 0;
+}
+
 static int __init resume_bsp(unsigned long image, phys_addr_t args, u64 physmap, u64 hib,
 			     u64 args_word, u64 *first_avail, u64 *observed_first_avail)
 {
 	u64 *cpu0 = (void *)(image + VSTART_CPU0_PTR);
 	u64 *master = (void *)(image + VSTART_MASTER_PTR);
+	u64 *self = (void *)(image + VSTART_MASTER_CPU);
 	const u64 *hib_bounds = (void *)(image + VSTART_HIB_BOUNDS);
 	u64 master_cpu = image + VSTART_MASTER_CPU;
 	unsigned int i;
 	int err;
 
-	if (!vstart_page_access(image + VSTART_CPU_DESC_INIT, _PAGE_PRESENT))
+	if (!vstart_page_access(image + VSTART_CPU_DESC_INIT, _PAGE_PRESENT) ||
+	    !vstart_page_access(image + VSTART_CPU_DESC_LOAD, _PAGE_PRESENT))
 		return -EACCES;
 	for (i = 0; i < ARRAY_SIZE(bsp_writes); i++)
 		if (!vstart_page_access(image + bsp_writes[i].image_offset, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX))
 			return -EACCES;
-	if (READ_ONCE(*cpu0) != master_cpu - VSTART_SLIDE || READ_ONCE(*master) != *cpu0 ||
+	if (READ_ONCE(*cpu0) != master_cpu - VSTART_SLIDE ||
+	    READ_ONCE(*master) != *cpu0 || READ_ONCE(*self) != *cpu0 ||
+	    get_unaligned_le32((void *)(master_cpu + 0x20)) ||
 	    get_unaligned_le64((void *)(master_cpu + 0x250)) ||
 	    hib_bounds[0] != hib || hib_bounds[1] != hib + HIB_PAGES * PAGE_SIZE ||
 	    hib_bounds[2] != hib - image)
 		return -EBADMSG;
 
 	snapshot_bsp(image, false);
-	/* Mach-O header adjustment leaves these two bootstrap pointers unslid. */
+	/* Header adjustment leaves these bootstrap and GS self pointers unslid. */
 	WRITE_ONCE(*cpu0, master_cpu);
 	WRITE_ONCE(*master, master_cpu);
+	WRITE_ONCE(*self, master_cpu);
 	err = lixnu_bootkc_load_cr3(BOOTPT_PHYS + BOOTPT_PML4, physmap + args,
 				   hib, hib + HIB_PAGES * PAGE_SIZE, args_word,
-				   get_unaligned_le64((void *)image), image + VSTART_RESUME_CR3);
+				   get_unaligned_le64((void *)image), image + VSTART_RESUME_CR3,
+				   activate_bsp);
 	*observed_first_avail = READ_ONCE(*first_avail);
-	if (!err && (*observed_first_avail != BOOTPT_NEXT_FREE || !bsp_descriptors_match(image, hib)))
-		err = -EBADMSG;
 	snapshot_bsp(image, true);
 	return err;
 }
@@ -662,5 +689,8 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	if (!err)
 		pr_info("LIXNU_BOOTKC_VSTART_RESUMED entry=%#lx first_avail=%#llx bsp_descriptors=verified checkpoint=%#lx\n",
 			image + VSTART_RESUME_CR3, observed_first_avail, image + VSTART_STOP_CPU_DESC);
+	if (!err)
+		pr_info("LIXNU_BOOTKC_DESC_ACTIVE entry=%#lx idt_gdt_ldt_tr=verified gs_bases=verified tss_busy=verified linux=restored\n",
+			image + VSTART_CPU_DESC_LOAD);
 	return err;
 }

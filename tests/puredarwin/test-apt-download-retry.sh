@@ -78,4 +78,15 @@ test "$status" -eq 2
 test ! -e "$APT_CALLS_FILE"
 test "$(<keep.deb)" = 'previous download'
 test "$(<keep.deb.partial)" = 'previous partial'
+
+mkdir "$STAGE/locked-staging"
+(
+  cd "$STAGE/locked-staging"
+  exec 9<.
+  flock -n 9
+  status=0
+  bash "$HELPER" package-a=1 || status=$?
+  test "$status" -eq 2
+  test ! -e "$APT_CALLS_FILE"
+)
 echo "pinned APT package download retry fixtures passed"

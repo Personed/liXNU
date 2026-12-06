@@ -45,6 +45,7 @@ LINUX_CPU_FIELDS = {
     "features",
 }
 
+LINUX_DISTRIBUTION_PATHS = ("/etc/os-release", "/usr/lib/os-release")
 LINUX_DISTRIBUTION_FIELDS = {
     "ID": "id",
     "ID_LIKE": "id_like",
@@ -244,30 +245,40 @@ def linux_kernel_config_facts(release, proc_config_path="/proc/config.gz", boot_
     return {"status": "unavailable", "source": None, "sha256": None}
 
 
-def linux_distribution_facts(path="/etc/os-release"):
+def linux_distribution_facts(path=None):
     """Read descriptive distribution fields without sourcing the shell file."""
     fields = {output_name: None for output_name in LINUX_DISTRIBUTION_FIELDS.values()}
-    try:
-        with open(path, encoding="utf-8") as os_release:
-            for line in os_release:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                key, separator, encoded_value = line.partition("=")
-                if not separator or key not in LINUX_DISTRIBUTION_FIELDS:
-                    continue
-                try:
-                    tokens = shlex.split(encoded_value, comments=False, posix=True)
-                except ValueError:
-                    continue
-                fields[LINUX_DISTRIBUTION_FIELDS[key]] = " ".join(tokens)
-    except (OSError, UnicodeError):
-        return {"status": "unavailable", "source": None, **fields}
+    unavailable = {"status": "unavailable", "source": None, **fields}
+    paths = LINUX_DISTRIBUTION_PATHS if path is None else (path,)
+    for source in paths:
+        try:
+            with open(source, encoding="utf-8") as os_release:
+                lines = os_release.readlines()
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeError):
+            return unavailable
+        break
+    else:
+        return unavailable
+
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, encoded_value = line.partition("=")
+        if not separator or key not in LINUX_DISTRIBUTION_FIELDS:
+            continue
+        try:
+            tokens = shlex.split(encoded_value, comments=False, posix=True)
+        except ValueError:
+            continue
+        fields[LINUX_DISTRIBUTION_FIELDS[key]] = " ".join(tokens)
 
     available = any(value not in (None, "") for value in fields.values())
     return {
         "status": "available" if available else "unavailable",
-        "source": path if available else None,
+        "source": source if available else None,
         **fields,
     }
 

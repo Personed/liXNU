@@ -60,7 +60,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0012-lixnu-bootkc-live-rebases.patch \
   patches/linux/x86_64/0013-lixnu-bootkc-live-segment-permissions.patch \
   patches/linux/x86_64/0014-lixnu-bootkc-live-handoff-data.patch \
-  patches/linux/x86_64/0015-lixnu-bootkc-cooperative-reader.patch
+  patches/linux/x86_64/0015-lixnu-bootkc-cooperative-reader.patch \
+  patches/linux/x86_64/0016-lixnu-bootkc-live-platform-tables.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -123,9 +124,9 @@ test checks those addresses and the tree's structural validity. The
 negative tests cover the absent lease, a different physical placement,
 and corrupt firmware.
 
-The test executes no BootKC instructions. Platform EFI and device-tree
-data, the cooperative XNU entry, and permission transitions during
-bootstrap remain unverified.
+The test executes no BootKC instructions. Complete platform data,
+the cooperative XNU entry, and permission transitions during bootstrap
+remain unverified.
 
 ## Call the bounded cooperative reader
 
@@ -152,3 +153,28 @@ syscall there, and powered off. The positive serial log digests are
 `3c0b10005ba3b6ebbe34aba9219e941ed18a3ef5b2bb4f378daf7192f8af12a7` for TCG
 and `a934e43657e328372362f97f068400d662ed43edb8d0b4c8451b1281ee13792c` for
 nested KVM. The three negative boots also passed in each profile.
+
+## Describe guest ACPI topology through EFI
+
+The `0016-lixnu-bootkc-live-platform-tables.patch` sets
+`boot_args.efiSystemTable` to the lease-owned EFI64 table at
+`0x02003000`. It adds one ACPI 2 GUID entry and an owned RSDP, RSDT and
+XSDT. Both ACPI root tables point to the validated copy of the running
+guest's MADT at `0x02004000`. The adapter follows the physical table
+addresses within the lease, verifies the EFI CRC and ACPI checksums,
+and counts enabled CPUs in the copied MADT. The harness expects two
+enabled CPUs for each tested QEMU profile.
+
+The table has no runtime or boot-service pointers. The MADT records APIC
+topology and addresses. This fixture grants no access to the described
+controllers and supplies no FADT, DSDT or AML. [Public XNU EFI and ACPI lookup](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/i386/AT386/model_dep.c#L1795-L1906)
+
+Both local QEMU guests verified the EFI CRC, the ACPI checksums and two
+enabled CPUs through the copied MADT, then completed the cooperative
+reader, cleanup and normal shutdown. Positive serial log SHA-256:
+`1b44f93353479ee6e6c78bff8448b56f855a0659b7ebeb3929dc0c05cbe24f68` for
+Haswell TCG and
+`359b12ce4bc1c16c99ae2174d2da5fbef713a52bb8c5edd32199cf56c34c6c71` for
+Ryzen nested KVM. This validator reads the tables through Linux's
+direct map. The XNU bootstrap high alias for the metadata prefix still
+needs to be established before running the XNU consumer.

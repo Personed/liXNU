@@ -1,0 +1,227 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -74,0 +75 @@
++obj-$(CONFIG_X86_64)	+= lixnu_bootkc_platform.o
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -18,0 +19,2 @@
++int __init lixnu_bootkc_build_platform(void *backing, phys_addr_t lease_pa,
++				      size_t lease_size);
+diff --git a/arch/x86/kernel/lixnu_bootkc_handoff.c b/arch/x86/kernel/lixnu_bootkc_handoff.c
+--- a/arch/x86/kernel/lixnu_bootkc_handoff.c
++++ b/arch/x86/kernel/lixnu_bootkc_handoff.c
+@@ -78,0 +79,3 @@
++	err = lixnu_bootkc_build_platform(backing, lease_pa, lease_size);
++	if (err)
++		return err;
+diff --git a/arch/x86/kernel/lixnu_bootkc_platform.c b/arch/x86/kernel/lixnu_bootkc_platform.c
+new file mode 100644
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_bootkc_platform.c
+@@ -0,0 +1,204 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Read-only platform description for the disposable hosted-XNU test. */
++#include <linux/acpi.h>
++#include <linux/crc32.h>
++#include <linux/efi.h>
++#include <linux/mm.h>
++#include "lixnu_bootkc_stage.h"
++#include "x86_64_boot_args.h"
++
++struct bootkc_xsdt {
++	struct acpi_table_header header;
++	u64 table;
++} __packed;
++
++struct bootkc_rsdt {
++	struct acpi_table_header header;
++	u32 table;
++} __packed;
++
++struct bootkc_platform {
++	efi_system_table_64_t system;
++	efi_config_table_64_t config;
++	struct acpi_table_rsdp rsdp;
++	struct bootkc_xsdt xsdt;
++	struct bootkc_rsdt rsdt;
++};
++
++static u8 __init sum_bytes(const void *data, size_t length)
++{
++	const u8 *bytes = data;
++	u8 sum = 0;
++
++	while (length--)
++		sum += *bytes++;
++	return sum;
++}
++
++static u32 __init system_crc(const efi_system_table_64_t *system)
++{
++	efi_system_table_64_t copy = *system;
++
++	copy.hdr.crc32 = 0;
++	return crc32_le(~0U, (const u8 *)&copy, sizeof(copy)) ^ ~0U;
++}
++
++static int __init count_enabled_cpus(const struct acpi_table_header *header)
++{
++	const u8 *entry = (const u8 *)header + sizeof(struct acpi_table_madt);
++	const u8 *end = (const u8 *)header + header->length;
++	int count = 0;
++
++	while (entry < end) {
++		const struct acpi_subtable_header *sub = (const void *)entry;
++
++		if (end - entry < sizeof(*sub) || sub->length < sizeof(*sub) ||
++		    sub->length > end - entry)
++			return -EBADMSG;
++		if (sub->type == ACPI_MADT_TYPE_LOCAL_APIC) {
++			const struct acpi_madt_local_apic *cpu = (const void *)sub;
++
++			if (sub->length < sizeof(*cpu))
++				return -EBADMSG;
++			count += !!(cpu->lapic_flags & ACPI_MADT_ENABLED);
++		} else if (sub->type == ACPI_MADT_TYPE_LOCAL_X2APIC) {
++			const struct acpi_madt_local_x2apic *cpu = (const void *)sub;
++
++			if (sub->length < sizeof(*cpu))
++				return -EBADMSG;
++			count += !!(cpu->lapic_flags & ACPI_MADT_ENABLED);
++		}
++		entry += sub->length;
++	}
++	return count ? count : -ENODEV;
++}
++
++static int __init copy_guest_madt(struct acpi_table_header *copy)
++{
++	struct acpi_table_header *madt;
++	int cpus = -EBADMSG;
++
++	if (ACPI_FAILURE(acpi_get_table(ACPI_SIG_MADT, 0, &madt)))
++		return -ENODEV;
++	if (!memcmp(madt->signature, ACPI_SIG_MADT, sizeof(madt->signature)) &&
++	    madt->length >= sizeof(struct acpi_table_madt) &&
++	    madt->length <= PAGE_SIZE && !sum_bytes(madt, madt->length)) {
++		memcpy(copy, madt, madt->length);
++		cpus = count_enabled_cpus(copy);
++	}
++	acpi_put_table(madt);
++	return cpus;
++}
++
++static const void *__init owned_view(const void *backing, phys_addr_t base,
++				     size_t size, u64 address, size_t bytes)
++{
++	if (address < base || bytes > size || address - base > size - bytes)
++		return NULL;
++	return backing + (address - base);
++}
++
++static int __init verify_platform(const void *backing, phys_addr_t base,
++				  size_t size, phys_addr_t efi_pa)
++{
++	const efi_guid_t acpi_guid = ACPI_20_TABLE_GUID;
++	const efi_system_table_64_t *system;
++	const efi_config_table_64_t *config;
++	const struct acpi_table_rsdp *rsdp;
++	const struct bootkc_xsdt *xsdt;
++	const struct bootkc_rsdt *rsdt;
++	const struct acpi_table_header *madt;
++
++	system = owned_view(backing, base, size, efi_pa, sizeof(*system));
++	if (!system || system->hdr.signature != EFI_SYSTEM_TABLE_SIGNATURE ||
++	    system->hdr.headersize != sizeof(*system) || system->nr_tables != 1 ||
++	    system->runtime || system->boottime || system_crc(system) != system->hdr.crc32)
++		return -EBADMSG;
++	config = owned_view(backing, base, size, system->tables, sizeof(*config));
++	if (!config || efi_guidcmp(config->guid, acpi_guid))
++		return -EBADMSG;
++	rsdp = owned_view(backing, base, size, config->table, sizeof(*rsdp));
++	if (!rsdp || memcmp(rsdp->signature, ACPI_SIG_RSDP, sizeof(rsdp->signature)) ||
++	    rsdp->revision != 2 || rsdp->length != sizeof(*rsdp) ||
++	    sum_bytes(rsdp, ACPI_RSDP_CHECKSUM_LENGTH) || sum_bytes(rsdp, sizeof(*rsdp)))
++		return -EBADMSG;
++	xsdt = owned_view(backing, base, size, rsdp->xsdt_physical_address, sizeof(*xsdt));
++	rsdt = owned_view(backing, base, size, rsdp->rsdt_physical_address, sizeof(*rsdt));
++	if (!xsdt || !rsdt || memcmp(xsdt->header.signature, ACPI_SIG_XSDT, 4) ||
++	    memcmp(rsdt->header.signature, ACPI_SIG_RSDT, 4) ||
++	    xsdt->header.length != sizeof(*xsdt) || rsdt->header.length != sizeof(*rsdt) ||
++	    sum_bytes(xsdt, sizeof(*xsdt)) || sum_bytes(rsdt, sizeof(*rsdt)) ||
++	    xsdt->table != rsdt->table)
++		return -EBADMSG;
++	madt = owned_view(backing, base, size, xsdt->table, sizeof(*madt));
++	if (!madt || memcmp(madt->signature, ACPI_SIG_MADT, 4) ||
++	    madt->length < sizeof(struct acpi_table_madt) || madt->length > PAGE_SIZE ||
++	    !owned_view(backing, base, size, xsdt->table, madt->length) ||
++	    sum_bytes(madt, madt->length))
++		return -EBADMSG;
++	return count_enabled_cpus(madt);
++}
++
++int __init lixnu_bootkc_build_platform(void *backing, phys_addr_t lease_pa,
++				      size_t lease_size)
++{
++	struct xnu_x86_boot_args *args = backing;
++	struct bootkc_platform *platform = backing + 3 * PAGE_SIZE;
++	struct acpi_table_header *madt = backing + 4 * PAGE_SIZE;
++	phys_addr_t efi_pa = lease_pa + 3 * PAGE_SIZE;
++	phys_addr_t madt_pa = lease_pa + 4 * PAGE_SIZE;
++	efi_system_table_64_t *system = &platform->system;
++	struct acpi_table_rsdp *rsdp = &platform->rsdp;
++	int cpus;
++
++	BUILD_BUG_ON(sizeof(*platform) > PAGE_SIZE);
++	BUILD_BUG_ON(sizeof(*system) != 120);
++	BUILD_BUG_ON(offsetof(efi_system_table_64_t, runtime) != 88);
++	BUILD_BUG_ON(offsetof(efi_system_table_64_t, tables) != 112);
++	BUILD_BUG_ON(sizeof(efi_config_table_64_t) != 24);
++	if (lease_size < 5 * PAGE_SIZE || madt_pa > U32_MAX - PAGE_SIZE + 1)
++		return -ERANGE;
++
++	cpus = copy_guest_madt(madt);
++	if (cpus < 0)
++		return cpus;
++	memset(platform, 0, sizeof(*platform));
++	platform->xsdt.header = *madt;
++	memcpy(platform->xsdt.header.signature, ACPI_SIG_XSDT, 4);
++	platform->xsdt.header.length = sizeof(platform->xsdt);
++	platform->xsdt.header.revision = 1;
++	platform->xsdt.header.checksum = 0;
++	platform->xsdt.table = madt_pa;
++	platform->xsdt.header.checksum = -sum_bytes(&platform->xsdt, sizeof(platform->xsdt));
++
++	platform->rsdt.header = platform->xsdt.header;
++	memcpy(platform->rsdt.header.signature, ACPI_SIG_RSDT, 4);
++	platform->rsdt.header.length = sizeof(platform->rsdt);
++	platform->rsdt.header.checksum = 0;
++	platform->rsdt.table = madt_pa;
++	platform->rsdt.header.checksum = -sum_bytes(&platform->rsdt, sizeof(platform->rsdt));
++
++	memcpy(rsdp->signature, ACPI_SIG_RSDP, sizeof(rsdp->signature));
++	memcpy(rsdp->oem_id, madt->oem_id, sizeof(rsdp->oem_id));
++	rsdp->revision = 2;
++	rsdp->length = sizeof(*rsdp);
++	rsdp->rsdt_physical_address = efi_pa + offsetof(struct bootkc_platform, rsdt);
++	rsdp->xsdt_physical_address = efi_pa + offsetof(struct bootkc_platform, xsdt);
++	rsdp->checksum = -sum_bytes(rsdp, ACPI_RSDP_CHECKSUM_LENGTH);
++	rsdp->extended_checksum = -sum_bytes(rsdp, sizeof(*rsdp));
++
++	platform->config.guid = ACPI_20_TABLE_GUID;
++	platform->config.table = efi_pa + offsetof(struct bootkc_platform, rsdp);
++	system->hdr.signature = EFI_SYSTEM_TABLE_SIGNATURE;
++	system->hdr.revision = EFI_2_00_SYSTEM_TABLE_REVISION;
++	system->hdr.headersize = sizeof(*system);
++	system->nr_tables = 1;
++	system->tables = efi_pa + offsetof(struct bootkc_platform, config);
++	system->hdr.crc32 = system_crc(system);
++	if (verify_platform(backing, lease_pa, lease_size, efi_pa) != cpus)
++		return -EBADMSG;
++	args->efiSystemTable = efi_pa;
++	pr_info("LIXNU_BOOTKC_PLATFORM efi_pa=%pa acpi_tables=1 madt_cpus=%d crc=verified runtime=absent\n",
++		&efi_pa, cpus);
++	return 0;
++}

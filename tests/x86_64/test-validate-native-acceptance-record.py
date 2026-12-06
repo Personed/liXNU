@@ -114,6 +114,7 @@ class NativeAcceptanceRecordValidatorTests(unittest.TestCase):
         contents = b"\0" * (1024 * 1024) + b"synthetic acceptance evidence\n"
         digest = hashlib.sha256(contents).hexdigest().upper()
         local_uri = "logs/host profile.tsv"
+        colon_path = "boot:serial.log"
         external_uri = "https://private.example/run-evidence"
         record["host_profiles"]["before_artifact"].update(uri=local_uri, sha256=digest)
         record["build_artifacts"]["fki"].update(artifact_uri=local_uri, artifact_sha256=digest)
@@ -129,7 +130,7 @@ class NativeAcceptanceRecordValidatorTests(unittest.TestCase):
         )
         record["stages"]["preflight"]["evidence"] = [
             {"kind": "stage_log", "uri": uri, "sha256": digest, "description": "fixture"}
-            for uri in (local_uri, external_uri)
+            for uri in (local_uri, colon_path, external_uri)
         ]
 
         with tempfile.TemporaryDirectory() as directory:
@@ -137,11 +138,12 @@ class NativeAcceptanceRecordValidatorTests(unittest.TestCase):
             evidence = root / local_uri
             evidence.parent.mkdir()
             evidence.write_bytes(contents)
+            (root / colon_path).write_bytes(contents)
             result = self.run_validator(record, evidence_root=root)
             self.assertEqual(evidence.read_bytes(), contents)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Bundle file references with matching SHA-256: 7", result.stdout)
+        self.assertIn("Bundle file references with matching SHA-256: 8", result.stdout)
         self.assertIn("External evidence references for manual review: 1", result.stdout)
         self.assertNotIn(external_uri, result.stdout + result.stderr)
 
@@ -157,6 +159,8 @@ class NativeAcceptanceRecordValidatorTests(unittest.TestCase):
             root = parent / "bundle"
             root.mkdir()
             (root / "changed.tsv").write_bytes(b"changed\n")
+            (root / "boot:serial.log").write_bytes(b"changed\n")
+            (root / "valid.tsv").write_bytes(b"original\n")
             (root / "link.tsv").symlink_to(outside)
             (root / "directory-link").symlink_to(parent, target_is_directory=True)
             (root / "directory").mkdir()
@@ -165,6 +169,9 @@ class NativeAcceptanceRecordValidatorTests(unittest.TestCase):
             for uri, error in (
                 ("missing.tsv", "cannot read bundle file"),
                 ("changed.tsv", "SHA-256 does not match"),
+                ("boot:serial.log", "SHA-256 does not match"),
+                ("valid.tsv/", "regular file"),
+                ("valid.tsv/.", "regular file"),
                 ("../outside.tsv", "bundle-relative path"),
                 (str(outside), "bundle-relative path"),
                 (outside.as_uri(), "bundle-relative path"),

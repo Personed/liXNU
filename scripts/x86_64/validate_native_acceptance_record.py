@@ -30,7 +30,7 @@ _FILE_REFERENCE_FIELDS = (
     ("kernel_artifact_uri", "kernel_artifact_sha256"),
     ("kdk_uri", "kdk_sha256"),
 )
-_URI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_EXTERNAL_URI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s]")
 _WINDOWS_DRIVE_PATH = re.compile(r"^[A-Za-z]:[/\\]")
 _RFC3339_DATE_TIME = re.compile(
     r"^(?P<year>[0-9]{4})-(?P<month>[0-9]{2})-(?P<day>[0-9]{2})T"
@@ -136,16 +136,19 @@ def _verify_bundle(record: Any, root_fd: int) -> tuple[int, int, list[str]]:
     errors: list[str] = []
     digests: dict[Path, str] = {}
     for pointer, uri, expected in _file_references(record):
-        if uri.lower().startswith("file:") or _WINDOWS_DRIVE_PATH.match(uri):
+        if uri.lower().startswith("file:/") or _WINDOWS_DRIVE_PATH.match(uri):
             errors.append(f"{pointer}: use a bundle-relative path for local evidence")
             continue
-        if _URI_SCHEME.match(uri):
+        if _EXTERNAL_URI.match(uri):
             external += 1
             continue
 
         path = Path(uri)
         if path.is_absolute() or not path.parts or ".." in path.parts or "\0" in uri:
             errors.append(f"{pointer}: use a bundle-relative path without parent traversal")
+            continue
+        if uri.endswith(("/", "/.")):
+            errors.append(f"{pointer}: bundle reference must identify a regular file")
             continue
         if expected is None:
             errors.append(f"{pointer}: local evidence requires a SHA-256 digest")

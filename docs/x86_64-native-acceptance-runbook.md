@@ -57,15 +57,17 @@ python3 scripts/x86_64/validate_native_acceptance_record.py \
   --evidence-root "$BUNDLE" "$BUNDLE/native-acceptance-record.json"
 ```
 
-Use relative paths to regular files under `BUNDLE`. The checker rejects
-absolute paths, parent traversal, symlinks, and local references with missing
-files or missing or mismatched digests. It checks evidence entries, direct
-profile and floor-record references, and local artifact references. For a
-local `source_uri`, use the source archive that was hashed for
-`source_tree_sha256`. The result counts matching local references and external
-URIs that require manual review. A match for a manifest covers its bytes.
-Review the manifest entries and referenced artifacts as part of the independent
-evidence review.
+Use relative paths to regular files under `BUNDLE`. File names can contain
+colons, as in `boot:serial.log`. Use `./` to disambiguate a local path that
+starts like a URI. Write external references in `scheme://host/...` form.
+The checker rejects absolute paths, parent traversal, symlinks, directory
+suffixes, and local references with missing files or missing or mismatched
+digests. It checks evidence entries, direct profile and floor-record
+references, and local artifact references. For a local `source_uri`, use the
+source archive that was hashed for `source_tree_sha256`. The result counts
+matching local references and external URIs that require manual review. A
+match for a manifest covers its bytes. Review the manifest entries and
+referenced artifacts as part of the independent evidence review.
 
 A status stays `pending` until its required evidence exists and its SHA-256 reference is recorded. The schema rejects non-pending stage/profile/review results without evidence. An overall run `pass` additionally requires a non-empty machine alias/model/family/model-number/stepping/microcode; measured socket/core/thread/logical-CPU topology; external physical confirmation and independent review; both timestamped host profiles and recorded CPU assignment, including per-worker affinity evidence plus an independent cross-check that worker affinities match selected CPUs and the per-CPU feature profile; complete Linux distribution, running release/build, source/header/config, compiler, Kbuild, and page-size provenance with matching config and hashed build evidence; named and hashed FKI, XNU-module, and machine-layer artifacts with manifests; measured installed RAM, before/boot `MemTotal` and `MemAvailable`, firmware reservations, FKI carve-out ownership, and XNU-managed memory, each with evidence; the owner-supplied verified Tahoe 26.7.3 (25G342) XNU/KDK pair; and all five acceptance stages passing with evidence. A hash proves byte identity only; it does not prove that a host is physical or that a claimed event occurred.
 

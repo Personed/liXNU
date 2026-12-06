@@ -39,6 +39,18 @@ def facts(system="Linux", machine="x86_64", qemu=None):
 
 
 class DoctorTest(unittest.TestCase):
+    def test_qemu_version_ignores_preceding_warnings(self):
+        output = "Warning: wrapper version 1.2.3\nQEMU emulator version 10.1.0\n"
+        with (
+            patch.object(doctor.shutil, "which", return_value="/fixture/qemu"),
+            patch.object(doctor.subprocess, "check_output", return_value=output),
+        ):
+            facts = doctor.qemu_facts()
+
+        self.assertEqual(facts["version"], "10.1.0")
+        self.assertEqual(facts["version_parts"], (10, 1, 0))
+        self.assertIsNone(facts["error"])
+
     def test_invalid_distribution_encoding_is_unavailable(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "os-release"

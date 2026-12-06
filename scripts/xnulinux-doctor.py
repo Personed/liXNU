@@ -125,17 +125,22 @@ def qemu_facts(executable="qemu-system-aarch64"):
     if not path:
         return facts
     try:
-        output = subprocess.check_output([path, "--version"], text=True, stderr=subprocess.STDOUT, timeout=10)
+        output = subprocess.check_output(
+            [path, "--version"], text=True, errors="replace", stderr=subprocess.STDOUT, timeout=10,
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         facts["error"] = str(exc)
         return facts
-    first_line = output.splitlines()[0] if output.splitlines() else output
-    match = re.search(r"version\s+(\d+)\.(\d+)\.(\d+)", first_line, re.IGNORECASE)
+    lines = output.splitlines()
+    match = re.search(
+        r"^QEMU (?:PC )?emulator version\s+(\d+)\.(\d+)\.(\d+)",
+        output, re.IGNORECASE | re.MULTILINE,
+    )
     if match:
         facts["version_parts"] = tuple(int(part) for part in match.groups())
         facts["version"] = ".".join(match.groups())
     else:
-        facts["error"] = "unparsed version: " + first_line
+        facts["error"] = "unparsed version: " + (lines[0] if lines else "")
     return facts
 
 

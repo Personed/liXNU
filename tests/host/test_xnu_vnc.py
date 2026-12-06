@@ -56,6 +56,18 @@ class TestXnuVnc(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("refusing to bind", res.stderr)
 
+    def test_invalid_screen_dimensions_fail_before_opening_the_server(self):
+        for screen in ("wide", "0x600", "800x65536"):
+            with self.subTest(screen=screen):
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "tools" / "hosted" / "xnu-vnc.py"), "--screen", screen],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--screen must be WIDTHxHEIGHT", result.stderr)
+
     def test_rfb_handshake_update_lowcolor_and_release_on_disconnect(self):
         with tempfile.TemporaryDirectory() as tmp:
             fb_path = os.path.join(tmp, "fb.raw")

@@ -7,9 +7,8 @@ This record captures one **physical Linux x86_64 machine** and one acceptance ru
 
 Validate a record with the repository command below. It uses Draft 2020-12
 with JSON Schema format checking enabled, including `date-time` assertions.
-The validator is read-only and checks structure and declared formats only; it
-does not verify that evidence exists, that a machine is physical, or that an
-event occurred.
+The default command checks structure and declared formats. Independent review
+establishes physicality and confirms the recorded events.
 
 The validator requires a `jsonschema` version that exports
 `Draft202012Validator` (the package must support Draft 2020-12). Debian or
@@ -48,6 +47,25 @@ dates or outside the UTC day-end instant.
 ## Evidence handling
 
 Keep OS images, firmware, Apple artifacts, secrets, and raw machine-unique identifiers out of Git and public logs. Store evidence in an access-controlled bundle outside the source tree. The JSON record should contain only pseudonymous machine aliases, evidence URIs or bundle-relative paths, and SHA-256 values. Hash every profile, log, build manifest, source/artifact reference, and independent confirmation before attaching it. The host-integrity collector writes only to this private bundle, but its kernel log and capture errors may include device details; keep raw output access-controlled and never commit it.
+
+On a Linux review host, give the validator the evidence bundle directory to
+check its local file references and SHA-256 values after schema validation.
+
+```sh
+BUNDLE=/path/to/private-evidence-bundle
+python3 scripts/x86_64/validate_native_acceptance_record.py \
+  --evidence-root "$BUNDLE" "$BUNDLE/native-acceptance-record.json"
+```
+
+Use relative paths to regular files under `BUNDLE`. The checker rejects
+absolute paths, parent traversal, symlinks, and local references with missing
+files or missing or mismatched digests. It checks evidence entries, direct
+profile and floor-record references, and local artifact references. For a
+local `source_uri`, use the source archive that was hashed for
+`source_tree_sha256`. The result counts matching local references and external
+URIs that require manual review. A match for a manifest covers its bytes.
+Review the manifest entries and referenced artifacts as part of the independent
+evidence review.
 
 A status stays `pending` until its required evidence exists and its SHA-256 reference is recorded. The schema rejects non-pending stage/profile/review results without evidence. An overall run `pass` additionally requires a non-empty machine alias/model/family/model-number/stepping/microcode; measured socket/core/thread/logical-CPU topology; external physical confirmation and independent review; both timestamped host profiles and recorded CPU assignment, including per-worker affinity evidence plus an independent cross-check that worker affinities match selected CPUs and the per-CPU feature profile; complete Linux distribution, running release/build, source/header/config, compiler, Kbuild, and page-size provenance with matching config and hashed build evidence; named and hashed FKI, XNU-module, and machine-layer artifacts with manifests; measured installed RAM, before/boot `MemTotal` and `MemAvailable`, firmware reservations, FKI carve-out ownership, and XNU-managed memory, each with evidence; the owner-supplied verified Tahoe 26.7.3 (25G342) XNU/KDK pair; and all five acceptance stages passing with evidence. A hash proves byte identity only; it does not prove that a host is physical or that a claimed event occurred.
 
@@ -137,8 +155,9 @@ This template contains no hardware run. It does not enable x86_64 execution or m
 
 ## Validate the paired Intel/AMD campaign
 
-After creating and reviewing one record for each physical vendor, run the
-campaign validator with both JSON files. The argument order does not matter:
+After creating one record for each physical vendor, check each private bundle
+with `--evidence-root` and review its evidence. Then pass both JSON files to
+the campaign validator. The argument order does not matter:
 
     python3 scripts/x86_64/validate_native_acceptance_campaign.py \
       /private-bundle/intel/native-acceptance-record.json \

@@ -62,7 +62,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0014-lixnu-bootkc-live-handoff-data.patch \
   patches/linux/x86_64/0015-lixnu-bootkc-cooperative-reader.patch \
   patches/linux/x86_64/0016-lixnu-bootkc-live-platform-tables.patch \
-  patches/linux/x86_64/0017-lixnu-bootkc-live-metadata-alias.patch
+  patches/linux/x86_64/0017-lixnu-bootkc-live-metadata-alias.patch \
+  patches/linux/x86_64/0018-lixnu-bootkc-live-xnu-efi.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -204,5 +205,32 @@ log SHA-256 values are
 Haswell TCG and
 `007eb9685685c948ea5af9c41a00948856a1243f63406fef7b3ffcb2231427b9` for
 Ryzen nested KVM. This exercises `ml_static_ptovirt()`'s address relation
-with a Linux-owned mapping. An XNU-owned physmap and execution of the
-XNU firmware consumer remain separate work.
+with a Linux-owned mapping.
+
+## Run the public XNU EFI consumers
+
+The `0018-lixnu-bootkc-live-xnu-efi.patch` links the EFI initialization
+and ACPI RSDP lookup from public XNU 26.5 into the disposable Linux
+kernel. The builder checks the full `model_dep.c` and `efi.h` digests
+before extracting the function bodies verbatim. The adapter supplies
+the lease-backed high address for static and physmap translations, the
+EFI CRC32 primitive, and test-local EFI state. Any runtime mapping request
+fails the test, and the mapping adapter grants no such request.
+[Public XNU EFI initialization](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/i386/AT386/model_dep.c#L353-L479)
+
+Both VM profiles found the RSDP at `0x02003090` with physical and
+high-virtual EFI table pointers. XNU returned no RSDP on a missing
+GUID or bad CRC, and initialization did not publish the bad table.
+The adapter restores the input tables and clears the test-local state
+before Linux checks CPU state on the same vCPU. Both positive boots
+released the scrubbed lease, ran the Linux syscall and powered off.
+The six negative boots for staging also passed. Positive serial log
+SHA-256 values are
+`c96c4df03eb3a1ea91679ef1dcc4987320c098438828aff4536f652fa92d6e25`
+for Haswell TCG and
+`577b86cd3fde91ef588a025101330eab079d085c37237b35ddbefb0a203b8c97`
+for Ryzen nested KVM.
+
+The public routines run under Linux with its page tables. The 25G342
+BootKC entry, XNU-owned physmap and firmware runtime services remain
+outside this test.

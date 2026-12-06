@@ -256,7 +256,7 @@ def linux_distribution_facts(path="/etc/os-release"):
                 except ValueError:
                     continue
                 fields[LINUX_DISTRIBUTION_FIELDS[key]] = " ".join(tokens)
-    except OSError:
+    except (OSError, UnicodeError):
         return {"status": "unavailable", "source": None, **fields}
 
     available = any(value not in (None, "") for value in fields.values())

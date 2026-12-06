@@ -1,0 +1,16 @@
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -27,5 +27,9 @@
+ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image);
+-int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physmap_va,
+-				unsigned long hib_va, unsigned long fault_va,
+-				u64 args_word, u64 hib_word, unsigned long tail);
++int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physmap_va,
++				unsigned long hib_va, unsigned long fault_va, u64 args_word,
++				u64 hib_word, unsigned long tail,
++				int (*activate_bsp)(unsigned long root, unsigned long hib));
++int __init lixnu_bootkc_activate_descriptors(unsigned long root, unsigned long cpu,
++					    unsigned long entry, unsigned long gdt,
++					    unsigned long idt);
+ bool __init lixnu_bootkc_adjusted_digest_matches(const u8 *image, size_t size);

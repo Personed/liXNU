@@ -88,8 +88,9 @@ int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physma
 	struct bootkc_cr3_sample sample = {};
 	DECLARE_BITMAP(top, PTRS_PER_PGD) = {};
 	DECLARE_BITMAP(kernel, PTRS_PER_PUD) = {};
+	struct desc_ptr linux_idt, linux_gdt, idt_after, gdt_after;
 	unsigned long linux_root_value, restored_root_value, observed_tail_root = 0;
-	unsigned long linux_cr2, i, irqflags;
+	unsigned long linux_cr2, linux_tr, i, irqflags;
 	const u64 *linux_root, *linux_pdpt;
 	u64 *xnu_root, *xnu_pdpt;
 	int err;
@@ -103,6 +104,9 @@ int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physma
 	local_irq_save(irqflags);
 	linux_root_value = __read_cr3();
 	linux_cr2 = read_cr2();
+	store_idt(&linux_idt);
+	native_store_gdt(&linux_gdt);
+	linux_tr = native_store_tr();
 	linux_root = __va(read_cr3_pa());
 	if (!(READ_ONCE(linux_root[last]) & _PAGE_PRESENT) ||
 	    linux_alias_present(physmap_va) || linux_alias_present(hib_va) ||
@@ -135,12 +139,16 @@ int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physma
 	    sample.fault_root == xnu_root_pa && sample.fault_addr == fault_va)
 		observed_tail_root = lixnu_bootkc_resume_vstart(tail);
 	write_cr2(linux_cr2);
+	store_idt(&idt_after);
+	native_store_gdt(&gdt_after);
 
 	for_each_set_bit(i, kernel, PTRS_PER_PUD)
 		WRITE_ONCE(xnu_pdpt[i], 0);
 	for_each_set_bit(i, top, PTRS_PER_PGD)
 		WRITE_ONCE(xnu_root[i], 0);
 	if (sample.root != xnu_root_pa || sample.fault_root != xnu_root_pa ||
+	    memcmp(&linux_idt, &idt_after, sizeof(linux_idt)) ||
+	    memcmp(&linux_gdt, &gdt_after, sizeof(linux_gdt)) || linux_tr != native_store_tr() ||
 	    linux_root_value != restored_root_value || read_cr2() != linux_cr2 ||
 	    observed_tail_root != xnu_root_pa || __read_cr3() != linux_root_value ||
 	    sample.physmap_word != args_word || sample.hib_word != hib_word ||
@@ -149,7 +157,7 @@ int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physma
 out_irq:
 	local_irq_restore(irqflags);
 	if (!err)
-		pr_info("LIXNU_BOOTKC_CR3 root=%#llx physmap=verified hib=verified fault=%#llx linux=restored\n",
+		pr_info("LIXNU_BOOTKC_CR3 root=%#llx physmap=verified hib=verified fault=%#llx linux=restored idt_gdt_tr=unchanged\n",
 			sample.root, sample.fault_addr);
 	return err;
 }

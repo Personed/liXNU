@@ -6,6 +6,7 @@
 #include <linux/sizes.h>
 #include <linux/unaligned.h>
 #include <asm/pgtable.h>
+#include <asm/processor.h>
 #include "lixnu_bootkc_stage.h"
 #include "x86_64_boot_args.h"
 
@@ -27,6 +28,7 @@
 #define VSTART_RESUME_CR3	0x3c7581
 #define VSTART_CPU_DESC_INIT	0x3ba080
 #define VSTART_CPU_DESC_LOAD	0x3babe0
+#define VSTART_CPU_SYSCALL_INIT	0x3bac60
 #define VSTART_STOP_CPU_DESC	0x3c75d2
 #define VSTART_NO_FILESET	0x3c69b8
 #define VSTART_OUTER_HEADER	0x100000
@@ -51,6 +53,9 @@
 #define VSTART_HIB_VECTORS	0x94000
 #define VSTART_SLIDE		SZ_32M
 #define VSTART_UNSLID_HIB	0xffffff8000100000UL
+#define VSTART_HIB_ENTRY_POINTERS	0x1e6760
+#define VSTART_HIB_SYSCALL	0x2730
+#define VSTART_HIB_SYSENTER	0x27b0
 #define VSTART_CPU0_PTR		0x10ca060
 #define VSTART_MASTER_PTR	0x106eda0
 #define VSTART_MASTER_CPU	0x106ee80
@@ -133,6 +138,13 @@ static const u8 save_and_return[] __initconst = {
 	VSTART_RETURN_BYTES
 };
 static const u8 return_before_cpu_desc_load[] __initconst = { 0xc3 };
+static const u8 sysenter_wrmsr[] __initconst = { 0x0f, 0x30 };
+static const u8 sysenter_nop[] __initconst = { 0x66, 0x90 };
+static const unsigned int sysenter_writes[] __initconst = {
+	0x3bac74, /* IA32_SYSENTER_CS */
+	0x3bacae, /* IA32_SYSENTER_EIP */
+	0x3baccb, /* IA32_SYSENTER_ESP */
+};
 static const u8 return_missing_fileset[] __initconst = {
 	0x31, 0xc0, /* xor %eax,%eax */
 	VSTART_RETURN_BYTES
@@ -237,6 +249,7 @@ int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source)
 {
 	u64 *desc = (void *)(mapped + VSTART_HIB_DESC);
 	u64 *vectors = (void *)(mapped + VSTART_HIB_VECTORS);
+	u64 *entry = (void *)(mapped + VSTART_HIB_ENTRY_POINTERS);
 	unsigned int i;
 
 	BUILD_BUG_ON(sizeof(map_boot_args) != 0x3c6a2b - VSTART_FIRST_LIDT);
@@ -261,6 +274,12 @@ int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source)
 	if (desc[1] < VSTART_UNSLID_HIB || desc[1] - VSTART_UNSLID_HIB >= HIB_TEXT_PAGES * PAGE_SIZE ||
 	    desc[3] < VSTART_UNSLID_HIB || desc[3] - VSTART_UNSLID_HIB >= HIB_TEXT_PAGES * PAGE_SIZE)
 		return -ENOEXEC;
+	if (entry[0] != VSTART_UNSLID_HIB + VSTART_HIB_SYSCALL ||
+	    entry[1] != VSTART_UNSLID_HIB + VSTART_HIB_SYSENTER)
+		return -ENOEXEC;
+	for (i = 0; i < ARRAY_SIZE(sysenter_writes); i++)
+		if (memcmp(mapped + sysenter_writes[i], sysenter_wrmsr, sizeof(sysenter_wrmsr)))
+			return -EBADMSG;
 
 	for (i = 0; i < ARRAY_SIZE(vstart_edits); i++)
 		memcpy(mapped + vstart_edits[i].offset, vstart_edits[i].bytes, vstart_edits[i].size);
@@ -271,6 +290,12 @@ int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source)
 		vectors[i] += VSTART_SLIDE;
 	desc[1] += VSTART_SLIDE;
 	desc[3] += VSTART_SLIDE;
+	entry[0] += VSTART_SLIDE;
+	entry[1] += VSTART_SLIDE;
+	/* The native Intel SYSENTER setup writes long-mode addresses. */
+	if (boot_cpu_data.x86_vendor == X86_VENDOR_AMD)
+		for (i = 0; i < ARRAY_SIZE(sysenter_writes); i++)
+			memcpy(mapped + sysenter_writes[i], sysenter_nop, sizeof(sysenter_nop));
 	return 0;
 }
 
@@ -287,6 +312,9 @@ void __init lixnu_bootkc_restore_vstart(u8 *direct, const u8 *source)
 	memcpy(direct + VSTART_SEED_STUB, source + VSTART_SEED_STUB, sizeof(return_seed));
 	memcpy(direct + VSTART_HIB_DESC, source + VSTART_HIB_DESC, 64);
 	memcpy(direct + VSTART_HIB_VECTORS, source + VSTART_HIB_VECTORS, PAGE_SIZE);
+	memcpy(direct + VSTART_HIB_ENTRY_POINTERS, source + VSTART_HIB_ENTRY_POINTERS, 2 * sizeof(u64));
+	for (i = 0; i < ARRAY_SIZE(sysenter_writes); i++)
+		memcpy(direct + sysenter_writes[i], source + sysenter_writes[i], sizeof(sysenter_wrmsr));
 }
 
 static bool __init vstart_page_access(unsigned long address, unsigned long access)
@@ -472,13 +500,29 @@ static int __init activate_bsp(unsigned long root, unsigned long hib)
 	const unsigned long image = VSTART_IMAGE_VA;
 	const u64 *gdt = (void *)(image + VSTART_MASTER_GDT);
 	const u64 *first_avail = (void *)(image + VSTART_FIRST_AVAIL);
+	const u64 *entry = (void *)(image + VSTART_HIB_ENTRY_POINTERS);
+	const u8 *sysenter = boot_cpu_data.x86_vendor == X86_VENDOR_AMD ? sysenter_nop : sysenter_wrmsr;
+	const struct lixnu_bootkc_bsp bsp = {
+		.cpu = image + VSTART_MASTER_CPU,
+		.desc_load = image + VSTART_CPU_DESC_LOAD,
+		.syscall_init = image + VSTART_CPU_SYSCALL_INIT,
+		.gdt = hib + VSTART_MASTER_GDT,
+		.idt = hib + VSTART_HIB_VECTORS,
+		.syscall_ip = hib + VSTART_HIB_SYSCALL,
+		.sysenter_ip = hib + VSTART_HIB_SYSENTER,
+		.sysenter_sp = hib + VSTART_SYSENTER_TOP,
+	};
+	unsigned int i;
 	int err;
 
 	if (READ_ONCE(*first_avail) != BOOTPT_NEXT_FREE || !bsp_descriptors_match(image, hib))
 		return -EBADMSG;
-	err = lixnu_bootkc_activate_descriptors(root, image + VSTART_MASTER_CPU,
-					      image + VSTART_CPU_DESC_LOAD,
-					      hib + VSTART_MASTER_GDT, hib + VSTART_HIB_VECTORS);
+	if (entry[0] != image + VSTART_HIB_SYSCALL || entry[1] != image + VSTART_HIB_SYSENTER)
+		return -EBADMSG;
+	for (i = 0; i < ARRAY_SIZE(sysenter_writes); i++)
+		if (memcmp((void *)(image + sysenter_writes[i]), sysenter, sizeof(sysenter_wrmsr)))
+			return -EBADMSG;
+	err = lixnu_bootkc_activate_bsp(root, &bsp);
 	if (err)
 		return err;
 	/* LTR writes back the busy TSS type through the guest's GDT alias. */
@@ -499,7 +543,8 @@ static int __init resume_bsp(unsigned long image, phys_addr_t args, u64 physmap,
 	int err;
 
 	if (!vstart_page_access(image + VSTART_CPU_DESC_INIT, _PAGE_PRESENT) ||
-	    !vstart_page_access(image + VSTART_CPU_DESC_LOAD, _PAGE_PRESENT))
+	    !vstart_page_access(image + VSTART_CPU_DESC_LOAD, _PAGE_PRESENT) ||
+	    !vstart_page_access(image + VSTART_CPU_SYSCALL_INIT, _PAGE_PRESENT))
 		return -EACCES;
 	for (i = 0; i < ARRAY_SIZE(bsp_writes); i++)
 		if (!vstart_page_access(image + bsp_writes[i].image_offset, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX))
@@ -692,5 +737,9 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 	if (!err)
 		pr_info("LIXNU_BOOTKC_DESC_ACTIVE entry=%#lx idt_gdt_ldt_tr=verified gs_bases=verified tss_busy=verified linux=restored\n",
 			image + VSTART_CPU_DESC_LOAD);
+	if (!err)
+		pr_info("LIXNU_BOOTKC_SYSCALL_MSRS entry=%#lx syscall=verified sysenter=%s linux=restored\n",
+			image + VSTART_CPU_SYSCALL_INIT,
+			boot_cpu_data.x86_vendor == X86_VENDOR_AMD ? "preserved" : "verified");
 	return err;
 }

@@ -1,0 +1,18 @@
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -32,3 +32,11 @@
+-int __init lixnu_bootkc_activate_descriptors(unsigned long root, unsigned long cpu,
+-					    unsigned long entry, unsigned long gdt,
+-					    unsigned long idt);
++struct lixnu_bootkc_bsp {
++	unsigned long cpu;
++	unsigned long desc_load;
++	unsigned long syscall_init;
++	unsigned long gdt;
++	unsigned long idt;
++	unsigned long syscall_ip;
++	unsigned long sysenter_ip;
++	unsigned long sysenter_sp;
++};
++int __init lixnu_bootkc_activate_bsp(unsigned long root, const struct lixnu_bootkc_bsp *bsp);

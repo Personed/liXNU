@@ -72,7 +72,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0024-lixnu-bootkc-resume-vstart.patch \
   patches/linux/x86_64/0025-lixnu-bootkc-activate-cpu.patch \
   patches/linux/x86_64/0026-lixnu-bootkc-syscall-msrs.patch \
-  patches/linux/x86_64/0027-lixnu-bootkc-i386-init-entry.patch
+  patches/linux/x86_64/0027-lixnu-bootkc-i386-init-entry.patch \
+  patches/linux/x86_64/0028-lixnu-bootkc-tunable-argument.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -643,6 +644,29 @@ for Haswell TCG and
 `045d63acbba1084163f05cde36dfe9aabc5ee9fa40172892c27b5788e7334031`
 for Ryzen nested KVM.
 
-The remaining startup callbacks, XNU exception delivery, entry from a
-user-mode syscall, firmware runtime services and execution via the
-outer BootKC entry remain pending.
+### Run the rank-zero boot-argument tunables
+
+The dispatcher now consumes the timeout record and all 191 rank-zero
+tunables that share the handler at `0xffffff8002ba86a7`. The lease-owned
+stack holds the bounded record list and relocated copies of their
+descriptors. The test checks descriptor and string bounds, destination
+extents, and the exact `oslog_stream_size` descriptor. The complete
+`STARTUP` table retains its original data and passes the native sort
+and permutation checks.
+
+Both dispatcher bounds use the same projected end. The fixture sets
+`oslog_stream_size=16384` in the boot arguments and verifies the native
+parser changed the pinned default of 8192 bytes. The test confirms the
+dispatcher consumed 192 records, then returns before publishing phase
+completion. Teardown restores the original value and checks the adjusted
+BootKC digest.
+
+The positive serial log SHA-256 values are
+`6f921ee1a3796bd536a3c6cc382b23e7f697ebe3756db4f89a2f454935df9cf8`
+for Haswell TCG and
+`694516b37f4d7118bc80767a5bebef82d3b15caaf142abf696e22e9d9f4a46f5`
+for Ryzen nested KVM.
+
+Other tunable classes, the later startup phases, XNU exception delivery,
+entry from a user-mode syscall, firmware runtime services and execution
+via the outer BootKC entry remain pending.

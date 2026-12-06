@@ -39,6 +39,45 @@ def facts(system="Linux", machine="x86_64", qemu=None):
 
 
 class DoctorTest(unittest.TestCase):
+    def test_distribution_metadata_uses_vendor_file_when_system_file_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            primary = Path(tmp) / "etc-os-release"
+            fallback = Path(tmp) / "lib-os-release"
+            fallback.write_text("ID=vendor\n", encoding="utf-8")
+            with patch.object(doctor, "LINUX_DISTRIBUTION_PATHS", (str(primary), str(fallback))):
+                facts = doctor.linux_distribution_facts()
+                self.assertEqual(facts["source"], str(fallback))
+                primary.write_text("ID=local\n", encoding="utf-8")
+                facts = doctor.linux_distribution_facts()
+                self.assertEqual(facts["source"], str(primary))
+                self.assertEqual(facts["id"], "local")
+                primary.write_bytes(b"ID=\xff\n")
+                facts = doctor.linux_distribution_facts()
+                self.assertEqual(facts["status"], "unavailable")
+                self.assertIsNone(facts["source"])
+
+    def test_qemu_version_ignores_preceding_warnings(self):
+        output = "Warning: wrapper version 1.2.3\nQEMU emulator version 10.1.0\n"
+        with (
+            patch.object(doctor.shutil, "which", return_value="/fixture/qemu"),
+            patch.object(doctor.subprocess, "check_output", return_value=output),
+        ):
+            facts = doctor.qemu_facts()
+
+        self.assertEqual(facts["version"], "10.1.0")
+        self.assertEqual(facts["version_parts"], (10, 1, 0))
+        self.assertIsNone(facts["error"])
+
+    def test_invalid_distribution_encoding_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "os-release"
+            path.write_bytes(b"ID=linux\nPRETTY_NAME=\xff\n")
+            facts = doctor.linux_distribution_facts(path)
+
+        self.assertEqual(facts["status"], "unavailable")
+        self.assertIsNone(facts["source"])
+        self.assertTrue(all(facts[name] is None for name in doctor.LINUX_DISTRIBUTION_FIELDS.values()))
+
     def test_meminfo_parser(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "meminfo"

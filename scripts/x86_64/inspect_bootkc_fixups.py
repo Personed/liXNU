@@ -26,7 +26,10 @@ class FixupError(ValueError):
     """The outer fixup payload is malformed or outside the inspection profile."""
 
 
-def outer_segments(image):
+def outer_segments(image, *, file_size=None):
+    """Read segment commands from a full image or from its load-command prefix."""
+    if file_size is None:
+        file_size = len(image)
     if len(image) < MACH_HEADER_64.size:
         raise FixupError("truncated outer Mach-O header")
     magic, cpu, _, file_type, ncmds, command_bytes, _, _ = MACH_HEADER_64.unpack_from(image)
@@ -50,7 +53,7 @@ def outer_segments(image):
             _, _, name, vmaddr, vmsize, fileoff, filesize, _, initprot, _, _ = (
                 SEGMENT_COMMAND_64.unpack_from(image, cursor)
             )
-            if vmaddr + vmsize > 1 << 64 or fileoff + filesize > len(image):
+            if vmaddr + vmsize > 1 << 64 or fileoff + filesize > file_size:
                 raise FixupError("outer segment range exceeds its address space")
             segments.append((name.rstrip(b"\x00"), vmaddr, vmsize, fileoff, filesize, initprot))
         cursor += size

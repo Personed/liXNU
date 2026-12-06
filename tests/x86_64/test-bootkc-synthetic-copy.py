@@ -93,6 +93,40 @@ class SyntheticCopyTest(unittest.TestCase):
         self.assertNotEqual(same.returncode, 0)
         self.assertIn("separate files", same.stderr)
 
+    def test_c_identity_tool_checks_zero_gaps_across_the_full_image(self):
+        boot = self.plan["boot_args_fields"]
+        page_bytes = 4096
+        image = bytearray(boot["ksize"] + 2 * page_bytes)
+        STAGING["apply_placements"](
+            BytesIO(self.bytes), memoryview(image)[page_bytes:-page_bytes], self.plan
+        )
+        staged = Path(self.t.name) / "staged-with-gaps.bin"
+        staged.write_bytes(image)
+        cmd = [
+            str(self.verifier), "--verify-zero-gaps", str(self.collection), str(staged),
+            str(boot["KC_hdrs_vaddr"]), str(boot["kslide"]), str(boot["kaddr"] - page_bytes),
+            str(len(image)),
+        ]
+        good = subprocess.run(cmd, text=True, capture_output=True)
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertIn("BOOTKC_STAGED_GAPS_ZERO", good.stdout)
+
+        hib = H["placement_by_name"](self.plan, b"__HIB")
+        hib_end = (page_bytes + hib["destination_pa"] - boot["kaddr"]
+                   + hib["copy_bytes"] + hib["zero_fill_bytes"])
+        for label, offset in (("leading", page_bytes - 1), ("interior", hib_end),
+                              ("trailing", len(image) - 1)):
+            with self.subTest(gap=label), staged.open("r+b") as out:
+                out.seek(offset)
+                out.write(b"\x01")
+                out.flush()
+                bad = subprocess.run(cmd, text=True, capture_output=True)
+                self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+                self.assertIn("staged identity failed", bad.stderr)
+                self.assertEqual(bad.stdout, "")
+                out.seek(offset)
+                out.write(b"\0")
+
     def test_fifo_inputs_without_writers_are_rejected_without_blocking(self):
         work = Path(self.t.name)
         source_fifo = work / "source.fifo"

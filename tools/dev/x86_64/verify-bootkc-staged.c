@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -62,16 +63,23 @@ static int parse_u64(const char *s, uint64_t *result)
 
 int main(int argc, char **argv)
 {
+	const char *program = argv[0];
 	struct xnu_x86_boot_args args = { 0 };
 	struct xnu_macho_x86_64_segment *scratch;
 	struct mapped_file source, image;
 	uint64_t header, slide, base, size;
+	int check_zero_gaps = argc > 1 && !strcmp(argv[1], "--verify-zero-gaps");
 	int err;
 
+	if (check_zero_gaps) {
+		argc--;
+		argv++;
+	}
 	if (argc != 7 || parse_u64(argv[3], &header) || parse_u64(argv[4], &slide) ||
 	    parse_u64(argv[5], &base) || parse_u64(argv[6], &size) ||
 	    slide > UINT32_MAX || base > UINT32_MAX || size > UINT32_MAX) {
-		fprintf(stderr, "usage: %s BOOTKC IMAGE HEADER_PA SLIDE IMAGE_PA IMAGE_BYTES\n", argv[0]);
+		fprintf(stderr, "usage: %s [--verify-zero-gaps] BOOTKC IMAGE HEADER_PA SLIDE IMAGE_PA IMAGE_BYTES\n",
+			program);
 		return 2;
 	}
 	if (map_file(argv[1], &source)) {
@@ -107,9 +115,14 @@ int main(int argc, char **argv)
 	args.ksize = (xnu_boot_u32)size;
 	args.kslide = (xnu_boot_u32)slide;
 	args.KC_hdrs_vaddr = header;
-	err = xnu_x86_boot_kc_verify_staged(&args, source.data, source.size,
-					     image.data, image.size, scratch,
-					     XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS);
+	if (check_zero_gaps)
+		err = xnu_x86_boot_kc_verify_staged_image(&args, source.data, source.size,
+							 image.data, image.size, scratch,
+							 XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS);
+	else
+		err = xnu_x86_boot_kc_verify_staged(&args, source.data, source.size,
+						    image.data, image.size, scratch,
+						    XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS);
 	free(scratch);
 out:
 	unmap_file(&image);
@@ -119,5 +132,7 @@ out:
 		return 1;
 	}
 	puts("BOOTKC_STAGED_SEGMENTS_MATCH_PRE_REBASE");
+	if (check_zero_gaps)
+		puts("BOOTKC_STAGED_GAPS_ZERO");
 	return 0;
 }

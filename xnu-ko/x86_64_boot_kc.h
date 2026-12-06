@@ -42,6 +42,14 @@ int xnu_x86_boot_kc_verify_staged(
 	const void *image, unsigned long image_size,
 	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity);
 
+/* Also require zero bytes before, between and after the outer segments.
+ * This variant may reorder the entries in the private scratch buffer. */
+int xnu_x86_boot_kc_verify_staged_image(
+	const struct xnu_x86_boot_args *args,
+	const void *collection, unsigned long collection_size,
+	const void *image, unsigned long image_size,
+	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity);
+
 /*
  * Prepare a separate revision-1 candidate from revision-0 core fields and
  * validate the header/fixup mappings above. Caller must supply distinct,

@@ -3,9 +3,11 @@
 
 #ifdef __KERNEL__
 #include <linux/errno.h>
+#include <linux/sort.h>
 #include <linux/string.h>
 #else
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #endif
 
@@ -127,16 +129,38 @@ static int buffers_overlap(const void *a, unsigned long a_size,
 	return ap <= bp ? bp - ap < a_size : ap - bp < b_size;
 }
 
-int xnu_x86_boot_kc_verify_staged(
+static int compare_segment_vmaddr(const void *a, const void *b)
+{
+	const struct xnu_macho_x86_64_segment *left = a, *right = b;
+
+	if (left->vmaddr < right->vmaddr)
+		return -1;
+	return left->vmaddr > right->vmaddr;
+}
+
+static int zero_filled(const unsigned char *data, unsigned long bytes)
+{
+#ifdef __KERNEL__
+	return !memchr_inv(data, 0, bytes);
+#else
+	while (bytes--)
+		if (*data++)
+			return 0;
+	return 1;
+#endif
+}
+
+static int verify_staged(
 	const struct xnu_x86_boot_args *args,
 	const void *collection, unsigned long collection_size,
 	const void *image, unsigned long image_size,
-	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity)
+	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity,
+	int check_zero_gaps)
 {
 	const unsigned char *source = collection, *staged = image;
 	static const unsigned char text_name[16] = "__TEXT";
 	struct xnu_x86_expected_mapping mapping;
-	unsigned long scratch_bytes;
+	unsigned long scratch_bytes, checked_end = 0;
 	xnu_boot_u64 header_bytes;
 	unsigned int count, i, j, header_count = 0, text_count = 0;
 	int err;
@@ -163,6 +187,13 @@ int xnu_x86_boot_kc_verify_staged(
 		return err;
 	if (!count)
 		return -ENOEXEC;
+	if (check_zero_gaps) {
+#ifdef __KERNEL__
+		sort(scratch, count, sizeof(*scratch), compare_segment_vmaddr, NULL);
+#else
+		qsort(scratch, count, sizeof(*scratch), compare_segment_vmaddr);
+#endif
+	}
 	/* The parser has already bounded this header and its load commands. */
 	header_bytes = MACH_HEADER_64_BYTES + (xnu_boot_u64)source[20] +
 		       ((xnu_boot_u64)source[21] << 8) +
@@ -170,7 +201,7 @@ int xnu_x86_boot_kc_verify_staged(
 		       ((xnu_boot_u64)source[23] << 24);
 	for (i = 0; i < count; i++) {
 		const struct xnu_macho_x86_64_segment *seg = &scratch[i];
-		xnu_boot_u64 offset, k;
+		unsigned long offset;
 		int is_text = !memcmp(seg->name, text_name, sizeof(text_name));
 
 		if (is_text)
@@ -198,15 +229,45 @@ int xnu_x86_boot_kc_verify_staged(
 				return -ENOEXEC;
 		}
 		offset = mapping.pa - args->kaddr;
-		if (memcmp(staged + (unsigned long)offset,
+		if (memcmp(staged + offset,
 			   source + (unsigned long)seg->fileoff,
 			   (unsigned long)seg->filesize))
 			return -EBADMSG;
-		for (k = seg->filesize; k < seg->vmsize; k++)
-			if (staged[(unsigned long)(offset + k)])
+		if (!zero_filled(staged + offset + (unsigned long)seg->filesize,
+				 (unsigned long)(seg->vmsize - seg->filesize)))
+			return -EBADMSG;
+		if (check_zero_gaps) {
+			/* Sorted, nonoverlapping spans leave only gap bytes here. */
+			if (!zero_filled(staged + checked_end, offset - checked_end))
 				return -EBADMSG;
+			checked_end = offset + (unsigned long)seg->vmsize;
+		}
 	}
-	return header_count == 1 && text_count == 1 ? 0 : -ENOEXEC;
+	if (header_count != 1 || text_count != 1)
+		return -ENOEXEC;
+	if (check_zero_gaps && !zero_filled(staged + checked_end, image_size - checked_end))
+		return -EBADMSG;
+	return 0;
+}
+
+int xnu_x86_boot_kc_verify_staged(
+	const struct xnu_x86_boot_args *args,
+	const void *collection, unsigned long collection_size,
+	const void *image, unsigned long image_size,
+	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity)
+{
+	return verify_staged(args, collection, collection_size, image, image_size,
+			     scratch, capacity, 0);
+}
+
+int xnu_x86_boot_kc_verify_staged_image(
+	const struct xnu_x86_boot_args *args,
+	const void *collection, unsigned long collection_size,
+	const void *image, unsigned long image_size,
+	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity)
+{
+	return verify_staged(args, collection, collection_size, image, image_size,
+			     scratch, capacity, 1);
 }
 
 int xnu_x86_boot_kc_prepare(

@@ -109,8 +109,10 @@ overlapping inputs, overlapping segment ranges, missing header placement,
 truncation and byte mismatches. The caller must
 authenticate and keep the source and image stable through subsequent use and
 prove that their backing storage is independent; virtual range checks cannot
-detect aliases. Unmapped gaps, page-table mappings, runtime fixups, and the actual XNU
-transition are not established by this comparison.
+detect aliases. `verify-bootkc-staged --verify-zero-gaps` also requires all
+bytes before, between, and after the outer segment spans to be zero. The Tahoe
+OTA audit runs this check on the pre-rebase image. Page-table mappings,
+runtime fixups, and the XNU transition require separate validation.
 
 `xnu_x86_boot_kc_validate_entry_span()` can separately validate a caller-chosen
 nonempty window starting at the outer entry RIP. It requires the whole window

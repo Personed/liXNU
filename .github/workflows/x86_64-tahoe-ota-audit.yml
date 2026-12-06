@@ -188,7 +188,7 @@ jobs:
           PY
           )
           test "${#boot_fields[@]}" -eq 4
-          "$work/verify-bootkc-staged" "$work/BootKernelExtensions.kc" \
+          "$work/verify-bootkc-staged" --verify-zero-gaps "$work/BootKernelExtensions.kc" \
             "$work/staged.bin" "${boot_fields[@]}"
           cc -std=c11 -O2 -Wall -Wextra -Werror -Wstrict-prototypes -I xnu-ko \
             tests/x86_64/verify-real-bootkc-chains.c xnu-ko/macho_parse_x86_64.c \
@@ -222,7 +222,7 @@ jobs:
               image.seek(offset)
               image.write(bytes([byte[0] ^ 1]))
           PY
-          if "$work/verify-bootkc-staged" "$work/BootKernelExtensions.kc" \
+          if "$work/verify-bootkc-staged" --verify-zero-gaps "$work/BootKernelExtensions.kc" \
             "$work/staged-corrupt.bin" "${boot_fields[@]}" 2>"$work/identity-corruption.txt"; then
             echo 'corrupted BootKC image unexpectedly passed C identity check' >&2
             exit 1

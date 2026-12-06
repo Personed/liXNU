@@ -620,6 +620,29 @@ for Haswell TCG and
 `532f37ce59ab8ac835fd61dad78240980659d010d29c4f34657fb5c7375f6c4b`
 for Ryzen nested KVM.
 
-Startup callback execution, XNU exception delivery, entry from a
+### Dispatch a registered startup callback
+
+The test now runs the registered static-if initializer after sorting
+the full table. The pinned image has an empty static-if site list.
+The fixture checks and slides its initializer and bounds before
+sealing the image.
+
+The original dispatcher at `0xffffff8002ba832e` receives a bounded
+copy of the verified subsystem 1 record for `0xffffff8002ba817a`.
+The copy lives at the bottom of the leased BSP stack. The probe
+checks the native `tunables` trace event, both timeout stores, and the
+startup cursor advancement. The dispatcher returns before publishing
+phase completion. The full sorted table still passes the order and
+permutation checks.
+
+Both VM profiles verified the adjusted digest, returned to a Linux
+syscall on the same vCPU, and powered off. Positive serial log SHA-256
+values are
+`5713d27d29c13debaad0b9ec5f4cb893c59a454494508631731b6048bf5c4c32`
+for Haswell TCG and
+`045d63acbba1084163f05cde36dfe9aabc5ee9fa40172892c27b5788e7334031`
+for Ryzen nested KVM.
+
+The remaining startup callbacks, XNU exception delivery, entry from a
 user-mode syscall, firmware runtime services and execution via the
 outer BootKC entry remain pending.

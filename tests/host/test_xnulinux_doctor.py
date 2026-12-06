@@ -86,6 +86,20 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(values["MemTotal"], 16367500 * 1024)
         self.assertEqual(values["MemAvailable"], 14965924 * 1024)
 
+    def test_darwin_memory_requires_measured_page_size_and_counts(self):
+        header = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+        cases = {
+            "zero pages": (header + "Pages free: 0.\nPages inactive: 0.\n", 0),
+            "16 KiB pages": (header + "Pages free: 2.\nPages inactive: 3.\n", 5 * 16384),
+            "missing page size": ("Pages free: 2.\nPages inactive: 3.\n", None),
+            "missing inactive count": (header + "Pages free: 2.\n", None),
+        }
+        for name, (output, expected) in cases.items():
+            with self.subTest(name=name), patch.object(
+                doctor.subprocess, "check_output", side_effect=[f"{16 * GIB}\n", output],
+            ):
+                self.assertEqual(doctor.memory_facts("Darwin"), (16 * GIB, expected))
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux")
     def test_linux_cpu_facts_use_one_cpu_entry(self):
         with tempfile.TemporaryDirectory() as tmp:

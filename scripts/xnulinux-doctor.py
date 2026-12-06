@@ -81,7 +81,7 @@ def memory_facts(system):
         available = None
         try:
             vm_stat = subprocess.check_output(["vm_stat"], text=True)
-            page_size = 4096
+            page_size = None
             pages = {}
             for line in vm_stat.splitlines():
                 match = re.search(r"page size of (\d+) bytes", line)
@@ -90,9 +90,8 @@ def memory_facts(system):
                 key, _, value = line.partition(":")
                 if value.strip().rstrip(".").isdigit():
                     pages[key.strip()] = int(value.strip().rstrip("."))
-            free_pages = pages.get("Pages free", 0) + pages.get("Pages inactive", 0)
-            if free_pages:
-                available = free_pages * page_size
+            if page_size and "Pages free" in pages and "Pages inactive" in pages:
+                available = (pages["Pages free"] + pages["Pages inactive"]) * page_size
         except (OSError, subprocess.SubprocessError):
             pass
         return total, available

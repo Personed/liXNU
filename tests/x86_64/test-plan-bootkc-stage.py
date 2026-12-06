@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import runpy
+import struct
 import subprocess
 import sys
 import tempfile
@@ -84,27 +85,40 @@ class BootKCStagePlanTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             inventory_path = Path(directory) / "inventory.json"
             bootkc_path = Path(directory) / "BootKernelExtensions.kc"
+            staged_image = Path(directory) / "staged.img"
             inventory_path.write_text(json.dumps(report))
             bootkc_path.write_bytes(contents)
-            return subprocess.run([
+            completed = subprocess.run([
                 sys.executable, str(TOOL), str(inventory_path), "--bootkc", str(bootkc_path),
+                "--staged-image", str(staged_image),
                 "--slide", hex(SLIDE), "--reservation-pa", hex(SLIDE),
                 "--reservation-bytes", hex(RESERVE_BYTES),
             ], text=True, capture_output=True)
+            self.assertEqual(staged_image.exists(), completed.returncode == 0, completed.stderr)
+            return completed
 
     def rehearsal_fixture(self):
         linkedit = segment("__LINKEDIT", 0x300000, 0x1000, 0x3000, 0x1000)
-        # The unplaced final block and every copied block have distinct nonzero bytes.
-        contents = b"".join(bytes([i]) * 0x1000 for i in range(1, 6))
-        report = inventory(self.text, self.hib, linkedit)
+        segments = (self.text.copy(), self.hib.copy(), linkedit)
+        # Distinct fill bytes identify the original block on copy readback.
+        contents = bytearray(b"".join(bytes([i]) * 0x1000 for i in range(1, 6)))
+        command_bytes = 72 * len(segments)
+        struct.pack_into("<8I", contents, 0, 0xFEEDFACF, 0x01000007, 3, 12,
+                         len(segments), command_bytes, 0, 0)
+        for index, entry in enumerate(segments):
+            geometry = (int(entry[field], 16) for field in ("vmaddr", "vmsize", "fileoff", "filesize"))
+            struct.pack_into("<II16sQQQQIIII", contents, 32 + index * 72, 0x19, 72,
+                             bytes.fromhex(entry["name_bytes_hex"]), *geometry, 7, 3, 0, 0)
+        report = inventory(*segments)
         collection = report["ota_boot_collection"]
         collection["sha256"] = hashlib.sha256(contents).hexdigest()
         collection["fileset"].update(
+            load_command_bytes=command_bytes,
             kernel={"fileoff": "0x1800", "vmaddr": hex(ALIAS + 0x100800),
                     "load_command_bytes": 0x80},
             chained_fixups={"dataoff": "0x3200", "datasize": "0x80", "linkedit": linkedit},
         )
-        return report, contents
+        return report, bytes(contents)
 
     def test_rehearsal_reads_back_placed_bytes_and_zero_fill(self):
         report, contents = self.rehearsal_fixture()
@@ -139,6 +153,23 @@ class BootKCStagePlanTest(unittest.TestCase):
         completed = self.run_rehearsal(report, contents)
         self.assertEqual(completed.returncode, 1, completed.stderr)
         self.assertIn("kernel_header", completed.stderr)
+        self.assertEqual(completed.stdout, "")
+
+    def test_rehearsal_rejects_segment_inventory_that_disagrees_with_source(self):
+        for field, value in (("filesize", "0x1000"), ("vmsize", "0x2000")):
+            with self.subTest(field=field):
+                report, contents = self.rehearsal_fixture()
+                report["ota_boot_collection"]["fileset"]["outer"]["segments"][1][field] = value
+                completed = self.run_rehearsal(report, contents)
+                self.assertEqual(completed.returncode, 1, completed.stderr)
+                self.assertIn("outer segment inventory does not match", completed.stderr)
+                self.assertEqual(completed.stdout, "")
+
+        report, contents = self.rehearsal_fixture()
+        report["ota_boot_collection"]["fileset"]["load_command_bytes"] += 8
+        completed = self.run_rehearsal(report, contents)
+        self.assertEqual(completed.returncode, 1, completed.stderr)
+        self.assertIn("outer load command size does not match", completed.stderr)
         self.assertEqual(completed.stdout, "")
 
     def test_staged_image_is_written_only_after_verified_copy(self):

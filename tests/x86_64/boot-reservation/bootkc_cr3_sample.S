@@ -61,6 +61,7 @@ SYM_FUNC_START(lixnu_bootkc_activate_cpu)
 	pushq %r13
 	pushq %r14
 	pushq %r15
+	pushq %rbx
 	/* Linux guarantees eight-byte alignment, while the XNU call needs 16. */
 	andq $-16, %rsp
 	movq %rcx, %r14
@@ -71,6 +72,19 @@ SYM_FUNC_START(lixnu_bootkc_activate_cpu)
 	movq %rsi, %rdi
 	CALL_NOSPEC r13
 	CALL_NOSPEC r15
+
+	/* The native vstart exit and wrapper hand off to the XNU boot stack. */
+	leaq .Lfrom_i386_init(%rip), %r13
+	movq %rbp, %r15
+	movq 264(%r14), %rax
+	subq $8, %rsp
+	CALL_NOSPEC rax
+.Lfrom_i386_init:
+	/* The checkpoint passes its frame pointer in r10 before unwinding. */
+	movq %rsp, 272(%r14)
+	movq %r10, 280(%r14)
+	movq %r15, %rbp
+	leaq -40(%rbp), %rsp
 
 	/* Sample XNU's active state before any Linux C code can run. */
 	sidt 72(%r14)
@@ -124,7 +138,7 @@ SYM_FUNC_START(lixnu_bootkc_activate_cpu)
 	lidt 0(%r14)
 	movq %r12, %cr3
 	movq %r15, %rax
-	leaq -32(%rbp), %rsp
+	popq %rbx
 	popq %r15
 	popq %r14
 	popq %r13

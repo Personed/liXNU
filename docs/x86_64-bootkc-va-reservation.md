@@ -71,7 +71,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0023-lixnu-bootkc-live-cr3.patch \
   patches/linux/x86_64/0024-lixnu-bootkc-resume-vstart.patch \
   patches/linux/x86_64/0025-lixnu-bootkc-activate-cpu.patch \
-  patches/linux/x86_64/0026-lixnu-bootkc-syscall-msrs.patch
+  patches/linux/x86_64/0026-lixnu-bootkc-syscall-msrs.patch \
+  patches/linux/x86_64/0027-lixnu-bootkc-i386-init-entry.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -541,6 +542,31 @@ for Haswell TCG and
 `0d8c9c4ceb37bc8cbae8e2f02bf6f30f424dd74ae76377ee8d29d2bab90af463`
 for Ryzen nested KVM.
 
-XNU exception delivery, including non-maskable interrupts, entry into
-XNU from a user-mode syscall, firmware runtime services and execution
-via the outer BootKC entry remain pending.
+### Enter i386_init on the XNU boot stack
+
+The `0027-lixnu-bootkc-i386-init-entry.patch` profile continues through
+the original BSP exit at `0xffffff80024c75e3`. It checks and slides the
+BSP stack pointer in the CPU data. The native exit clears `early_boot`
+and passes that pointer to `x86_init_wrapper`. The wrapper sets RSP to
+the XNU stack at `0xffffff80021ab000` and calls `i386_init` at
+`0xffffff8002bb15c0`.
+
+The native prologue builds its frame and zeroes a local. The probe
+verifies that write against a sentinel and checks the captured XNU frame
+pointer and stack top. The test checkpoint at `0xffffff8002bb15dd`
+unwinds the frame before `tsc_init`. A return trampoline restores the
+Linux frame and stack before restoring the rest of the CPU state. The
+probe restores the XNU stack page, globals and text edits before
+verifying the adjusted BootKC digest.
+
+Both VM profiles reached the checkpoint, ran the same-vCPU Linux syscall
+after return and powered off. Both refused all three invalid inputs and
+completed Linux shutdown. The positive serial log SHA-256 values are
+`f0818ea8d450bdef8f05d71903bc16aad60326b087dc08e26733326452105002`
+for Haswell TCG and
+`dc0dc18001ba59ad488bc222d3fc0f26d5673705d3b54034f4b40425b179842d`
+for Ryzen nested KVM.
+
+TSC and clock initialization, XNU exception delivery, entry from a
+user-mode syscall, firmware runtime services and execution via the
+outer BootKC entry remain pending.

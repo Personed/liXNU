@@ -30,6 +30,14 @@
 #define VSTART_CPU_DESC_LOAD	0x3babe0
 #define VSTART_CPU_SYSCALL_INIT	0x3bac60
 #define VSTART_STOP_CPU_DESC	0x3c75d2
+#define VSTART_BSP_EXIT		0x3c75e3
+#define VSTART_EARLY_BOOT	0x10de458
+#define VSTART_INIT_WRAPPER	0x1eb1b0
+#define VSTART_WRAPPER_RETURN	0x1eb1b8
+#define VSTART_I386_INIT	0xab15c0
+#define VSTART_STOP_I386_INIT	0xab15dd
+#define VSTART_INIT_GLOBAL	0x1305f48
+#define VSTART_INIT_STACK_LOCAL	0x48
 #define VSTART_NO_FILESET	0x3c69b8
 #define VSTART_OUTER_HEADER	0x100000
 #define VSTART_OUTER_COMMANDS_END 0x10ea07
@@ -138,6 +146,12 @@ static const u8 save_and_return[] __initconst = {
 	VSTART_RETURN_BYTES
 };
 static const u8 return_before_cpu_desc_load[] __initconst = { 0xc3 };
+/* Capture and unwind the original i386_init frame before the TSC call. */
+static const u8 return_from_i386_init[] __initconst = {
+	0x49, 0x89, 0xea, /* mov %rbp,%r10 */
+	0x48, 0x83, 0xc4, 0x30, 0x5b, 0x41, 0x5e, 0x5d, 0xc3,
+};
+static const u8 return_from_xnu_stack[] __initconst = { 0x41, 0xff, 0xe5 }; /* jmp *%r13 */
 static const u8 sysenter_wrmsr[] __initconst = { 0x0f, 0x30 };
 static const u8 sysenter_nop[] __initconst = { 0x66, 0x90 };
 static const unsigned int sysenter_writes[] __initconst = {
@@ -176,6 +190,8 @@ static const struct {
 	{ VSTART_SAVE_PHYSMAPS, save_physmaps, sizeof(save_physmaps) },
 	{ VSTART_SAVE_STUB, save_and_return, sizeof(save_and_return) },
 	{ VSTART_STOP_CPU_DESC, return_before_cpu_desc_load, sizeof(return_before_cpu_desc_load) },
+	{ VSTART_STOP_I386_INIT, return_from_i386_init, sizeof(return_from_i386_init) },
+	{ VSTART_WRAPPER_RETURN, return_from_xnu_stack, sizeof(return_from_xnu_stack) },
 	{ VSTART_NO_FILESET, return_missing_fileset, sizeof(return_missing_fileset) },
 };
 
@@ -205,12 +221,16 @@ struct vstart_platform_state {
 static struct bsp_snapshot {
 	u64 cpu0;
 	u64 cpu_self;
+	u64 boot_stack_top;
+	u64 init_global;
+	u32 early_boot;
 	u8 master_ptr[0x20];
 	u8 cpu[0x70];
 	u64 ncpus_lock;
 	u8 gdt[0x38];
 	u8 tss[0x10];
 	struct boot_idt_gate idt[PAGE_SIZE / sizeof(struct boot_idt_gate)];
+	u8 boot_stack[PAGE_SIZE];
 } saved_bsp __initdata;
 
 #define BSP_WRITE(image_offset, field) \
@@ -223,12 +243,16 @@ static const struct {
 } bsp_writes[] __initconst = {
 	BSP_WRITE(VSTART_CPU0_PTR, cpu0),
 	BSP_WRITE(VSTART_MASTER_CPU, cpu_self),
+	BSP_WRITE(VSTART_MASTER_CPU + 0x40, boot_stack_top),
+	BSP_WRITE(VSTART_INIT_GLOBAL, init_global),
+	BSP_WRITE(VSTART_EARLY_BOOT, early_boot),
 	BSP_WRITE(VSTART_MASTER_PTR, master_ptr),
 	BSP_WRITE(VSTART_MASTER_CPU + 0x250, cpu),
 	BSP_WRITE(VSTART_NCPUS_LOCK, ncpus_lock),
 	BSP_WRITE(VSTART_MASTER_GDT + 0x30, gdt),
 	BSP_WRITE(VSTART_MASTER_TSS + 0x24, tss),
 	BSP_WRITE(VSTART_HIB_VECTORS, idt),
+	BSP_WRITE(VSTART_EXCEPTION_TOP - PAGE_SIZE, boot_stack),
 };
 
 bool __init lixnu_bootkc_adjusted_digest_matches(const u8 *image, size_t size)
@@ -511,6 +535,8 @@ static int __init activate_bsp(unsigned long root, unsigned long hib)
 		.syscall_ip = hib + VSTART_HIB_SYSCALL,
 		.sysenter_ip = hib + VSTART_HIB_SYSENTER,
 		.sysenter_sp = hib + VSTART_SYSENTER_TOP,
+		.boot_exit = image + VSTART_BSP_EXIT,
+		.boot_stack = image + VSTART_EXCEPTION_TOP,
 	};
 	unsigned int i;
 	int err;
@@ -528,6 +554,10 @@ static int __init activate_bsp(unsigned long root, unsigned long hib)
 	/* LTR writes back the busy TSS type through the guest's GDT alias. */
 	if (!bsp_descriptor_matches(gdt + 8, hib + VSTART_MASTER_TSS, 0x8b, 0x67))
 		return -EBADMSG;
+	if (READ_ONCE(*(const u32 *)(image + VSTART_EARLY_BOOT)) ||
+	    READ_ONCE(*(const u64 *)(image + VSTART_INIT_GLOBAL)) ||
+	    READ_ONCE(*(const u32 *)(bsp.boot_stack - VSTART_INIT_STACK_LOCAL)))
+		return -EBADMSG;
 	return 0;
 }
 
@@ -537,20 +567,27 @@ static int __init resume_bsp(unsigned long image, phys_addr_t args, u64 physmap,
 	u64 *cpu0 = (void *)(image + VSTART_CPU0_PTR);
 	u64 *master = (void *)(image + VSTART_MASTER_PTR);
 	u64 *self = (void *)(image + VSTART_MASTER_CPU);
+	u64 *stack_top = (void *)(image + VSTART_MASTER_CPU + 0x40);
 	const u64 *hib_bounds = (void *)(image + VSTART_HIB_BOUNDS);
 	u64 master_cpu = image + VSTART_MASTER_CPU;
+	u64 boot_stack = image + VSTART_EXCEPTION_TOP;
 	unsigned int i;
 	int err;
 
 	if (!vstart_page_access(image + VSTART_CPU_DESC_INIT, _PAGE_PRESENT) ||
 	    !vstart_page_access(image + VSTART_CPU_DESC_LOAD, _PAGE_PRESENT) ||
-	    !vstart_page_access(image + VSTART_CPU_SYSCALL_INIT, _PAGE_PRESENT))
+	    !vstart_page_access(image + VSTART_CPU_SYSCALL_INIT, _PAGE_PRESENT) ||
+	    !vstart_page_access(image + VSTART_BSP_EXIT, _PAGE_PRESENT) ||
+	    !vstart_page_access(image + VSTART_INIT_WRAPPER, _PAGE_PRESENT) ||
+	    !vstart_page_access(image + VSTART_I386_INIT, _PAGE_PRESENT))
 		return -EACCES;
 	for (i = 0; i < ARRAY_SIZE(bsp_writes); i++)
 		if (!vstart_page_access(image + bsp_writes[i].image_offset, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX))
 			return -EACCES;
 	if (READ_ONCE(*cpu0) != master_cpu - VSTART_SLIDE ||
 	    READ_ONCE(*master) != *cpu0 || READ_ONCE(*self) != *cpu0 ||
+	    READ_ONCE(*stack_top) != boot_stack - VSTART_SLIDE ||
+	    READ_ONCE(*(const u32 *)(image + VSTART_EARLY_BOOT)) != 1 ||
 	    get_unaligned_le32((void *)(master_cpu + 0x20)) ||
 	    get_unaligned_le64((void *)(master_cpu + 0x250)) ||
 	    hib_bounds[0] != hib || hib_bounds[1] != hib + HIB_PAGES * PAGE_SIZE ||
@@ -562,6 +599,8 @@ static int __init resume_bsp(unsigned long image, phys_addr_t args, u64 physmap,
 	WRITE_ONCE(*cpu0, master_cpu);
 	WRITE_ONCE(*master, master_cpu);
 	WRITE_ONCE(*self, master_cpu);
+	WRITE_ONCE(*stack_top, boot_stack);
+	WRITE_ONCE(*(u32 *)(boot_stack - VSTART_INIT_STACK_LOCAL), U32_MAX);
 	err = lixnu_bootkc_load_cr3(BOOTPT_PHYS + BOOTPT_PML4, physmap + args,
 				   hib, hib + HIB_PAGES * PAGE_SIZE, args_word,
 				   get_unaligned_le64((void *)image), image + VSTART_RESUME_CR3,
@@ -741,5 +780,8 @@ int __init lixnu_bootkc_invoke_vstart(phys_addr_t args, unsigned long image)
 		pr_info("LIXNU_BOOTKC_SYSCALL_MSRS entry=%#lx syscall=verified sysenter=%s linux=restored\n",
 			image + VSTART_CPU_SYSCALL_INIT,
 			boot_cpu_data.x86_vendor == X86_VENDOR_AMD ? "preserved" : "verified");
+	if (!err)
+		pr_info("LIXNU_BOOTKC_I386_INIT entry=%#lx stack=%#lx early_boot=cleared checkpoint=%#lx linux=restored\n",
+			image + VSTART_I386_INIT, image + VSTART_EXCEPTION_TOP, image + VSTART_STOP_I386_INIT);
 	return err;
 }

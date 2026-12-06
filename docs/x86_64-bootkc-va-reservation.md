@@ -567,6 +567,28 @@ for Haswell TCG and
 `dc0dc18001ba59ad488bc222d3fc0f26d5673705d3b54034f4b40425b179842d`
 for Ryzen nested KVM.
 
-TSC and clock initialization, XNU exception delivery, entry from a
-user-mode syscall, firmware runtime services and execution via the
-outer BootKC entry remain pending.
+### Initialize the TSC and XNU nanotime
+
+The test now runs the original `tsc_init` at `0xffffff80024d8b20`
+and `rtclock_early_init` at `0xffffff80024d3dc0` on the BSP stack.
+Linux boots with `lapic=notscdeadline` so it calibrates the virtual
+local APIC timer. The fixture supplies the live CPUID leaf 1 feature
+bits and the Linux-calibrated TSC and APIC timer frequencies to the
+digest-pinned XNU caches. XNU uses its VMM clock path. The fixture
+skips the early diagnostic print while the console is unavailable.
+
+The probe independently checks the native conversion factors, the
+nanotime generation increment, and the clock copies. It brackets the
+native timestamp with TSC reads on the same vCPU. The checkpoint at
+`0xffffff8002bb15e7` restores the Linux context, and teardown restores
+the XNU CPU cache and clock globals before verifying the BootKC digest.
+
+| VM profile | TSC (kHz) | APIC timer (kHz) | Positive serial log SHA-256 |
+| --- | ---: | ---: | --- |
+| Haswell TCG | 3692941 | 999925 | `d481aa332b3ab13d32339824b66119f1852bba0a95e409f03497c89264d4d483` |
+| Ryzen nested KVM | 3692934 | 999637 | `7a7b39e82c9f16c8f76690ae37b6bcec4da7452c40ff6757885df3ef0b516e20` |
+
+Both valid guests verified the adjusted BootKC digest, ran the
+same-vCPU Linux syscall and powered off. XNU exception delivery, entry
+from a user-mode syscall, firmware runtime services and execution via
+the outer BootKC entry remain pending.

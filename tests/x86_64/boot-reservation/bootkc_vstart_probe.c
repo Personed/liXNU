@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Cooperative BSP checkpoint for the digest-pinned 25G342 test image. */
 #include <crypto/sha2.h>
+#include <linux/math64.h>
 #include <linux/mm.h>
 #include <linux/random.h>
 #include <linux/sizes.h>
 #include <linux/unaligned.h>
+#include <asm/apic.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
+#include <asm/tsc.h>
 #include "lixnu_bootkc_stage.h"
 #include "x86_64_boot_args.h"
 
@@ -35,9 +38,25 @@
 #define VSTART_INIT_WRAPPER	0x1eb1b0
 #define VSTART_WRAPPER_RETURN	0x1eb1b8
 #define VSTART_I386_INIT	0xab15c0
-#define VSTART_STOP_I386_INIT	0xab15dd
+#define VSTART_STOP_I386_INIT	0xab15e7
+#define VSTART_TSC_INIT		0x3d8b20
+#define VSTART_RTCLOCK_INIT	0x3d3dc0
+#define VSTART_TSC_PRINT	0x3d8c4f
 #define VSTART_INIT_GLOBAL	0x1305f48
 #define VSTART_INIT_STACK_LOCAL	0x48
+#define VSTART_CPUID_INFO	0x1307100
+#define VSTART_CPUID_FEATURES	0x1307158
+#define VSTART_CPUID_CACHE	0x1307368
+#define VSTART_CPUID_READY	0x1307370
+#define VSTART_VMM_CACHE	0x1307378
+#define VSTART_VMM_INFO		0x1307380
+#define VSTART_BUS_CLOCK	0x1249160
+#define VSTART_TSC_CLOCK	0x129fa68
+#define VSTART_TSC_SCALE	0x12a0930
+#define VSTART_TSC_INVERSE	0x1251c28
+#define VSTART_NANOTIME		0x10e51c0
+#define VSTART_CLOCK_COPIES	0x12492e0
+#define VSTART_COMMPAGE_CLOCK	0x1309f20
 #define VSTART_NO_FILESET	0x3c69b8
 #define VSTART_OUTER_HEADER	0x100000
 #define VSTART_OUTER_COMMANDS_END 0x10ea07
@@ -101,7 +120,7 @@ static const u8 map_boot_args[] __initconst = {
 	0x48, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x80, 0xff, 0xff, 0xff,
 	0x48, 0x09, 0xc3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
 };
-static const u8 skip_serial[] __initconst = { 0x90, 0x90, 0x90, 0x90, 0x90 };
+static const u8 skip_call[] __initconst = { 0x90, 0x90, 0x90, 0x90, 0x90 };
 /* Save the fileset header in vstart's local, then jump to its adjustment call. */
 static const u8 skip_rebase[] __initconst = {
 	0x48, 0x89, 0x5d, 0xd0, 0xe9, 0x1c, 0x01, 0x00, 0x00,
@@ -146,7 +165,7 @@ static const u8 save_and_return[] __initconst = {
 	VSTART_RETURN_BYTES
 };
 static const u8 return_before_cpu_desc_load[] __initconst = { 0xc3 };
-/* Capture and unwind the original i386_init frame before the TSC call. */
+/* Capture and unwind the original i386_init frame after rtclock_early_init. */
 static const u8 return_from_i386_init[] __initconst = {
 	0x49, 0x89, 0xea, /* mov %rbp,%r10 */
 	0x48, 0x83, 0xc4, 0x30, 0x5b, 0x41, 0x5e, 0x5d, 0xc3,
@@ -170,7 +189,7 @@ static const struct {
 	size_t size;
 } vstart_edits[] __initconst = {
 	{ VSTART_FIRST_LIDT, map_boot_args, sizeof(map_boot_args) },
-	{ VSTART_SERIAL_CALL, skip_serial, sizeof(skip_serial) },
+	{ VSTART_SERIAL_CALL, skip_call, sizeof(skip_call) },
 	{ VSTART_AFTER_HEADER, skip_rebase, sizeof(skip_rebase) },
 	{ VSTART_AP_PATH, zero_alias, sizeof(zero_alias) },
 	{ 0x3c6a62, reject_fileset[0], sizeof(reject_fileset[0]) },
@@ -192,6 +211,7 @@ static const struct {
 	{ VSTART_STOP_CPU_DESC, return_before_cpu_desc_load, sizeof(return_before_cpu_desc_load) },
 	{ VSTART_STOP_I386_INIT, return_from_i386_init, sizeof(return_from_i386_init) },
 	{ VSTART_WRAPPER_RETURN, return_from_xnu_stack, sizeof(return_from_xnu_stack) },
+	{ VSTART_TSC_PRINT, skip_call, sizeof(skip_call) },
 	{ VSTART_NO_FILESET, return_missing_fileset, sizeof(return_missing_fileset) },
 };
 
@@ -217,6 +237,31 @@ struct vstart_platform_state {
 	u64 physmap_max;
 };
 
+struct boot_vmm_info {
+	char vendor[16];
+	u32 family;
+	u32 bus_khz;
+	u32 tsc_khz;
+	u64 applepv_features;
+	u64 kvm_features;
+};
+
+struct boot_bus_clock {
+	u64 scale;
+	u64 inverse;
+	u64 granularity;
+	u64 bus_to_tsc;
+	u64 hz;
+};
+
+struct boot_nanotime {
+	u64 tsc_base;
+	u64 ns_base;
+	u32 scale;
+	u32 shift;
+	u32 generation;
+};
+
 /* The write set of the original vstart tail and cpu_desc_init BSP branch. */
 static struct bsp_snapshot {
 	u64 cpu0;
@@ -224,6 +269,15 @@ static struct bsp_snapshot {
 	u64 boot_stack_top;
 	u64 init_global;
 	u32 early_boot;
+	u64 cpuid_features;
+	u8 cpuid_cache[VSTART_VMM_INFO - VSTART_CPUID_CACHE];
+	struct boot_vmm_info vmm;
+	struct boot_bus_clock bus_clock;
+	u64 tsc_clock[3];
+	u64 tsc_scale;
+	u64 tsc_inverse;
+	struct boot_nanotime nanotime;
+	u64 clock_copies[4];
 	u8 master_ptr[0x20];
 	u8 cpu[0x70];
 	u64 ncpus_lock;
@@ -246,6 +300,15 @@ static const struct {
 	BSP_WRITE(VSTART_MASTER_CPU + 0x40, boot_stack_top),
 	BSP_WRITE(VSTART_INIT_GLOBAL, init_global),
 	BSP_WRITE(VSTART_EARLY_BOOT, early_boot),
+	BSP_WRITE(VSTART_CPUID_FEATURES, cpuid_features),
+	BSP_WRITE(VSTART_CPUID_CACHE, cpuid_cache),
+	BSP_WRITE(VSTART_VMM_INFO, vmm),
+	BSP_WRITE(VSTART_BUS_CLOCK, bus_clock),
+	BSP_WRITE(VSTART_TSC_CLOCK, tsc_clock),
+	BSP_WRITE(VSTART_TSC_SCALE, tsc_scale),
+	BSP_WRITE(VSTART_TSC_INVERSE, tsc_inverse),
+	BSP_WRITE(VSTART_NANOTIME, nanotime),
+	BSP_WRITE(VSTART_CLOCK_COPIES, clock_copies),
 	BSP_WRITE(VSTART_MASTER_PTR, master_ptr),
 	BSP_WRITE(VSTART_MASTER_CPU + 0x250, cpu),
 	BSP_WRITE(VSTART_NCPUS_LOCK, ncpus_lock),
@@ -519,6 +582,79 @@ static bool __init bsp_descriptors_match(unsigned long image, u64 hib_base)
 	return true;
 }
 
+static int __init prepare_clock_input(unsigned long image, struct boot_vmm_info *vmm)
+{
+	u32 eax, ebx, ecx, edx;
+	u64 lapic_khz = (u64)READ_ONCE(lapic_timer_period) * HZ / 1000;
+	u64 *cpuid_cache = (void *)(image + VSTART_CPUID_CACHE);
+	u64 *vmm_cache = (void *)(image + VSTART_VMM_CACHE);
+
+	static_assert(offsetof(struct boot_vmm_info, bus_khz) == 0x14);
+	static_assert(offsetof(struct boot_vmm_info, tsc_khz) == 0x18);
+	static_assert(sizeof(struct boot_vmm_info) == 0x30);
+	if (READ_ONCE(*cpuid_cache) || READ_ONCE(*vmm_cache) ||
+	    READ_ONCE(*(const u64 *)(image + VSTART_COMMPAGE_CLOCK)))
+		return -EBADMSG;
+	if (!READ_ONCE(tsc_khz) || !lapic_khz || lapic_khz > U32_MAX)
+		return -ERANGE;
+
+	cpuid(0x40000000, &eax, &ebx, &ecx, &edx);
+	if (eax < 0x40000000 || eax >= 0x50000000)
+		return -EOPNOTSUPP;
+	put_unaligned_le32(ebx, vmm->vendor);
+	put_unaligned_le32(ecx, vmm->vendor + 4);
+	put_unaligned_le32(edx, vmm->vendor + 8);
+	cpuid(1, &eax, &ebx, &ecx, &edx);
+	if (!(ecx & BIT(31)))
+		return -EOPNOTSUPP;
+
+	vmm->bus_khz = lapic_khz;
+	vmm->tsc_khz = READ_ONCE(tsc_khz);
+	WRITE_ONCE(*(u64 *)(image + VSTART_CPUID_FEATURES), ((u64)ecx << 32) | edx);
+	WRITE_ONCE(*(u8 *)(image + VSTART_CPUID_READY), 1);
+	WRITE_ONCE(*cpuid_cache, image + VSTART_CPUID_INFO);
+	memcpy((void *)(image + VSTART_VMM_INFO), vmm, sizeof(*vmm));
+	WRITE_ONCE(*vmm_cache, image + VSTART_VMM_INFO);
+	return 0;
+}
+
+static bool __init bsp_clock_matches(unsigned long image, const struct boot_vmm_info *vmm,
+				     u64 tsc_start, u64 tsc_end)
+{
+	const struct boot_bus_clock *bus = (void *)(image + VSTART_BUS_CLOCK);
+	const struct boot_nanotime *nt = (void *)(image + VSTART_NANOTIME);
+	const u64 *tsc = (void *)(image + VSTART_TSC_CLOCK);
+	const u64 *copies = (void *)(image + VSTART_CLOCK_COPIES);
+	const u64 ns_q32 = (u64)NSEC_PER_SEC << 32;
+	u64 tsc_hz = (u64)vmm->tsc_khz * 1000;
+	u64 bus_hz = (u64)vmm->bus_khz * 1000;
+	u64 tsc_scale = div64_u64(ns_q32, tsc_hz);
+	u64 bus_scale = div64_u64(ns_q32, bus_hz);
+	u64 tsc_inverse = div64_u64(U64_MAX, tsc_scale);
+	u64 scaled_tsc = tsc_hz;
+	u32 generation = saved_bsp.nanotime.generation + 1;
+	u32 shift = 0;
+
+	static_assert(offsetof(struct boot_nanotime, generation) == 0x18);
+	if (tsc_hz <= 0x3b9bd2d8) {
+		do {
+			scaled_tsc <<= 1;
+			shift++;
+		} while (scaled_tsc < 2 * 0x1dcde96d);
+	}
+	return bus->hz == bus_hz && bus->scale == bus_scale &&
+	       bus->inverse == div64_u64(U64_MAX, bus_scale) &&
+	       bus->granularity == div64_u64(tsc_hz, bus_hz) &&
+	       bus->bus_to_tsc == mul_u64_u64_shr(bus_scale, tsc_inverse, 32) &&
+	       tsc[0] == tsc_hz && tsc[2] != 0 &&
+	       READ_ONCE(*(const u64 *)(image + VSTART_TSC_SCALE)) == tsc_scale &&
+	       READ_ONCE(*(const u64 *)(image + VSTART_TSC_INVERSE)) == tsc_inverse &&
+	       nt->generation == (generation ?: 1) && nt->shift == shift &&
+	       nt->scale == (u32)div64_u64(ns_q32, scaled_tsc) &&
+	       nt->tsc_base >= tsc_start && nt->tsc_base <= tsc_end &&
+	       nt->ns_base == 0 && copies[2] == nt->tsc_base && copies[3] == nt->ns_base;
+}
+
 static int __init activate_bsp(unsigned long root, unsigned long hib)
 {
 	const unsigned long image = VSTART_IMAGE_VA;
@@ -538,6 +674,8 @@ static int __init activate_bsp(unsigned long root, unsigned long hib)
 		.boot_exit = image + VSTART_BSP_EXIT,
 		.boot_stack = image + VSTART_EXCEPTION_TOP,
 	};
+	struct boot_vmm_info vmm = {};
+	u64 tsc_start, tsc_end;
 	unsigned int i;
 	int err;
 
@@ -548,7 +686,12 @@ static int __init activate_bsp(unsigned long root, unsigned long hib)
 	for (i = 0; i < ARRAY_SIZE(sysenter_writes); i++)
 		if (memcmp((void *)(image + sysenter_writes[i]), sysenter, sizeof(sysenter_wrmsr)))
 			return -EBADMSG;
+	err = prepare_clock_input(image, &vmm);
+	if (err)
+		return err;
+	tsc_start = rdtsc_ordered();
 	err = lixnu_bootkc_activate_bsp(root, &bsp);
+	tsc_end = rdtsc_ordered();
 	if (err)
 		return err;
 	/* LTR writes back the busy TSS type through the guest's GDT alias. */
@@ -558,6 +701,13 @@ static int __init activate_bsp(unsigned long root, unsigned long hib)
 	    READ_ONCE(*(const u64 *)(image + VSTART_INIT_GLOBAL)) ||
 	    READ_ONCE(*(const u32 *)(bsp.boot_stack - VSTART_INIT_STACK_LOCAL)))
 		return -EBADMSG;
+	if (!bsp_clock_matches(image, &vmm, tsc_start, tsc_end)) {
+		pr_info("LIXNU_BOOTKC_CLOCKS_REFUSED tsc_khz=%u lapic_khz=%u\n",
+			vmm.tsc_khz, vmm.bus_khz);
+		return -EBADMSG;
+	}
+	pr_info("LIXNU_BOOTKC_CLOCKS tsc_khz=%u lapic_khz=%u nanotime=verified\n",
+		vmm.tsc_khz, vmm.bus_khz);
 	return 0;
 }
 
@@ -579,7 +729,9 @@ static int __init resume_bsp(unsigned long image, phys_addr_t args, u64 physmap,
 	    !vstart_page_access(image + VSTART_CPU_SYSCALL_INIT, _PAGE_PRESENT) ||
 	    !vstart_page_access(image + VSTART_BSP_EXIT, _PAGE_PRESENT) ||
 	    !vstart_page_access(image + VSTART_INIT_WRAPPER, _PAGE_PRESENT) ||
-	    !vstart_page_access(image + VSTART_I386_INIT, _PAGE_PRESENT))
+	    !vstart_page_access(image + VSTART_I386_INIT, _PAGE_PRESENT) ||
+	    !vstart_page_access(image + VSTART_TSC_INIT, _PAGE_PRESENT) ||
+	    !vstart_page_access(image + VSTART_RTCLOCK_INIT, _PAGE_PRESENT))
 		return -EACCES;
 	for (i = 0; i < ARRAY_SIZE(bsp_writes); i++)
 		if (!vstart_page_access(image + bsp_writes[i].image_offset, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX))

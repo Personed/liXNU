@@ -11,8 +11,12 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
-# Run from a dedicated staging directory so failed apt downloads can be removed
-# safely before retrying the same pinned package set.
+# Only clean up files created by this invocation.
+if compgen -G '*.deb' >/dev/null || compgen -G '*.deb.partial' >/dev/null; then
+  echo "APT staging directory already contains package downloads: $PWD" >&2
+  exit 2
+fi
+
 apt_opts=(
   -o Acquire::Retries=3
   -o Acquire::http::Timeout=30

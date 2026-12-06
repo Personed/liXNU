@@ -66,4 +66,16 @@ if compgen -G '*.deb*' >/dev/null; then
   echo "failed package download left partial archives behind" >&2
   exit 1
 fi
+
+mkdir "$STAGE/uses-existing-files"
+cd "$STAGE/uses-existing-files"
+printf '%s\n' 'previous download' > keep.deb
+printf '%s\n' 'previous partial' > keep.deb.partial
+rm -f -- "$APT_CALLS_FILE"
+status=0
+bash "$HELPER" package-a=1 || status=$?
+test "$status" -eq 2
+test ! -e "$APT_CALLS_FILE"
+test "$(<keep.deb)" = 'previous download'
+test "$(<keep.deb.partial)" = 'previous partial'
 echo "pinned APT package download retry fixtures passed"

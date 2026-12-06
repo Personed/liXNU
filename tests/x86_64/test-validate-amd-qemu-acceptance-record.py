@@ -123,6 +123,14 @@ def main() -> int:
             raise AssertionError(f"pending template should validate: {valid.stderr}")
         original_bytes = record.read_bytes()
 
+        record.write_text(
+            '{"record_id": "duplicate-fixture", ' + json.dumps(record_data)[1:],
+            encoding="utf-8",
+        )
+        result = run(record)
+        if result.returncode != 2 or "duplicate JSON key 'record_id'" not in result.stderr:
+            raise AssertionError(f"duplicate record_id was accepted or reported incorrectly: {result}")
+
         record_data["reported_at_utc"] = "2026-12-02T20:22:00Z"
         record.write_text(json.dumps(record_data), encoding="utf-8")
         valid_timestamp = run(record)

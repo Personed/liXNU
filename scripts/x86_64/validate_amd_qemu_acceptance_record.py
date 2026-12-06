@@ -40,12 +40,21 @@ def _is_rfc3339_date_time(value: object) -> bool:
     return parsed.tzinfo is not None and parsed.utcoffset() == timezone.utc.utcoffset(parsed)
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
 def _read_json(path: Path, label: str) -> object:
     try:
         with path.open("r", encoding="utf-8") as source:
-            return json.load(source)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise ValueError(f"cannot read {label}: {path}") from error
+            return json.load(source, object_pairs_hook=_unique_object)
+    except (OSError, ValueError) as error:
+        raise ValueError(f"cannot read {label}: {path}: {error}") from error
 
 
 def _parser() -> argparse.ArgumentParser:

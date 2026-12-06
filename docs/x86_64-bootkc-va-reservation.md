@@ -445,11 +445,11 @@ under the bridged XNU mappings.
 
 The disposable boot arguments select the existing `-nomt_core` path,
 which makes `cpc_early_init` return without configuring CPC. The
-subsequent native store sets `first_avail` to `0x0637b000`. The test
-returns at `0xffffff80024c759c`, before fetching the bootstrap
-CPU descriptor, reads back the still-active XNU root, and restores
-Linux CR3. The saved `first_avail` value and the temporary text edits
-are restored before the whole BootKC digest check.
+subsequent native store sets `first_avail` to `0x0637b000`. The initial
+checkpoint returned at `0xffffff80024c759c`, before the first read of
+the bootstrap CPU data pointer. The bridge reads back the still-active
+XNU root and restores Linux CR3. The test restores `first_avail` and the
+temporary text edits before checking the whole BootKC digest.
 
 Both local VM profiles reached the return, observed the expected
 `first_avail` and passed the subsequent same-vCPU Linux syscall and
@@ -459,6 +459,30 @@ for Haswell TCG and
 `5bf895166590585ae1362700e93ce89a3fe3067bcd2d0d1d848047767adb8559`
 for Ryzen nested KVM.
 
-The remaining stages include XNU CPU descriptor initialization and
-activation, XNU exception and syscall delivery, firmware runtime
-services, and execution via the outer BootKC entry.
+### Initialize the bootstrap CPU descriptors
+
+The profile now continues through the original `cpu_desc_init` call
+and returns at `0xffffff80024c75d2`, just before `cpu_desc_load`. The
+probe checks both staged bootstrap CPU pointers against the expected
+unslid address and adds the 32 MiB slide for this call. It verifies the
+HIB alias bounds and snapshots the BSP branch's writes before entering
+the XNU root.
+
+The test verifies all 256 IDT gates against their expanded inputs, the
+three LDT and TSS entries in the GDT, both TSS interrupt stack pointers,
+and the base and HIB aliases in the per-CPU descriptor index. The
+bridge verifies that Linux's IDTR, GDTR and task register retain their
+original values. The probe restores the snapshot before the final
+adjusted BootKC digest check.
+
+Haswell TCG and Ryzen nested KVM both reached the checkpoint, verified
+the adjusted BootKC digest, ran the same-vCPU Linux syscall and powered
+off. The positive serial log SHA-256 values are
+`d0b365db51c983378055618dcc7111274e2792da87bd8d573645c5d8e94d93b8`
+for Haswell TCG and
+`4433be0bf3bac3233b30d3509269939e054d3870d2c9f81f640dfa358d635504`
+for Ryzen nested KVM.
+
+The remaining stages include activation of XNU CPU descriptors,
+XNU exception and syscall delivery, firmware runtime services,
+and execution via the outer BootKC entry.

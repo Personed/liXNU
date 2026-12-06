@@ -100,6 +100,20 @@ class DoctorTest(unittest.TestCase):
             ):
                 self.assertEqual(doctor.memory_facts("Darwin"), (16 * GIB, expected))
 
+    def test_darwin_bounds_independent_memory_probes(self):
+        timeout = doctor.subprocess.TimeoutExpired
+        vm_stat = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 2.\nPages inactive: 3.\n"
+        cases = [
+            ([timeout("sysctl", 5), vm_stat], (None, 5 * 16384)),
+            ([f"{16 * GIB}\n", timeout("vm_stat", 5)], (16 * GIB, None)),
+        ]
+        for responses, expected in cases:
+            with self.subTest(expected=expected), patch.object(
+                doctor.subprocess, "check_output", side_effect=responses,
+            ) as command:
+                self.assertEqual(doctor.memory_facts("Darwin"), expected)
+                self.assertEqual([call.kwargs["timeout"] for call in command.call_args_list], [5, 5])
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux")
     def test_linux_cpu_facts_use_one_cpu_entry(self):
         with tempfile.TemporaryDirectory() as tmp:

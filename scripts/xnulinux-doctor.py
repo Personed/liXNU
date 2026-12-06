@@ -75,12 +75,14 @@ def memory_facts(system):
         return values.get("MemTotal"), values.get("MemAvailable")
     if system == "Darwin":
         try:
-            total = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True).strip())
+            total = int(subprocess.check_output(
+                ["sysctl", "-n", "hw.memsize"], text=True, timeout=5,
+            ).strip())
         except (OSError, subprocess.SubprocessError, ValueError):
             total = None
         available = None
         try:
-            vm_stat = subprocess.check_output(["vm_stat"], text=True)
+            vm_stat = subprocess.check_output(["vm_stat"], text=True, timeout=5)
             page_size = None
             pages = {}
             for line in vm_stat.splitlines():

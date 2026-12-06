@@ -61,7 +61,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0013-lixnu-bootkc-live-segment-permissions.patch \
   patches/linux/x86_64/0014-lixnu-bootkc-live-handoff-data.patch \
   patches/linux/x86_64/0015-lixnu-bootkc-cooperative-reader.patch \
-  patches/linux/x86_64/0016-lixnu-bootkc-live-platform-tables.patch
+  patches/linux/x86_64/0016-lixnu-bootkc-live-platform-tables.patch \
+  patches/linux/x86_64/0017-lixnu-bootkc-live-metadata-alias.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -175,6 +176,33 @@ reader, cleanup and normal shutdown. Positive serial log SHA-256:
 `1b44f93353479ee6e6c78bff8448b56f855a0659b7ebeb3929dc0c05cbe24f68` for
 Haswell TCG and
 `359b12ce4bc1c16c99ae2174d2da5fbef713a52bb8c5edd32199cf56c34c6c71` for
-Ryzen nested KVM. This validator reads the tables through Linux's
-direct map. The XNU bootstrap high alias for the metadata prefix still
-needs to be established before running the XNU consumer.
+Ryzen nested KVM. This initial validator reads the tables through
+Linux's direct map.
+
+## Map the owned metadata at the bootstrap high alias
+
+The `0017-lixnu-bootkc-live-metadata-alias.patch` allocates a second
+Linux vmap area at `0xffffff8002000000` while the physical lease is
+held. It maps only the five pages containing `boot_args`, the EFI
+memory map, the Apple Device Tree, the EFI/ACPI roots and the copied
+MADT. The following page is an unmapped guard. The mapping uses
+the address translation in the public x86 `ml_static_ptovirt()`.
+[Public XNU address translation](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/i386/machine_routines.c#L122-L130)
+
+The test verifies the EFI memory map, ADT and EFI/ACPI pointers and
+checksums through the high alias. It passes that same read-only,
+non-executable argument page to the bounded reader. The Linux direct
+alias of the argument page is also read-only during the call. After
+the reader returns, the test removes both the metadata and BootKC
+mappings before restoring write access and scrubbing the lease.
+
+Both local guests reported five verified pages and an absent guard,
+then called the reader using `0xffffff8002000000`. The same-vCPU Linux
+syscall and normal shutdown passed after teardown. The positive serial
+log SHA-256 values are
+`4bff269a39d0ab29d590021ac1b8f48d2d3c68c5f203aab84d2acd8a8e925e7f` for
+Haswell TCG and
+`007eb9685685c948ea5af9c41a00948856a1243f63406fef7b3ffcb2231427b9` for
+Ryzen nested KVM. This exercises `ml_static_ptovirt()`'s address relation
+with a Linux-owned mapping. An XNU-owned physmap and execution of the
+XNU firmware consumer remain separate work.

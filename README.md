@@ -1,20 +1,19 @@
 # liXNU
 
-Port xnulinux's hosted-XNU runtime to physical x86_64 Intel and AMD Linux PCs, targeting macOS Tahoe 26.7.3 build 25G342 while preserving the existing direct ARM64 path. Native x86_64 remains experimental and fail-closed until the exact target XNU/KDK source is verified and separate physical Intel and AMD acceptance is documented. QEMU/KVM guest launching and ARM64 TCG tests are complementary paths, not evidence of native x86 support or universal PC compatibility.
+Run Apple's open-source XNU kernel inside Linux. On ARM64, the `fki.ko` host interface and `xnu.ko` module run Darwin and Linux processes side by side. The x86_64 port targets physical PCs with Intel and AMD CPUs.
 
-On ARM64, xnulinux builds XNU, the open-source kernel of macOS, from Apple's published sources and runs it as a loadable kernel
-module (`xnu.ko`) inside an unmodified arm64 Linux kernel. The hosted XNU drives the CPU and MMU directly, so macOS
-processes run natively next to Linux processes on the same CPUs. Linux lends XNU its memory, timers, files, network and
-GPU through a small interface module (`fki.ko`).
+[Architecture support](#architecture-support) · [Requirements](#requirements) · [Building and running](#building-and-running) · [Validation records](docs/portability-validation.md)
 
-On x86_64 Linux PCs, the target is to build and run architecture-matched `fki.ko` and `xnu.ko` directly in Linux, hosting macOS Tahoe 26.7.3 build 25G342. XNU execution remains fail-closed; no native x86_64 hosted-XNU boot has been validated yet.
+## Which path should I use?
 
-The repository also contains a QEMU/KVM macOS guest launcher and QEMU TCG ARM64 tests. These are complementary experiments and do not satisfy the native x86_64 hosted-XNU target. Firmware, Linux userspace, module builds, the XNU
-module probe, the PureDarwin console, and a macOS desktop are separate validation stages; see
-[`docs/portability-validation.md`](docs/portability-validation.md).
+| Path | Verified scope | Guide |
+| --- | --- | --- |
+| **ARM64 direct hosting** | macOS 27 desktop on the recorded Apple Silicon Linux VM and bare-metal NVIDIA DGX Spark profiles. | [Hosted service](docs/hosted-service.md) |
+| **x86_64 direct hosting** | Experimental. Execution remains fail-closed pending provenance for Tahoe 26.7.3 / 25G342 and separate physical acceptance on Intel and AMD. | [Source gate](docs/x86_64-tahoe-26.7.3-source-gate.md) · [Native acceptance](docs/x86_64-native-acceptance-runbook.md) |
+| **ARM64 guest on an x86_64 host** | QEMU TCG portability tests report the furthest stage reached, including the PureDarwin console on recorded profiles. | [QEMU ARM64 guide](docs/qemu.md) |
+| **x86_64 macOS guest** | Separate QEMU/KVM guest experiment with its own host and guest requirements. | [QEMU/KVM launcher](#experimental-x86_64-macos-guest-qemukvm) |
 
-On a supported ARM64 host with a stock Ubuntu kernel, `insmod xnu.ko` boots a macOS 27 system disk made by Apple's own installer to the
-desktop: loginwindow, WindowServer, Dock, Finder, Safari and Chrome.
+An ARM64 Linux guest boot, an XNU module probe, a PureDarwin console and a macOS desktop each have separate evidence in the [validation records](docs/portability-validation.md).
 
 ![macOS and Linux userspace side by side](docs/images/macos-and-linux.jpg)
 
@@ -22,6 +21,9 @@ desktop: loginwindow, WindowServer, Dock, Finder, Safari and Chrome.
 WindowServer, Dock and Finder running). Right: from that macOS, an SSH session into the Linux it runs inside (Ubuntu,
 Linux 7.0, the `xnu` and `fki` modules loaded, and the `insmod xnu.ko` process the macOS kernel runs in).
 Straight from the hosted framebuffer, 1280×800.*
+
+<details>
+<summary>More ARM64 desktop evidence</summary>
 
 ![The hosted macOS desktop](docs/images/desktop.jpg)
 
@@ -45,6 +47,8 @@ host into the hosted Darwin userspace.*
 
 *Inside the hosted macOS on DGX Spark: About This Mac (`Chip: Unknown`, `7.80 GB` memory, `macOS Golden Gate 27.2`)
 alongside `sysctl machdep.cpu` (`ARM processor`, `hw.cpufamily: 0`, `hw.ncpu: 4`) and `hw.optional.arm`.*
+
+</details>
 
 ## Current ARM64 hosting model
 

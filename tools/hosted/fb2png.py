@@ -12,7 +12,11 @@ parser.add_argument("dump")
 parser.add_argument("width", type=int)
 parser.add_argument("height", type=int)
 parser.add_argument("output")
-args = parser.parse_args()
+arguments = sys.argv[1:]
+if len(arguments) == 4:
+    # The screenshot command passes four positional values, including literal paths.
+    arguments = ["--", *arguments]
+args = parser.parse_args(arguments)
 src, w, h, out = args.dump, args.width, args.height, args.output
 if w <= 0 or h <= 0:
     parser.error("width and height must be positive")

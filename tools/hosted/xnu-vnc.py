@@ -366,8 +366,12 @@ def main(argv=None):
         )
         sys.exit(2)
 
-    w_s, h_s = args.screen.lower().split("x", 1)
-    width, height = int(w_s), int(h_s)
+    try:
+        width, height = map(int, args.screen.lower().split("x", 1))
+    except ValueError:
+        p.error("--screen must be WIDTHxHEIGHT with dimensions from 1 to 65535")
+    if not (1 <= width <= 65535 and 1 <= height <= 65535):
+        p.error("--screen must be WIDTHxHEIGHT with dimensions from 1 to 65535")
     writer = InputWriter(args.input, width, height)
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

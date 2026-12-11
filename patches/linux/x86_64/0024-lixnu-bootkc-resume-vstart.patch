@@ -1,0 +1,13 @@
+diff --git a/arch/x86/kernel/lixnu_bootkc_handoff.c b/arch/x86/kernel/lixnu_bootkc_handoff.c
+--- a/arch/x86/kernel/lixnu_bootkc_handoff.c
++++ b/arch/x86/kernel/lixnu_bootkc_handoff.c
+@@ -31 +31,2 @@
+-		.command_line = "",
++		.command_line = "-nomt_core",
++		.command_line_length = sizeof("-nomt_core") - 1,
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -30 +30 @@
+-				u64 args_word, u64 hib_word);
++				u64 args_word, u64 hib_word, unsigned long tail);

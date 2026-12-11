@@ -42,6 +42,9 @@ struct bootkc_cpu_switch {
 	u16 xnu_tr;
 	u16 xnu_ldt;
 	struct bootkc_msr_switch syscall_msrs[7];
+	unsigned long boot_exit;
+	unsigned long xnu_stack;
+	unsigned long xnu_frame;
 };
 
 void lixnu_bootkc_cr3_sample(unsigned long root, unsigned long physmap,
@@ -56,6 +59,7 @@ int __init lixnu_bootkc_activate_bsp(unsigned long root, const struct lixnu_boot
 {
 	struct desc_struct shadow[GDT_ENTRIES];
 	struct bootkc_cpu_switch state = {
+		.boot_exit = bsp->boot_exit,
 		.syscall_msrs = {
 			{ .index = MSR_IA32_SYSENTER_CS },
 			{ .index = MSR_IA32_SYSENTER_ESP },
@@ -89,7 +93,9 @@ int __init lixnu_bootkc_activate_bsp(unsigned long root, const struct lixnu_boot
 	static_assert(offsetof(struct bootkc_cpu_switch, xnu_tr) == 92);
 	static_assert(offsetof(struct bootkc_cpu_switch, xnu_ldt) == 94);
 	static_assert(offsetof(struct bootkc_cpu_switch, syscall_msrs) == 96);
-	static_assert(sizeof(struct bootkc_cpu_switch) == 264);
+	static_assert(offsetof(struct bootkc_cpu_switch, boot_exit) == 264);
+	static_assert(offsetof(struct bootkc_cpu_switch, xnu_stack) == 272);
+	static_assert(offsetof(struct bootkc_cpu_switch, xnu_frame) == 280);
 	static_assert(sizeof(struct bootkc_msr_switch) == 24);
 	static_assert(offsetof(struct bootkc_msr_switch, index) == 0);
 	static_assert(offsetof(struct bootkc_msr_switch, linux_value) == 8);
@@ -135,6 +141,11 @@ int __init lixnu_bootkc_activate_bsp(unsigned long root, const struct lixnu_boot
 	    ldt != state.linux_ldt ||
 	    memcmp(shadow, (const void *)state.linux_gdt.address, sizeof(shadow)))
 		return -EIO;
+	if (state.xnu_stack != bsp->boot_stack || state.xnu_frame != bsp->boot_stack - 16) {
+		pr_info("LIXNU_BOOTKC_I386_INIT_REFUSED stack=%#lx frame=%#lx\n",
+			state.xnu_stack, state.xnu_frame);
+		return -EBADMSG;
+	}
 	if (state.xnu_idt.address != bsp->idt || state.xnu_idt.size != 0x1000 ||
 	    state.xnu_gdt.address != bsp->gdt || state.xnu_gdt.size != 0x97 ||
 	    state.xnu_ldt != 0x30 || state.xnu_tr != 0x40 ||
@@ -204,7 +215,7 @@ static bool __init linux_bridge_ready(const unsigned long *top, const unsigned l
 	       inherited_address((unsigned long)lixnu_bootkc_cr3_sample, top, kernel) &&
 	       inherited_address((unsigned long)lixnu_bootkc_cr3_sample + 127, top, kernel) &&
 	       inherited_address((unsigned long)lixnu_bootkc_activate_cpu, top, kernel) &&
-	       inherited_address((unsigned long)lixnu_bootkc_activate_cpu + 255, top, kernel);
+	       inherited_address((unsigned long)lixnu_bootkc_activate_cpu + 383, top, kernel);
 }
 
 static bool __init linux_alias_present(unsigned long addr)

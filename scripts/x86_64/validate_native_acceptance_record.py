@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Validate the structure and declared formats of a native XNU run record.
+"""Validate a native XNU run record and optionally hash its local evidence files.
 
-This command is read-only. A successful schema check does not authenticate the
-machine, artifacts, evidence files, or events described by the record.
+The command is read-only. A matching hash establishes the identity of the
+referenced bytes. Authenticity and the events recorded require independent review.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import re
+import stat
 import sys
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -19,6 +23,15 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = REPO_ROOT / "docs/x86_64-native-acceptance-record-v1.schema.json"
+_FILE_REFERENCE_FIELDS = (
+    ("uri", "sha256"),
+    ("artifact_uri", "artifact_sha256"),
+    ("source_uri", "source_tree_sha256"),
+    ("kernel_artifact_uri", "kernel_artifact_sha256"),
+    ("kdk_uri", "kdk_sha256"),
+)
+_EXTERNAL_URI = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s]")
+_WINDOWS_DRIVE_PATH = re.compile(r"^[A-Za-z]:[/\\]")
 _RFC3339_DATE_TIME = re.compile(
     r"^(?P<year>[0-9]{4})-(?P<month>[0-9]{2})-(?P<day>[0-9]{2})T"
     r"(?P<hour>[0-9]{2}):(?P<minute>[0-9]{2}):(?P<second>[0-9]{2})"
@@ -66,6 +79,94 @@ def _json_pointer(path: Any) -> str:
 def _load_json(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as source:
         return json.load(source)
+
+
+def _file_references(
+    value: Any, path: tuple[str | int, ...] = ()
+) -> Iterator[tuple[str, str, str | None]]:
+    """Yield URI fields and their declared digests from a schema-valid record."""
+    if isinstance(value, dict):
+        for uri_field, sha_field in _FILE_REFERENCE_FIELDS:
+            uri = value.get(uri_field)
+            if uri is not None:
+                yield _json_pointer((*path, uri_field)), uri, value.get(sha_field)
+        for key, child in value.items():
+            yield from _file_references(child, (*path, key))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _file_references(child, (*path, index))
+
+
+def _hash_bundle_file(root_fd: int, relative_path: Path) -> str:
+    # Open each component relative to the already-open bundle directory. This
+    # prevents a symlink swap from redirecting reads outside the selected bundle.
+    directory_fd = os.dup(root_fd)
+    try:
+        for part in relative_path.parts[:-1]:
+            child_fd = os.open(
+                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd
+            )
+            os.close(directory_fd)
+            directory_fd = child_fd
+        file_fd = os.open(
+            relative_path.name,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=directory_fd,
+        )
+    finally:
+        os.close(directory_fd)
+
+    try:
+        before = os.fstat(file_fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("bundle reference must identify a regular file")
+        digest = hashlib.sha256()
+        while block := os.read(file_fd, 1024 * 1024):
+            digest.update(block)
+        after = os.fstat(file_fd)
+        if (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError("bundle file changed while being read")
+    finally:
+        os.close(file_fd)
+    return digest.hexdigest()
+
+
+def _verify_bundle(record: Any, root_fd: int) -> tuple[int, int, list[str]]:
+    matched = external = 0
+    errors: list[str] = []
+    digests: dict[Path, str] = {}
+    for pointer, uri, expected in _file_references(record):
+        if uri.lower().startswith("file:/") or _WINDOWS_DRIVE_PATH.match(uri):
+            errors.append(f"{pointer}: use a bundle-relative path for local evidence")
+            continue
+        if _EXTERNAL_URI.match(uri):
+            external += 1
+            continue
+
+        path = Path(uri)
+        if path.is_absolute() or not path.parts or ".." in path.parts or "\0" in uri:
+            errors.append(f"{pointer}: use a bundle-relative path without parent traversal")
+            continue
+        if uri.endswith(("/", "/.")):
+            errors.append(f"{pointer}: bundle reference must identify a regular file")
+            continue
+        if expected is None:
+            errors.append(f"{pointer}: local evidence requires a SHA-256 digest")
+            continue
+        try:
+            if path not in digests:
+                digests[path] = _hash_bundle_file(root_fd, path)
+        except OSError as error:
+            errors.append(f"{pointer}: cannot read bundle file ({error.strerror})")
+            continue
+        except ValueError as error:
+            errors.append(f"{pointer}: {error}")
+            continue
+        if digests[path] == expected.lower():
+            matched += 1
+        else:
+            errors.append(f"{pointer}: bundle file SHA-256 does not match the record")
+    return matched, external, errors
 
 
 def _is_rfc3339_date_time(value: Any) -> bool:
@@ -131,10 +232,16 @@ def main(
     parser = argparse.ArgumentParser(
         description=(
             "Validate a native hosted-XNU acceptance record against the "
-            "repository's Draft 2020-12 schema. This does not authenticate evidence."
+            "repository's Draft 2020-12 schema and optionally verify local evidence hashes."
         )
     )
     parser.add_argument("record", type=Path, help="record JSON to validate")
+    parser.add_argument(
+        "--evidence-root",
+        type=Path,
+        metavar="DIRECTORY",
+        help="verify SHA-256 for bundle-relative file references on a Linux review host",
+    )
     args = parser.parse_args(argv)
 
     if jsonschema_module is None:
@@ -204,6 +311,27 @@ def main(
         for error in errors:
             print(f"  {_json_pointer(error.absolute_path)}: {error.message}", file=sys.stderr)
         return 1
+
+    if args.evidence_root is not None:
+        if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+            print("bundle verification requires directory-relative file access", file=sys.stderr)
+            return 2
+        try:
+            root_fd = os.open(args.evidence_root, os.O_RDONLY | os.O_DIRECTORY)
+        except (OSError, ValueError) as error:
+            print(f"cannot open evidence bundle directory: {error}", file=sys.stderr)
+            return 2
+        try:
+            matched, external, bundle_errors = _verify_bundle(record, root_fd)
+        finally:
+            os.close(root_fd)
+        if bundle_errors:
+            print(f"{args.record}: invalid native acceptance bundle:", file=sys.stderr)
+            for error in bundle_errors:
+                print(f"  {error}", file=sys.stderr)
+            return 1
+        print(f"Bundle file references with matching SHA-256: {matched}")
+        print(f"External evidence references for manual review: {external}")
 
     print(
         "Record structure and JSON Schema formats are valid; "

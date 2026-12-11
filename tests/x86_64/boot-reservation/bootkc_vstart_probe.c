@@ -5,6 +5,7 @@
 #include <linux/mm.h>
 #include <linux/random.h>
 #include <linux/sizes.h>
+#include <linux/sort.h>
 #include <linux/unaligned.h>
 #include <asm/apic.h>
 #include <asm/pgtable.h>
@@ -38,7 +39,19 @@
 #define VSTART_INIT_WRAPPER	0x1eb1b0
 #define VSTART_WRAPPER_RETURN	0x1eb1b8
 #define VSTART_I386_INIT	0xab15c0
-#define VSTART_STOP_I386_INIT	0xab15e7
+#define VSTART_STOP_I386_INIT	0xab16d2
+#define VSTART_PERF_TRACE	0xab163b
+#define VSTART_MCA_CALL		0xab166a
+#define VSTART_BOOT_CPU_ID	0x170370
+#define VSTART_TRACE_CONTROL	0x1375b8
+#define VSTART_TRACE_BUFFER	0x131b000
+#define VSTART_STARTUP_BOOTSTRAP	0xaa81f3
+#define VSTART_STOP_STARTUP	0xaa825c
+#define VSTART_STARTUP_POINTER	0x1e6798
+#define VSTART_STARTUP_TABLE	0x134cac0
+#define VSTART_STARTUP_END	0x135fdb0
+#define VSTART_STARTUP_BYTES	(VSTART_STARTUP_END - VSTART_STARTUP_TABLE)
+#define VSTART_BOOT_STACK_BYTES	SZ_16K
 #define VSTART_TSC_INIT		0x3d8b20
 #define VSTART_RTCLOCK_INIT	0x3d3dc0
 #define VSTART_TSC_PRINT	0x3d8c4f
@@ -165,10 +178,16 @@ static const u8 save_and_return[] __initconst = {
 	VSTART_RETURN_BYTES
 };
 static const u8 return_before_cpu_desc_load[] __initconst = { 0xc3 };
-/* Capture and unwind the original i386_init frame after rtclock_early_init. */
+/* Capture and unwind the original i386_init frame after the startup sort. */
 static const u8 return_from_i386_init[] __initconst = {
 	0x49, 0x89, 0xea, /* mov %rbp,%r10 */
 	0x48, 0x83, 0xc4, 0x30, 0x5b, 0x41, 0x5e, 0x5d, 0xc3,
+};
+/* Jump over the optional trace that reads the Intel performance MSRs. */
+static const u8 skip_perf_trace[] __initconst = { 0xe9, 0x2a, 0, 0, 0 };
+/* Unwind kernel_startup_bootstrap before static-if initialization. */
+static const u8 return_after_startup_sort[] __initconst = {
+	0x58, 0x5b, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3,
 };
 static const u8 return_from_xnu_stack[] __initconst = { 0x41, 0xff, 0xe5 }; /* jmp *%r13 */
 static const u8 sysenter_wrmsr[] __initconst = { 0x0f, 0x30 };
@@ -210,6 +229,9 @@ static const struct {
 	{ VSTART_SAVE_STUB, save_and_return, sizeof(save_and_return) },
 	{ VSTART_STOP_CPU_DESC, return_before_cpu_desc_load, sizeof(return_before_cpu_desc_load) },
 	{ VSTART_STOP_I386_INIT, return_from_i386_init, sizeof(return_from_i386_init) },
+	{ VSTART_PERF_TRACE, skip_perf_trace, sizeof(skip_perf_trace) },
+	{ VSTART_MCA_CALL, skip_call, sizeof(skip_call) },
+	{ VSTART_STOP_STARTUP, return_after_startup_sort, sizeof(return_after_startup_sort) },
 	{ VSTART_WRAPPER_RETURN, return_from_xnu_stack, sizeof(return_from_xnu_stack) },
 	{ VSTART_TSC_PRINT, skip_call, sizeof(skip_call) },
 	{ VSTART_NO_FILESET, return_missing_fileset, sizeof(return_missing_fileset) },
@@ -262,6 +284,25 @@ struct boot_nanotime {
 	u32 generation;
 };
 
+struct boot_trace_record {
+	u64 timestamp;
+	u8 args[32];
+	u64 arg5;
+	u32 debugid;
+	u32 cpu;
+	u64 reserved;
+};
+
+struct boot_startup_entry {
+	u32 subsystem;
+	u32 rank;
+	u64 handler;
+	u64 argument;
+};
+
+static struct boot_startup_entry startup_scratch[VSTART_STARTUP_BYTES /
+						 sizeof(struct boot_startup_entry)] __initdata;
+
 /* The write set of the original vstart tail and cpu_desc_init BSP branch. */
 static struct bsp_snapshot {
 	u64 cpu0;
@@ -284,7 +325,7 @@ static struct bsp_snapshot {
 	u8 gdt[0x38];
 	u8 tss[0x10];
 	struct boot_idt_gate idt[PAGE_SIZE / sizeof(struct boot_idt_gate)];
-	u8 boot_stack[PAGE_SIZE];
+	u8 boot_stack[VSTART_BOOT_STACK_BYTES];
 } saved_bsp __initdata;
 
 #define BSP_WRITE(image_offset, field) \
@@ -315,7 +356,7 @@ static const struct {
 	BSP_WRITE(VSTART_MASTER_GDT + 0x30, gdt),
 	BSP_WRITE(VSTART_MASTER_TSS + 0x24, tss),
 	BSP_WRITE(VSTART_HIB_VECTORS, idt),
-	BSP_WRITE(VSTART_EXCEPTION_TOP - PAGE_SIZE, boot_stack),
+	BSP_WRITE(VSTART_EXCEPTION_TOP - VSTART_BOOT_STACK_BYTES, boot_stack),
 };
 
 bool __init lixnu_bootkc_adjusted_digest_matches(const u8 *image, size_t size)
@@ -337,10 +378,12 @@ int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source)
 	u64 *desc = (void *)(mapped + VSTART_HIB_DESC);
 	u64 *vectors = (void *)(mapped + VSTART_HIB_VECTORS);
 	u64 *entry = (void *)(mapped + VSTART_HIB_ENTRY_POINTERS);
+	u64 *startup = (void *)(mapped + VSTART_STARTUP_POINTER);
 	unsigned int i;
 
 	BUILD_BUG_ON(sizeof(map_boot_args) != 0x3c6a2b - VSTART_FIRST_LIDT);
 	BUILD_BUG_ON(VSTART_AP_PATH + sizeof(zero_alias) != VSTART_NO_FILESET);
+	BUILD_BUG_ON(sizeof(startup_scratch) != VSTART_STARTUP_BYTES);
 	/* The caller has verified the complete original and rebased digests. */
 	if ((unsigned long)mapped != VSTART_IMAGE_VA)
 		return -ERANGE;
@@ -364,6 +407,13 @@ int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source)
 	if (entry[0] != VSTART_UNSLID_HIB + VSTART_HIB_SYSCALL ||
 	    entry[1] != VSTART_UNSLID_HIB + VSTART_HIB_SYSENTER)
 		return -ENOEXEC;
+	if (*startup != VSTART_IMAGE_VA - VSTART_SLIDE + VSTART_STARTUP_TABLE ||
+	    memcmp(mapped + VSTART_STARTUP_TABLE, source + VSTART_STARTUP_TABLE, VSTART_STARTUP_BYTES))
+		return -EBADMSG;
+	if (memcmp(mapped + VSTART_BOOT_CPU_ID, source + VSTART_BOOT_CPU_ID, sizeof(u32)) ||
+	    memcmp(mapped + VSTART_TRACE_CONTROL, source + VSTART_TRACE_CONTROL, 3 * sizeof(u32)) ||
+	    memcmp(mapped + VSTART_TRACE_BUFFER, source + VSTART_TRACE_BUFFER, 2 * sizeof(struct boot_trace_record)))
+		return -EBADMSG;
 	for (i = 0; i < ARRAY_SIZE(sysenter_writes); i++)
 		if (memcmp(mapped + sysenter_writes[i], sysenter_wrmsr, sizeof(sysenter_wrmsr)))
 			return -EBADMSG;
@@ -379,6 +429,7 @@ int __init lixnu_bootkc_prepare_vstart(u8 *mapped, const u8 *source)
 	desc[3] += VSTART_SLIDE;
 	entry[0] += VSTART_SLIDE;
 	entry[1] += VSTART_SLIDE;
+	*startup += VSTART_SLIDE;
 	/* The native Intel SYSENTER setup writes long-mode addresses. */
 	if (boot_cpu_data.x86_vendor == X86_VENDOR_AMD)
 		for (i = 0; i < ARRAY_SIZE(sysenter_writes); i++)
@@ -400,6 +451,11 @@ void __init lixnu_bootkc_restore_vstart(u8 *direct, const u8 *source)
 	memcpy(direct + VSTART_HIB_DESC, source + VSTART_HIB_DESC, 64);
 	memcpy(direct + VSTART_HIB_VECTORS, source + VSTART_HIB_VECTORS, PAGE_SIZE);
 	memcpy(direct + VSTART_HIB_ENTRY_POINTERS, source + VSTART_HIB_ENTRY_POINTERS, 2 * sizeof(u64));
+	memcpy(direct + VSTART_STARTUP_POINTER, source + VSTART_STARTUP_POINTER, sizeof(u64));
+	memcpy(direct + VSTART_STARTUP_TABLE, source + VSTART_STARTUP_TABLE, VSTART_STARTUP_BYTES);
+	memcpy(direct + VSTART_BOOT_CPU_ID, source + VSTART_BOOT_CPU_ID, sizeof(u32));
+	memcpy(direct + VSTART_TRACE_CONTROL, source + VSTART_TRACE_CONTROL, 3 * sizeof(u32));
+	memcpy(direct + VSTART_TRACE_BUFFER, source + VSTART_TRACE_BUFFER, 2 * sizeof(struct boot_trace_record));
 	for (i = 0; i < ARRAY_SIZE(sysenter_writes); i++)
 		memcpy(direct + sysenter_writes[i], source + sysenter_writes[i], sizeof(sysenter_wrmsr));
 }
@@ -409,8 +465,24 @@ static bool __init vstart_page_access(unsigned long address, unsigned long acces
 	const unsigned long mask = _PAGE_PRESENT | _PAGE_USER | _PAGE_RW | _PAGE_NX;
 	unsigned int level;
 	pte_t *pte = lookup_address(address, &level);
+	unsigned long flags = pte ? pte_val(*pte) & mask : 0;
 
-	return pte && level == PG_LEVEL_4K && (pte_val(*pte) & mask) == access;
+	if (!pte || level != PG_LEVEL_4K || flags != access) {
+		pr_info("LIXNU_BOOTKC_VSTART_ACCESS_REFUSED address=%#lx flags=%#lx expected=%#lx\n",
+			address, flags, access);
+		return false;
+	}
+	return true;
+}
+
+static bool __init vstart_range_access(unsigned long start, size_t size, unsigned long access)
+{
+	unsigned long page;
+
+	for (page = start & PAGE_MASK; page < start + size; page += PAGE_SIZE)
+		if (!vstart_page_access(page, access))
+			return false;
+	return true;
 }
 
 static bool __init gate_matches(const struct boot_idt_gate *input,
@@ -655,12 +727,58 @@ static bool __init bsp_clock_matches(unsigned long image, const struct boot_vmm_
 	       nt->ns_base == 0 && copies[2] == nt->tsc_base && copies[3] == nt->ns_base;
 }
 
+static bool __init startup_is_ordered(const struct boot_startup_entry *entries)
+{
+	unsigned int i;
+
+	for (i = 1; i < ARRAY_SIZE(startup_scratch); i++) {
+		const struct boot_startup_entry *prev = &entries[i - 1];
+		const struct boot_startup_entry *next = &entries[i];
+
+		if (prev->subsystem > next->subsystem ||
+		    (prev->subsystem == next->subsystem && prev->rank > next->rank))
+			return false;
+	}
+	return true;
+}
+
+static int __init startup_entry_bytes_cmp(const void *left, const void *right)
+{
+	return memcmp(left, right, sizeof(struct boot_startup_entry));
+}
+
+static void __init startup_entry_digest(const struct boot_startup_entry *entries, u8 *digest)
+{
+	/* Native qsort may reorder ties, so compare a canonical copy of every full record. */
+	memcpy(startup_scratch, entries, sizeof(startup_scratch));
+	sort(startup_scratch, ARRAY_SIZE(startup_scratch), sizeof(startup_scratch[0]),
+	     startup_entry_bytes_cmp, NULL);
+	sha256((const u8 *)startup_scratch, sizeof(startup_scratch), digest);
+}
+
+static bool __init bootstrap_trace_matches(unsigned long image)
+{
+	static const char first[32] __initconst = "i386_init";
+	static const char second[32] __initconst = "kernel_startup_bootstrap";
+	const struct boot_trace_record *records = (void *)(image + VSTART_TRACE_BUFFER);
+	const u32 *control = (void *)(image + VSTART_TRACE_CONTROL);
+
+	BUILD_BUG_ON(sizeof(*records) != 64);
+	return READ_ONCE(control[1]) == 2 && records[0].debugid == 0x07020010 &&
+	       records[1].debugid == 0x07020010 && records[0].timestamp &&
+	       records[1].timestamp > records[0].timestamp &&
+	       !memcmp(records[0].args, first, sizeof(first)) &&
+	       !memcmp(records[1].args, second, sizeof(second));
+}
+
 static int __init activate_bsp(unsigned long root, unsigned long hib)
 {
 	const unsigned long image = VSTART_IMAGE_VA;
 	const u64 *gdt = (void *)(image + VSTART_MASTER_GDT);
 	const u64 *first_avail = (void *)(image + VSTART_FIRST_AVAIL);
 	const u64 *entry = (void *)(image + VSTART_HIB_ENTRY_POINTERS);
+	const struct boot_startup_entry *startup = (void *)(image + VSTART_STARTUP_TABLE);
+	const u32 *trace_control = (void *)(image + VSTART_TRACE_CONTROL);
 	const u8 *sysenter = boot_cpu_data.x86_vendor == X86_VENDOR_AMD ? sysenter_nop : sysenter_wrmsr;
 	const struct lixnu_bootkc_bsp bsp = {
 		.cpu = image + VSTART_MASTER_CPU,
@@ -675,6 +793,7 @@ static int __init activate_bsp(unsigned long root, unsigned long hib)
 		.boot_stack = image + VSTART_EXCEPTION_TOP,
 	};
 	struct boot_vmm_info vmm = {};
+	u8 original_entries[SHA256_DIGEST_SIZE], sorted_entries[SHA256_DIGEST_SIZE];
 	u64 tsc_start, tsc_end;
 	unsigned int i;
 	int err;
@@ -683,6 +802,11 @@ static int __init activate_bsp(unsigned long root, unsigned long hib)
 		return -EBADMSG;
 	if (entry[0] != image + VSTART_HIB_SYSCALL || entry[1] != image + VSTART_HIB_SYSENTER)
 		return -EBADMSG;
+	if (READ_ONCE(*(const u64 *)(image + VSTART_STARTUP_POINTER)) != (unsigned long)startup ||
+	    trace_control[0] || trace_control[1] ||
+	    READ_ONCE(*(const u32 *)(image + VSTART_BOOT_CPU_ID)) || startup_is_ordered(startup))
+		return -EBADMSG;
+	startup_entry_digest(startup, original_entries);
 	for (i = 0; i < ARRAY_SIZE(sysenter_writes); i++)
 		if (memcmp((void *)(image + sysenter_writes[i]), sysenter, sizeof(sysenter_wrmsr)))
 			return -EBADMSG;
@@ -706,8 +830,14 @@ static int __init activate_bsp(unsigned long root, unsigned long hib)
 			vmm.tsc_khz, vmm.bus_khz);
 		return -EBADMSG;
 	}
+	startup_entry_digest(startup, sorted_entries);
+	if (!bootstrap_trace_matches(image) || !startup_is_ordered(startup) ||
+	    memcmp(original_entries, sorted_entries, SHA256_DIGEST_SIZE))
+		return -EBADMSG;
 	pr_info("LIXNU_BOOTKC_CLOCKS tsc_khz=%u lapic_khz=%u nanotime=verified\n",
 		vmm.tsc_khz, vmm.bus_khz);
+	pr_info("LIXNU_BOOTKC_STARTUP entry=%#lx records=%zu order=verified permutation=verified trace=verified\n",
+		image + VSTART_STARTUP_BOOTSTRAP, ARRAY_SIZE(startup_scratch));
 	return 0;
 }
 
@@ -731,10 +861,17 @@ static int __init resume_bsp(unsigned long image, phys_addr_t args, u64 physmap,
 	    !vstart_page_access(image + VSTART_INIT_WRAPPER, _PAGE_PRESENT) ||
 	    !vstart_page_access(image + VSTART_I386_INIT, _PAGE_PRESENT) ||
 	    !vstart_page_access(image + VSTART_TSC_INIT, _PAGE_PRESENT) ||
-	    !vstart_page_access(image + VSTART_RTCLOCK_INIT, _PAGE_PRESENT))
+	    !vstart_page_access(image + VSTART_RTCLOCK_INIT, _PAGE_PRESENT) ||
+	    !vstart_page_access(image + VSTART_STARTUP_BOOTSTRAP, _PAGE_PRESENT) ||
+	    !vstart_page_access(image + VSTART_BOOT_CPU_ID, _PAGE_PRESENT | _PAGE_NX) ||
+	    !vstart_page_access(image + VSTART_TRACE_CONTROL, _PAGE_PRESENT | _PAGE_NX) ||
+	    !vstart_page_access(image + VSTART_TRACE_BUFFER, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX) ||
+	    !vstart_range_access(image + VSTART_STARTUP_TABLE, VSTART_STARTUP_BYTES,
+				 _PAGE_PRESENT | _PAGE_RW | _PAGE_NX))
 		return -EACCES;
 	for (i = 0; i < ARRAY_SIZE(bsp_writes); i++)
-		if (!vstart_page_access(image + bsp_writes[i].image_offset, _PAGE_PRESENT | _PAGE_RW | _PAGE_NX))
+		if (!vstart_range_access(image + bsp_writes[i].image_offset, bsp_writes[i].size,
+					 _PAGE_PRESENT | _PAGE_RW | _PAGE_NX))
 			return -EACCES;
 	if (READ_ONCE(*cpu0) != master_cpu - VSTART_SLIDE ||
 	    READ_ONCE(*master) != *cpu0 || READ_ONCE(*self) != *cpu0 ||

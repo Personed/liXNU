@@ -1,0 +1,12 @@
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -76,0 +77 @@
++obj-$(CONFIG_X86_64)	+= lixnu_bootkc_cr3_bridge.o lixnu_bootkc_cr3_sample.o
+diff --git a/arch/x86/kernel/lixnu_bootkc_stage.h b/arch/x86/kernel/lixnu_bootkc_stage.h
+--- a/arch/x86/kernel/lixnu_bootkc_stage.h
++++ b/arch/x86/kernel/lixnu_bootkc_stage.h
+@@ -27,0 +28,3 @@
++int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physmap_va,
++				unsigned long hib_va, unsigned long fault_va,
++				u64 args_word, u64 hib_word);

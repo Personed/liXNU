@@ -1,0 +1,8 @@
+diff --git a/arch/x86/kernel/lixnu_bootkc_handoff.c b/arch/x86/kernel/lixnu_bootkc_handoff.c
+--- a/arch/x86/kernel/lixnu_bootkc_handoff.c
++++ b/arch/x86/kernel/lixnu_bootkc_handoff.c
+@@ -31,2 +31,2 @@
+-		.command_line = "-nomt_core",
+-		.command_line_length = sizeof("-nomt_core") - 1,
++		.command_line = "-nomt_core oslog_stream_size=16384",
++		.command_line_length = sizeof("-nomt_core oslog_stream_size=16384") - 1,

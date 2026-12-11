@@ -69,7 +69,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0021-lixnu-bootkc-initial-tables.patch \
   patches/linux/x86_64/0022-lixnu-bootkc-physmap.patch \
   patches/linux/x86_64/0023-lixnu-bootkc-live-cr3.patch \
-  patches/linux/x86_64/0024-lixnu-bootkc-resume-vstart.patch
+  patches/linux/x86_64/0024-lixnu-bootkc-resume-vstart.patch \
+  patches/linux/x86_64/0025-lixnu-bootkc-activate-cpu.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -483,6 +484,34 @@ for Haswell TCG and
 `4433be0bf3bac3233b30d3509269939e054d3870d2c9f81f640dfa358d635504`
 for Ryzen nested KVM.
 
-The remaining stages include activation of XNU CPU descriptors,
-XNU exception and syscall delivery, firmware runtime services,
-and execution via the outer BootKC entry.
+### Activate the bootstrap CPU descriptors
+
+The `0025-lixnu-bootkc-activate-cpu.patch` profile verifies the BSP
+descriptor image after the `vstart` checkpoint, then calls the original
+`cpu_desc_load` at `0xffffff80024babe0` under the same XNU root. It
+applies the slide to the verified CPU self pointer used by `%gs:0`.
+The assembly bridge samples IDTR, GDTR, LDTR, TR and both GS bases
+before restoring Linux. The test also verifies that the hardware set
+the busy bit in the XNU TSS descriptor.
+
+The restore uses a private copy of the Linux GDT with its TSS entry
+marked available. Reloading TR reconstructs its cached state and sets
+the busy bit in the copy. The bridge reinstalls the original GDTR and
+IDTR, restores both GS bases and Linux CR3/CR2, and verifies that the
+original Linux GDT bytes match. A whole-image digest check follows
+restoration of the XNU write set.
+
+Haswell TCG and Ryzen nested KVM both passed activation, the adjusted
+BootKC digest check, a subsequent Linux syscall on the same vCPU,
+and orderly VM power-off. Both profiles refused the three invalid
+handoffs and completed Linux shutdown. Positive serial log SHA-256
+values are
+`54b5fa7cb1f35b2cf10d7ba7729322d5b500c00ca9677b1a5e570f548d29665e`
+for Haswell TCG and
+`53391ed6466d4a24b83fc0f1c8cb430f34b9770fb06ffeedc6faccebf8f44cb0`
+for Ryzen nested KVM.
+
+Activation runs in a disposable guest with maskable interrupts disabled.
+The test ends before `cpu_syscall_init`. XNU exception delivery, including
+non-maskable interrupts, syscall entry, firmware runtime services and
+execution via the outer BootKC entry remain pending.

@@ -266,7 +266,8 @@ static int collect_fileset_metadata(const unsigned char *file, unsigned long fil
 				    const struct header_region *header,
 				    struct xnu_macho_x86_64_info *nested,
 				    struct xnu_macho_x86_64_info *thread_info,
-				    struct xnu_macho_x86_64_fixup_extent *fixups);
+				    struct xnu_macho_x86_64_fixup_extent *fixups,
+				    struct xnu_macho_x86_64_local_reloc_extent *local_relocs);
 
 static int parse_fileset(const unsigned char *file, unsigned long file_size,
 			struct xnu_macho_x86_64_info *out)
@@ -323,11 +324,12 @@ static int parse_fileset(const unsigned char *file, unsigned long file_size,
 	if (kernel.file_type != MH_EXECUTE)
 		return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
 	err = collect_fileset_metadata(file, file_size, &outer, 0, out,
-				       &out->fileset_fixups);
+				       &out->fileset_fixups,
+				       &out->fileset_local_relocs);
 	if (err)
 		return err;
 	err = collect_fileset_metadata(file, file_size, &kernel, out, out,
-				       &out->kernel_entry_fixups);
+				       &out->kernel_entry_fixups, 0);
 	if (err)
 		return err;
 
@@ -947,12 +949,14 @@ static int collect_fileset_metadata(const unsigned char *file, unsigned long fil
 				    const struct header_region *header,
 				    struct xnu_macho_x86_64_info *nested,
 				    struct xnu_macho_x86_64_info *thread_info,
-				    struct xnu_macho_x86_64_fixup_extent *fixups)
+				    struct xnu_macho_x86_64_fixup_extent *fixups,
+				    struct xnu_macho_x86_64_local_reloc_extent *local_relocs)
 {
 	unsigned long command_off = header->command_off;
 	unsigned long linkedit_off = 0;
+	unsigned long dysymtab_off = 0;
 	xnu_macho_u32 linkedit_command_size = 0;
-	xnu_macho_u32 i, linkedit_count = 0;
+	xnu_macho_u32 i, linkedit_count = 0, dysymtab_count = 0;
 	struct segment_info segment;
 	xnu_macho_u64 offset;
 	int err;
@@ -979,6 +983,10 @@ static int collect_fileset_metadata(const unsigned char *file, unsigned long fil
 				export_segment(&nested->segments[nested->kernel_entry_segment_count++],
 					       &segment);
 			}
+		} else if (command == LC_DYSYMTAB && local_relocs) {
+			if (command_size != DYSYMTAB_COMMAND_SIZE || dysymtab_count++)
+				return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+			dysymtab_off = command_off;
 		} else if (command == LC_UNIXTHREAD) {
 			if (nested) {
 				collect_thread_state64(file, command_off, command_size,
@@ -1001,26 +1009,60 @@ static int collect_fileset_metadata(const unsigned char *file, unsigned long fil
 		command_off += command_size;
 	}
 
-	/* Only inspect outer segment bounds for the __LINKEDIT used by fixups. */
-	if (!fixups->datasize)
+	if (local_relocs && dysymtab_count) {
+		const unsigned char *dysymtab = file + dysymtab_off;
+		xnu_macho_u32 external_count = read_u32le(dysymtab + 68U);
+		xnu_macho_u32 local_offset = read_u32le(dysymtab + 72U);
+		xnu_macho_u32 local_count = read_u32le(dysymtab + 76U);
+
+		local_relocs->command_present = 1;
+		local_relocs->dataoff = local_offset;
+		local_relocs->count = local_count;
+		if (external_count)
+			return -XNU_MACHO_X86_64_PARSE_EOPNOTSUPP;
+		if (local_offset > file_size ||
+		    local_count > (file_size - local_offset) / 8U)
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+	}
+
+	/* Only inspect outer segment bounds when fixups or local relocs use LINKEDIT. */
+	if (!fixups->datasize && (!local_relocs || !local_relocs->count))
 		return 0;
 	if (linkedit_count != 1)
 		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
 	err = read_segment_bounds(file, file_size, linkedit_off, linkedit_command_size, &segment);
 	if (err)
 		return err;
-	if (fixups->dataoff < segment.fileoff)
-		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
-	/* XNU's dyld_kernel_fixups.h uses this delta inside the mapped segment. */
-	offset = fixups->dataoff - segment.fileoff;
-	if (offset > segment.filesize || fixups->datasize > segment.filesize - offset ||
-	    offset > segment.vmsize || fixups->datasize > segment.vmsize - offset)
-		return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
-
-	fixups->linkedit_vmaddr = segment.vmaddr;
-	fixups->linkedit_vmsize = segment.vmsize;
-	fixups->linkedit_fileoff = segment.fileoff;
-	fixups->linkedit_filesize = segment.filesize;
+	if (fixups->datasize) {
+		if (fixups->dataoff < segment.fileoff)
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		/* XNU's dyld_kernel_fixups.h uses this delta inside the mapped segment. */
+		offset = fixups->dataoff - segment.fileoff;
+		if (offset > segment.filesize ||
+		    fixups->datasize > segment.filesize - offset ||
+		    offset > segment.vmsize || fixups->datasize > segment.vmsize - offset)
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		fixups->linkedit_vmaddr = segment.vmaddr;
+		fixups->linkedit_vmsize = segment.vmsize;
+		fixups->linkedit_fileoff = segment.fileoff;
+		fixups->linkedit_filesize = segment.filesize;
+	}
+	if (local_relocs && local_relocs->count) {
+		if (local_relocs->dataoff < segment.fileoff)
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		offset = local_relocs->dataoff - segment.fileoff;
+		if (offset > segment.filesize ||
+		    (xnu_macho_u64)local_relocs->count * 8ULL >
+			segment.filesize - offset ||
+		    offset > segment.vmsize ||
+		    (xnu_macho_u64)local_relocs->count * 8ULL >
+			segment.vmsize - offset)
+			return -XNU_MACHO_X86_64_PARSE_ENOEXEC;
+		local_relocs->linkedit_vmaddr = segment.vmaddr;
+		local_relocs->linkedit_vmsize = segment.vmsize;
+		local_relocs->linkedit_fileoff = segment.fileoff;
+		local_relocs->linkedit_filesize = segment.filesize;
+	}
 	return 0;
 }
 

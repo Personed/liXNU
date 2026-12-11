@@ -31,6 +31,7 @@ MANIFEST_CONTRACT = "build-xnu-kernel-result-v1"
 XNU_SOURCE_PATCH = "scripts/x86_64/tahoe-xnu-cpuid-vendor-guard.patch"
 LEGACY_XNU_SOURCE_PATCH = "xnu-patches/0015-x86-cpuid-vendor-early-refusal.patch"
 XNU_COMPAT_PATCH = "scripts/x86_64/tahoe-xnu-pointer-casts.patch"
+XNU_HOSTED_PMAP_PATCH = "scripts/x86_64/experimental-owned-pmap.patch"
 NON_INTEL_VENDOR_POLICY = "refuse-before-cpuid_do_precpuid_was-and-cpuid_set_generic_info"
 EXPECTED_BUILD_IDENTITY = {
     "xnu_commit": "ac9718fb1af618d5ce8678d0dc6e8a58f252216f",
@@ -112,7 +113,7 @@ def require_string(manifest: dict[str, object], key: str, expected: str | None =
 
 def verify_manifest(
     manifest: dict[str, object], artifact_sha256: str, artifact_size: int,
-    repo_root: pathlib.Path,
+    repo_root: pathlib.Path, expected_variant: str,
 ) -> dict[str, object]:
     if type(manifest.get("build_result_schema_version")) is not int or manifest["build_result_schema_version"] != 1:
         raise VerificationError("build-result.json must declare build_result_schema_version=1")
@@ -148,6 +149,23 @@ def verify_manifest(
     if compat_patch_sha256.lower() != expected_compat_patch_sha256:
         raise VerificationError("XNU compatibility patch SHA-256 does not match the checked-out patch")
 
+    hosted_pmap = expected_variant == "hosted-pmap"
+    if manifest.get("xnu_hosted_pmap", False) is not hosted_pmap:
+        raise VerificationError(f"build-result.json does not identify the expected {expected_variant} variant")
+    hosted_patch_sha256 = None
+    if hosted_pmap:
+        recorded_hosted_hash = require_string(manifest, "xnu_hosted_pmap_patch_sha256")
+        if not SHA256_RE.fullmatch(recorded_hosted_hash):
+            raise VerificationError("build-result.json xnu_hosted_pmap_patch_sha256 must be a 64-digit SHA-256")
+        try:
+            hosted_patch_sha256 = sha256_file(repo_root / XNU_HOSTED_PMAP_PATCH)
+        except OSError as error:
+            raise VerificationError(f"cannot read the checked-out hosted pmap patch: {error}") from error
+        if recorded_hosted_hash.lower() != hosted_patch_sha256:
+            raise VerificationError("XNU hosted pmap patch SHA-256 does not match the checked-out patch")
+    elif manifest.get("xnu_hosted_pmap_patch_sha256") is not None:
+        raise VerificationError("standard build-result.json must not record a hosted pmap patch SHA-256")
+
     host_identity = {
         "build_host_arch": require_string(manifest, "build_host_arch", "x86_64"),
         "build_host_mode": require_string(manifest, "build_host_mode", "native"),
@@ -182,6 +200,8 @@ def verify_manifest(
         "xnu_source_patch": source_patch,
         "xnu_source_patch_sha256": expected_source_patch_sha256,
         "xnu_source_compat_patch_sha256": expected_compat_patch_sha256,
+        "xnu_hosted_pmap": hosted_pmap,
+        "xnu_hosted_pmap_patch_sha256": hosted_patch_sha256,
         "xnu_non_intel_vendor_policy": vendor_policy,
         **host_identity,
         "build_process_translated": False,
@@ -641,6 +661,10 @@ def main(argv: list[str]) -> int:
         choices=sorted(SUPPORTED_SUBTYPES),
         help="pinned CPU subtype policy for this artifact (X86_64_ALL or X86_64_H)",
     )
+    parser.add_argument(
+        "--expected-variant", choices=("standard", "hosted-pmap"), default="standard",
+        help="build variant required by the caller (standard by default)",
+    )
     parser.add_argument("kernel_development", type=pathlib.Path)
     parser.add_argument("build_result_json", type=pathlib.Path)
     args = parser.parse_args(argv)
@@ -655,7 +679,7 @@ def main(argv: list[str]) -> int:
             temporary_dir = pathlib.Path(temporary)
             snapshot = temporary_dir / "kernel.development"
             artifact_size, artifact_sha256 = snapshot_artifact(artifact, snapshot)
-            build_metadata = verify_manifest(manifest, artifact_sha256, artifact_size, repo_root)
+            build_metadata = verify_manifest(manifest, artifact_sha256, artifact_size, repo_root, args.expected_variant)
             inspector = compile_trusted_inspector(repo_root, temporary_dir)
             inspection = inspect_artifact(
                 inspector, snapshot, artifact_size, args.expected_subtype

@@ -29,8 +29,8 @@ class RealChainToolTest(unittest.TestCase):
             with collection.open("r+b") as f:
                 payload = bytearray(80)
                 struct.pack_into("<7I", payload, 0, 0, 28, 0x8caa, 0x8caa, 0, 1, 0)
-                struct.pack_into("<5I", payload, 28, 4, 0, 20, 0, 0)
-                struct.pack_into("<IHHQIHH", payload, 48, 24, 4096, 11,
+                struct.pack_into("<6I", payload, 28, 5, 0, 0, 0, 24, 0)
+                struct.pack_into("<IHHQIHH", payload, 52, 24, 4096, 11,
                                  (1 << 64) - 0x100000, 0, 1, 0)
                 f.seek(0x0406b928)
                 f.write(payload)
@@ -52,12 +52,12 @@ class RealChainToolTest(unittest.TestCase):
             # first two DATA pages intact because they contain the kernel header.
             page_count = 1002
             record_size = 22 + 2 * page_count
-            payload = bytearray(28 + 20 + record_size)
+            payload = bytearray(28 + 24 + record_size)
             struct.pack_into("<7I", payload, 0, 0, 28, 0x8caa, 0x8caa, 0, 1, 0)
-            struct.pack_into("<5I", payload, 28, 4, 0, 0, 20, 0)
-            struct.pack_into("<IHHQI", payload, 48, record_size, 4096, 11, 0xe8000, 0)
-            struct.pack_into("<H", payload, 68, page_count)
-            struct.pack_into("<" + "H" * page_count, payload, 70,
+            struct.pack_into("<6I", payload, 28, 5, 0, 0, 24, 0, 0)
+            struct.pack_into("<IHHQI", payload, 52, record_size, 4096, 11, 0xe8000, 0)
+            struct.pack_into("<H", payload, 72, page_count)
+            struct.pack_into("<" + "H" * page_count, payload, 74,
                              0xffff, 0xffff, *([0] * 1000))
             chain_page = struct.pack("<Q", (8 << 51) | 0x30) * 399
             chain_page += struct.pack("<Q", 0x30)

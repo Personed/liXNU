@@ -93,6 +93,15 @@ class SyntheticCopyTest(unittest.TestCase):
         self.assertNotEqual(same.returncode, 0)
         self.assertIn("separate files", same.stderr)
 
+    def test_local_relocation_sample_destination_fixtures(self):
+        result = subprocess.run([str(self.verifier), "--self-test-local-reloc-map"],
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("BOOTKC_LOCAL_RELOCATION_MAP_FIXTURES destination_pairs=pass ",
+                      result.stdout)
+        self.assertIn("positive=pass negative=pass overflow=pass no_op=detected",
+                      result.stdout)
+
     def test_c_identity_tool_checks_zero_gaps_across_the_full_image(self):
         boot = self.plan["boot_args_fields"]
         page_bytes = 4096

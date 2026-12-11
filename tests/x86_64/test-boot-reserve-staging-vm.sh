@@ -17,7 +17,10 @@ test -s "$kernel" && test -x "$busybox"
 
 mkdir -p "$stage/module" "$stage/rootfs"/{bin,dev,proc,sys}
 cp "$repo/tests/x86_64/boot-reservation/lixnu_boot_stage_test_main.c" "$stage/module/"
-printf '%s\n' 'obj-m += lixnu_boot_stage_test.o' 'lixnu_boot_stage_test-y := lixnu_boot_stage_test_main.o bootkc_stage.o bootkc_manifest.o bootkc_pte.o x86_64_boot_args.o x86_64_boot_layout.o x86_64_boot_memory_map.o x86_64_bootkc_layout.o x86_64_boot_ptd.o x86_64_page_table_audit.o x86_64_pte_placement.o' > "$stage/module/Makefile"
+printf '%s\n' \
+  'obj-m += lixnu_boot_stage_test.o' \
+  'lixnu_boot_stage_test-y := lixnu_boot_stage_test_main.o bootkc_stage.o bootkc_manifest.o bootkc_pte.o x86_64_boot_args.o x86_64_boot_layout.o x86_64_boot_memory_map.o x86_64_bootkc_layout.o x86_64_boot_ptd.o x86_64_page_table_audit.o x86_64_pte_placement.o' \
+  'CFLAGS_x86_64_boot_args.o += -Dget_random_bytes=lixnu_test_get_random_bytes' > "$stage/module/Makefile"
 cp "$repo/tests/x86_64/carveout-probe/"{bootkc_stage.c,bootkc_stage.h,bootkc_manifest.c,bootkc_manifest.h,bootkc_pte.c,bootkc_pte.h} "$stage/module/"
 cp "$repo/xnu-ko/"{x86_64_boot_args.c,x86_64_boot_args.h,x86_64_boot_layout.c,x86_64_boot_layout.h,x86_64_boot_memory_map.c,x86_64_boot_memory_map.h,x86_64_bootkc_layout.c,x86_64_bootkc_layout.h,x86_64_boot_ptd.c,x86_64_boot_ptd.h,x86_64_page_table_audit.c,x86_64_page_table_audit.h,x86_64_pte_placement.c,x86_64_pte_placement.h} "$stage/module/"
 make -C "$kdir" ARCH=x86_64 M="$stage/module" modules
@@ -108,6 +111,18 @@ fi
 /bin/busybox insmod /boot_stage.ko small_control=1
 /bin/busybox rmmod lixnu_boot_stage_test
 echo 'LIXNU_BOOT_STAGE unload_ordered mode=small_control'
+if error=$(/bin/busybox insmod /boot_stage.ko stage_seed=1 seed_fail_after_write=1 2>&1); then
+  echo 'unexpected success after hosted seed write failure'
+  exit 1
+fi
+case "$error" in
+  *'Input/output error'*) ;;
+  *) echo "$error"; exit 1 ;;
+esac
+test ! -e /sys/module/lixnu_boot_stage_test
+/bin/busybox insmod /boot_stage.ko stage_seed=1
+/bin/busybox rmmod lixnu_boot_stage_test
+echo 'LIXNU_BOOT_STAGE unload_ordered mode=seed'
 expected_whole=$(/bin/busybox cat /expected-staged.sha256)
 actual_whole=$(/bin/busybox sha256sum /lib/firmware/lixnu/staged-bootkc.bin)
 test "${actual_whole%% *}" = "$expected_whole"

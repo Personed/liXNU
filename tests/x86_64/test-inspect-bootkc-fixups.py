@@ -122,9 +122,12 @@ class OuterFixupTests(unittest.TestCase):
             subprocess.run([str(binary), "--dump-collection", str(collection)], check=True)
             image = bytearray(collection.read_bytes())
             fixups, data, hib = 0x0406b928, 0x8caa, 0x1000
-            starts, record = fixups + 28, fixups + 48
+            starts, record = fixups + 28, fixups + 52
             struct.pack_into("<7I", image, fixups, 0, 28, data, data, 0, 1, 0)
-            struct.pack_into("<5I", image, starts, 4, 0, 20, 0, 0)
+            # The dumped outer Mach-O has five segment commands. The chain
+            # word lives in __HIB (command index 3), so its starts record
+            # follows the complete six-word segment-offset table.
+            struct.pack_into("<6I", image, starts, 5, 0, 0, 0, 24, 0)
             struct.pack_into("<IHHQIHH", image, record, 24, 4096, 11,
                              (1 << 64) - 0x100000, 0, 1, 0)
             struct.pack_into("<Q", image, hib, 0x30)

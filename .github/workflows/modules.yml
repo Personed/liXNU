@@ -261,7 +261,7 @@ jobs:
       matrix:
         host: [ubuntu-24.04, windows-2025, macos-15-intel]
     runs-on: ${{ matrix.host }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

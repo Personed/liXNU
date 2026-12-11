@@ -79,7 +79,7 @@ run_case() {
          ! grep -F 'LIXNU_BOOTKC_I386_INIT entry=0xffffff8002bb15c0 stack=0xffffff80021ab000 early_boot=cleared checkpoint=0xffffff8002bb16d2 linux=restored' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_CLOCKS tsc_khz=[1-9][0-9]* lapic_khz=[1-9][0-9]* nanotime=verified' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_STARTUP entry=0xffffff8002ba81f3 records=3274 order=verified permutation=verified trace=verified' "$log" ||
-         ! grep -F 'LIXNU_BOOTKC_DISPATCH entry=0xffffff8002ba832e callback=0xffffff8002ba817a cursor=advanced phase=pending' "$log" ||
+         ! grep -F 'LIXNU_BOOTKC_DISPATCH entry=0xffffff8002ba832e records=192 oslog_stream_size=16384 cursor=advanced phase=pending' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_TAHOE_IMAGE digest=adjusted' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=[0-9]+ state=unchanged stale=refused extent=refused phys=refused view=0xffffff8002000000' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_USER_RETURN cpu=[0-9]+' "$log" ||

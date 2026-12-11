@@ -67,7 +67,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0019-lixnu-bootkc-vstart-prefix.patch \
   patches/linux/x86_64/0020-lixnu-bootkc-adjust-macho.patch \
   patches/linux/x86_64/0021-lixnu-bootkc-initial-tables.patch \
-  patches/linux/x86_64/0022-lixnu-bootkc-physmap.patch
+  patches/linux/x86_64/0022-lixnu-bootkc-physmap.patch \
+  patches/linux/x86_64/0023-lixnu-bootkc-live-cr3.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -404,5 +405,34 @@ for Haswell TCG and
 `0613c0b19a64e8b6f2e6e857109b9862978e3cd97620ff0b23846176fda45760`
 for Ryzen nested KVM.
 
-The actual switch to XNU-owned paging, firmware runtime services and
-the outer BootKC entry remain outside this profile.
+## Load the verified XNU root and return to Linux
+
+The `0023-lixnu-bootkc-live-cr3.patch` profile loads the live XNU
+PML4 at physical `0x06371000` using assembly after the complete
+root has passed validation. It inherits nonconflicting Linux PML4
+entries and Linux PDPT entries outside slot zero of the shared kernel
+PML4 entry. The bridge requires those entries to be vacant in the XNU
+tables and checks that the Linux stack, descriptor tables, CPU entry
+area, GS base and sample instructions remain reachable. This profile
+uses four-level paging with PCID and the NMI watchdog disabled.
+
+With maskable interrupts disabled, the assembly reads back the
+active XNU CR3 and reads the boot arguments and HIB bytes through
+addresses that are absent from Linux's root. It then reads one page
+beyond the HIB mapping. Linux handles that page fault through its
+exception table while the XNU root is active. The sample records CR2
+and the still-active root, restores Linux CR3 before publishing its
+observations, and the caller restores Linux CR2 and removes the
+inherited slots. The digest and same-vCPU syscall checks still apply.
+
+Both local VM profiles passed the live switch, exception fixup and
+return. The positive serial log SHA-256 values are
+`71402213bcb5dd904662341d51862972e7d5a8316d31efb01d6a3ddfaac9fe75`
+for Haswell TCG and
+`7d789a4bf12e910c8464da2d3a4552f1cd1438e93d4a49885229658a0765839a`
+for Ryzen nested KVM.
+
+This profile uses Linux's exception handler and returns from the
+assembly sample. Continued execution of `vstart` after the switch,
+XNU exception delivery, firmware runtime services and the outer BootKC
+entry remain untested.

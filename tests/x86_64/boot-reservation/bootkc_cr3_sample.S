@@ -53,7 +53,7 @@ SYM_FUNC_START(lixnu_bootkc_resume_vstart)
 SYM_FUNC_END(lixnu_bootkc_resume_vstart)
 
 .p2align 6
-/* rdi: root, rsi: cpu_data, rdx: cpu_desc_load, rcx: bootkc_desc_switch */
+/* rdi: root, rsi: cpu_data, rdx: cpu_desc_load, rcx: state, r8: cpu_syscall_init */
 SYM_FUNC_START(lixnu_bootkc_activate_cpu)
 	pushq %rbp
 	movq %rsp, %rbp
@@ -65,10 +65,12 @@ SYM_FUNC_START(lixnu_bootkc_activate_cpu)
 	andq $-16, %rsp
 	movq %rcx, %r14
 	movq %rdx, %r13
+	movq %r8, %r15
 	movq %cr3, %r12
 	movq %rdi, %cr3
 	movq %rsi, %rdi
 	CALL_NOSPEC r13
+	CALL_NOSPEC r15
 
 	/* Sample XNU's active state before any Linux C code can run. */
 	sidt 72(%r14)
@@ -85,7 +87,29 @@ SYM_FUNC_START(lixnu_bootkc_activate_cpu)
 	movl %edx, 68(%r14)
 	movq %cr3, %r15
 
+	/* Read each XNU entry MSR and restore the corresponding Linux value. */
+	leaq 96(%r14), %r8
+	leaq 264(%r14), %r9
+.Lrestore_syscall_msrs:
+	movl 0(%r8), %ecx
+	rdmsr
+	movl %eax, 16(%r8)
+	movl %edx, 20(%r8)
+	cmpl 8(%r8), %eax
+	jne .Lwrite_linux_msr
+	cmpl 12(%r8), %edx
+	je .Lnext_syscall_msr
+.Lwrite_linux_msr:
+	movl 8(%r8), %eax
+	movl 12(%r8), %edx
+	wrmsr
+.Lnext_syscall_msr:
+	addq $24, %r8
+	cmpq %r9, %r8
+	jne .Lrestore_syscall_msrs
+
 	/* LTR marks the private GDT copy busy, leaving Linux's GDT intact. */
+	movl $MSR_KERNEL_GS_BASE, %ecx
 	movl 48(%r14), %eax
 	movl 52(%r14), %edx
 	wrmsr

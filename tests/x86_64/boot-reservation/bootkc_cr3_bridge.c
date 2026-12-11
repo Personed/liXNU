@@ -20,8 +20,14 @@ struct bootkc_cr3_sample {
 	u64 fault_addr;
 };
 
+struct bootkc_msr_switch {
+	u32 index;
+	u64 linux_value;
+	u64 xnu_value;
+};
+
 /* Fixed layout shared with lixnu_bootkc_activate_cpu in bootkc_cr3_sample.S. */
-struct bootkc_desc_switch {
+struct bootkc_cpu_switch {
 	struct desc_ptr linux_idt;
 	struct desc_ptr linux_gdt;
 	struct desc_ptr restore_gdt;
@@ -35,6 +41,7 @@ struct bootkc_desc_switch {
 	struct desc_ptr xnu_gdt;
 	u16 xnu_tr;
 	u16 xnu_ldt;
+	struct bootkc_msr_switch syscall_msrs[7];
 };
 
 void lixnu_bootkc_cr3_sample(unsigned long root, unsigned long physmap,
@@ -42,34 +49,67 @@ void lixnu_bootkc_cr3_sample(unsigned long root, unsigned long physmap,
 			     struct bootkc_cr3_sample *sample);
 unsigned long lixnu_bootkc_resume_vstart(unsigned long entry);
 unsigned long lixnu_bootkc_activate_cpu(unsigned long root, unsigned long cpu,
-				      unsigned long entry, struct bootkc_desc_switch *state);
+				      unsigned long desc_load, struct bootkc_cpu_switch *state,
+				      unsigned long syscall_init);
 
-int __init lixnu_bootkc_activate_descriptors(unsigned long root, unsigned long cpu,
-					    unsigned long entry, unsigned long gdt,
-					    unsigned long idt)
+int __init lixnu_bootkc_activate_bsp(unsigned long root, const struct lixnu_bootkc_bsp *bsp)
 {
 	struct desc_struct shadow[GDT_ENTRIES];
-	struct bootkc_desc_switch state = {};
+	struct bootkc_cpu_switch state = {
+		.syscall_msrs = {
+			{ .index = MSR_IA32_SYSENTER_CS },
+			{ .index = MSR_IA32_SYSENTER_ESP },
+			{ .index = MSR_IA32_SYSENTER_EIP },
+			{ .index = MSR_STAR },
+			{ .index = MSR_LSTAR },
+			{ .index = MSR_SYSCALL_MASK },
+			{ .index = MSR_EFER },
+		},
+	};
+	u64 expected[] = {
+		0xb, bsp->sysenter_sp, bsp->sysenter_ip, 0x001b000800000000ULL,
+		bsp->syscall_ip, 0x4700, 0,
+	};
 	tss_desc *tss = (void *)&shadow[GDT_ENTRY_TSS];
-	u64 gs, kernel_gs;
+	u64 gs, kernel_gs, value;
+	unsigned int i;
 	u16 ldt;
 
-	static_assert(offsetof(struct bootkc_desc_switch, linux_idt) == 0);
-	static_assert(offsetof(struct bootkc_desc_switch, linux_gdt) == 10);
-	static_assert(offsetof(struct bootkc_desc_switch, restore_gdt) == 20);
-	static_assert(offsetof(struct bootkc_desc_switch, linux_tr) == 30);
-	static_assert(offsetof(struct bootkc_desc_switch, linux_ldt) == 32);
-	static_assert(offsetof(struct bootkc_desc_switch, linux_gs) == 40);
-	static_assert(offsetof(struct bootkc_desc_switch, linux_kernel_gs) == 48);
-	static_assert(offsetof(struct bootkc_desc_switch, xnu_gs) == 56);
-	static_assert(offsetof(struct bootkc_desc_switch, xnu_kernel_gs) == 64);
-	static_assert(offsetof(struct bootkc_desc_switch, xnu_idt) == 72);
-	static_assert(offsetof(struct bootkc_desc_switch, xnu_gdt) == 82);
-	static_assert(offsetof(struct bootkc_desc_switch, xnu_tr) == 92);
-	static_assert(offsetof(struct bootkc_desc_switch, xnu_ldt) == 94);
+	static_assert(offsetof(struct bootkc_cpu_switch, linux_idt) == 0);
+	static_assert(offsetof(struct bootkc_cpu_switch, linux_gdt) == 10);
+	static_assert(offsetof(struct bootkc_cpu_switch, restore_gdt) == 20);
+	static_assert(offsetof(struct bootkc_cpu_switch, linux_tr) == 30);
+	static_assert(offsetof(struct bootkc_cpu_switch, linux_ldt) == 32);
+	static_assert(offsetof(struct bootkc_cpu_switch, linux_gs) == 40);
+	static_assert(offsetof(struct bootkc_cpu_switch, linux_kernel_gs) == 48);
+	static_assert(offsetof(struct bootkc_cpu_switch, xnu_gs) == 56);
+	static_assert(offsetof(struct bootkc_cpu_switch, xnu_kernel_gs) == 64);
+	static_assert(offsetof(struct bootkc_cpu_switch, xnu_idt) == 72);
+	static_assert(offsetof(struct bootkc_cpu_switch, xnu_gdt) == 82);
+	static_assert(offsetof(struct bootkc_cpu_switch, xnu_tr) == 92);
+	static_assert(offsetof(struct bootkc_cpu_switch, xnu_ldt) == 94);
+	static_assert(offsetof(struct bootkc_cpu_switch, syscall_msrs) == 96);
+	static_assert(sizeof(struct bootkc_cpu_switch) == 264);
+	static_assert(sizeof(struct bootkc_msr_switch) == 24);
+	static_assert(offsetof(struct bootkc_msr_switch, index) == 0);
+	static_assert(offsetof(struct bootkc_msr_switch, linux_value) == 8);
+	static_assert(offsetof(struct bootkc_msr_switch, xnu_value) == 16);
+	BUILD_BUG_ON(ARRAY_SIZE(state.syscall_msrs) != ARRAY_SIZE(expected));
 
-	if (!irqs_disabled())
+	if (!irqs_disabled() || !boot_cpu_has(X86_FEATURE_SEP) ||
+	    (boot_cpu_data.x86_vendor != X86_VENDOR_INTEL && boot_cpu_data.x86_vendor != X86_VENDOR_AMD))
 		return -EOPNOTSUPP;
+	for (i = 0; i < ARRAY_SIZE(expected); i++) {
+		struct bootkc_msr_switch *msr = &state.syscall_msrs[i];
+
+		if (rdmsrl_safe(msr->index, &msr->linux_value))
+			return -EOPNOTSUPP;
+		if (boot_cpu_data.x86_vendor == X86_VENDOR_AMD &&
+		    msr->index >= MSR_IA32_SYSENTER_CS && msr->index <= MSR_IA32_SYSENTER_EIP)
+			expected[i] = msr->linux_value;
+		if (msr->index == MSR_EFER)
+			expected[i] = msr->linux_value | EFER_SCE;
+	}
 	store_idt(&state.linux_idt);
 	native_store_gdt(&state.linux_gdt);
 	state.linux_tr = native_store_tr();
@@ -86,7 +126,7 @@ int __init lixnu_bootkc_activate_descriptors(unsigned long root, unsigned long c
 	rdmsrl(MSR_GS_BASE, state.linux_gs);
 	rdmsrl(MSR_KERNEL_GS_BASE, state.linux_kernel_gs);
 
-	if (lixnu_bootkc_activate_cpu(root, cpu, entry, &state) != root)
+	if (lixnu_bootkc_activate_cpu(root, bsp->cpu, bsp->desc_load, &state, bsp->syscall_init) != root)
 		return -EIO;
 	rdmsrl(MSR_GS_BASE, gs);
 	rdmsrl(MSR_KERNEL_GS_BASE, kernel_gs);
@@ -95,15 +135,26 @@ int __init lixnu_bootkc_activate_descriptors(unsigned long root, unsigned long c
 	    ldt != state.linux_ldt ||
 	    memcmp(shadow, (const void *)state.linux_gdt.address, sizeof(shadow)))
 		return -EIO;
-	if (state.xnu_idt.address != idt || state.xnu_idt.size != 0x1000 ||
-	    state.xnu_gdt.address != gdt || state.xnu_gdt.size != 0x97 ||
+	if (state.xnu_idt.address != bsp->idt || state.xnu_idt.size != 0x1000 ||
+	    state.xnu_gdt.address != bsp->gdt || state.xnu_gdt.size != 0x97 ||
 	    state.xnu_ldt != 0x30 || state.xnu_tr != 0x40 ||
-	    state.xnu_gs != cpu || state.xnu_kernel_gs != cpu) {
+	    state.xnu_gs != bsp->cpu || state.xnu_kernel_gs != bsp->cpu) {
 		pr_info("LIXNU_BOOTKC_DESC_LOAD_REFUSED idt=%#lx:%#x gdt=%#lx:%#x ldt=%#x tr=%#x gs=%#llx kernel_gs=%#llx\n",
 			state.xnu_idt.address, state.xnu_idt.size, state.xnu_gdt.address,
 			state.xnu_gdt.size, state.xnu_ldt, state.xnu_tr, state.xnu_gs,
 			state.xnu_kernel_gs);
 		return -EBADMSG;
+	}
+	for (i = 0; i < ARRAY_SIZE(expected); i++) {
+		const struct bootkc_msr_switch *msr = &state.syscall_msrs[i];
+
+		if (rdmsrl_safe(msr->index, &value) || value != msr->linux_value)
+			return -EIO;
+		if (msr->xnu_value != expected[i]) {
+			pr_info("LIXNU_BOOTKC_SYSCALL_MSR_REFUSED msr=%#x actual=%#llx expected=%#llx\n",
+				msr->index, msr->xnu_value, expected[i]);
+			return -EBADMSG;
+		}
 	}
 	return 0;
 }

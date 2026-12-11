@@ -70,7 +70,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0022-lixnu-bootkc-physmap.patch \
   patches/linux/x86_64/0023-lixnu-bootkc-live-cr3.patch \
   patches/linux/x86_64/0024-lixnu-bootkc-resume-vstart.patch \
-  patches/linux/x86_64/0025-lixnu-bootkc-activate-cpu.patch
+  patches/linux/x86_64/0025-lixnu-bootkc-activate-cpu.patch \
+  patches/linux/x86_64/0026-lixnu-bootkc-syscall-msrs.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -512,6 +513,34 @@ for Haswell TCG and
 for Ryzen nested KVM.
 
 Activation runs in a disposable guest with maskable interrupts disabled.
-The test ends before `cpu_syscall_init`. XNU exception delivery, including
-non-maskable interrupts, syscall entry, firmware runtime services and
-execution via the outer BootKC entry remain pending.
+
+### Configure the bootstrap syscall MSRs
+
+The `0026-lixnu-bootkc-syscall-msrs.patch` profile calls the original
+`cpu_syscall_init` at `0xffffff80024bac60` with the XNU root, descriptors
+and GS bases active. The fixture slides the two verified HIB entry
+pointers before sealing the image. The bridge samples STAR, LSTAR,
+SFMASK and EFER, and verifies the Linux values after returning.
+
+The first Ryzen KVM test shut down at the native `WRMSR` to
+`IA32_SYSENTER_EIP` at `0xffffff80024bacae`. A debugger stopped before
+the instruction with the high half of the XNU HIB address in EDX. The
+KVM trace recorded shutdown during double-fault delivery. AMD specifies
+SYSENTER for legacy mode. The fixture skips the three verified SYSENTER
+writes on AMD and checks that their values match Linux's originals.
+The Intel profile executes the original SYSENTER writes and verifies the
+selector, target and stack. Teardown restores the original BootKC bytes
+and verifies the adjusted image digest.
+[AMD64 Architecture Programmer's Manual, Volume 2](https://www.amd.com/content/dam/amd/en/documents/processor-tech-docs/programmer-references/24593.pdf#page=95)
+
+Both VM profiles passed the MSR checks, the adjusted BootKC digest,
+the subsequent Linux syscall on the same vCPU, and VM power-off.
+The positive serial log SHA-256 values are
+`148622c6ca2d2d02335651f622a495568958873b48d793b664a4fe3902ab9a04`
+for Haswell TCG and
+`0d8c9c4ceb37bc8cbae8e2f02bf6f30f424dd74ae76377ee8d29d2bab90af463`
+for Ryzen nested KVM.
+
+XNU exception delivery, including non-maskable interrupts, entry into
+XNU from a user-mode syscall, firmware runtime services and execution
+via the outer BootKC entry remain pending.

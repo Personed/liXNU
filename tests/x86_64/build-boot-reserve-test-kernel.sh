@@ -90,15 +90,33 @@ SUMS
   fi
   if [ -f arch/x86/kernel/lixnu_bootkc_cooperative.c ]; then
     reader_dir=arch/x86/kernel/lixnu-reader-include
+    xnu_url=https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f
     mkdir -- "$reader_dir"
     curl --fail --silent --show-error --location --retry 3 \
-      https://raw.githubusercontent.com/apple-oss-distributions/xnu/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/pexpert/pexpert/i386/boot.h \
+      "$xnu_url/pexpert/pexpert/i386/boot.h" \
       --output "$reader_dir/boot.h"
     bash "$repo/tests/x86_64/test-x86-boot-args-source-pin.sh" "$reader_dir/boot.h"
     printf '#include <linux/types.h>\n' > "$reader_dir/stdint.h"
     printf '#include <linux/stddef.h>\n#include <linux/types.h>\n' > "$reader_dir/stddef.h"
     printf '#include <linux/errno.h>\n' > "$reader_dir/errno.h"
     cp -- "$repo"/xnu-ko/x86_64_cooperative_boot_reader.{c,h} arch/x86/kernel/
+    if grep -Fq 'lixnu_bootkc_xnu_efi.o' arch/x86/kernel/Makefile; then
+      curl --fail --silent --show-error --location --retry 3 \
+        "$xnu_url/pexpert/pexpert/i386/efi.h" --output "$reader_dir/efi.h"
+      curl --fail --silent --show-error --location --retry 3 \
+        "$xnu_url/osfmk/i386/AT386/model_dep.c" --output "$reader_dir/model_dep.c"
+      (
+        cd "$reader_dir"
+        sha256sum --check --strict <<'SUMS'
+647a6fe6424d6b8edf3001c35cd90ed5a063b8703fcc06cc93c2308a79c79085  efi.h
+4495f562c4562a966b0b6f93120346b1826c767ff758525b2e23d1ed69fa9095  model_dep.c
+SUMS
+        # Preserve the upstream function bodies, including their EFI CRC writes.
+        sed -n '353,479p;1798,1907p' model_dep.c > model_dep_efi.inc
+      )
+      cp -- "$repo/tests/x86_64/boot-reservation/xnu_efi_adapter.c" \
+        arch/x86/kernel/lixnu_bootkc_xnu_efi.c
+    fi
   fi
 )
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig

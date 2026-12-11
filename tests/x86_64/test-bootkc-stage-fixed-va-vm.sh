@@ -72,8 +72,8 @@ run_case() {
          ! grep -F 'LIXNU_BOOTKC_XNU_EFI rsdp=0x2003090 physical=verified virtual=verified bad_crc=refused missing_guid=refused runtime=absent' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_TAHOE_EFI entry=0xffffff80024dd4c0 rsdp=0x2003090 ptovirt=verified globals=restored' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_PHYSMAP adt=verified pages=515 leaves=25458 next_free=0x637b000 physmap=0x[[:xdigit:]]+ hib=0x[[:xdigit:]]+ seed=[[:xdigit:]]{4} checkpoint=before_cr3' "$log" ||
-         ! grep -E 'LIXNU_BOOTKC_CR3 root=0x6371000 physmap=verified hib=verified fault=0x[[:xdigit:]]+ linux=restored' "$log" ||
-         ! grep -F 'LIXNU_BOOTKC_VSTART_RESUMED entry=0xffffff80024c7581 first_avail=0x637b000 checkpoint=before_cpu_desc' "$log" ||
+         ! grep -E 'LIXNU_BOOTKC_CR3 root=0x6371000 physmap=verified hib=verified fault=0x[[:xdigit:]]+ linux=restored idt_gdt_tr=unchanged' "$log" ||
+         ! grep -F 'LIXNU_BOOTKC_VSTART_RESUMED entry=0xffffff80024c7581 first_avail=0x637b000 bsp_descriptors=verified checkpoint=0xffffff80024c75d2' "$log" ||
          ! grep -F 'LIXNU_BOOTKC_TAHOE_IMAGE digest=adjusted' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=[0-9]+ state=unchanged stale=refused extent=refused phys=refused view=0xffffff8002000000' "$log" ||
          ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_USER_RETURN cpu=[0-9]+' "$log" ||

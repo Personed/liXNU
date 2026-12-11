@@ -23,6 +23,7 @@ struct bootkc_cr3_sample {
 void lixnu_bootkc_cr3_sample(unsigned long root, unsigned long physmap,
 			     unsigned long hib, unsigned long fault,
 			     struct bootkc_cr3_sample *sample);
+unsigned long lixnu_bootkc_resume_vstart(unsigned long entry);
 
 static bool __init inherited_address(unsigned long va, const unsigned long *top,
 				     const unsigned long *kernel)
@@ -64,6 +65,8 @@ static bool __init linux_bridge_ready(const unsigned long *top, const unsigned l
 	       inherited_address((unsigned long)cea + sizeof(*cea) - 1, top, kernel) &&
 	       inherited_address((unsigned long)&idt, top, kernel) &&
 	       inherited_address(gs, top, kernel) &&
+	       inherited_address((unsigned long)lixnu_bootkc_resume_vstart, top, kernel) &&
+	       inherited_address((unsigned long)lixnu_bootkc_resume_vstart + 63, top, kernel) &&
 	       inherited_address((unsigned long)lixnu_bootkc_cr3_sample, top, kernel) &&
 	       inherited_address((unsigned long)lixnu_bootkc_cr3_sample + 127, top, kernel);
 }
@@ -78,14 +81,15 @@ static bool __init linux_alias_present(unsigned long addr)
 
 int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physmap_va,
 				unsigned long hib_va, unsigned long fault_va,
-				u64 args_word, u64 hib_word)
+				u64 args_word, u64 hib_word, unsigned long tail)
 {
 	const unsigned int last = PTRS_PER_PGD - 1;
 	const unsigned long unsupported = X86_CR4_PCIDE | X86_CR4_LA57;
 	struct bootkc_cr3_sample sample = {};
 	DECLARE_BITMAP(top, PTRS_PER_PGD) = {};
 	DECLARE_BITMAP(kernel, PTRS_PER_PUD) = {};
-	unsigned long linux_root_value, restored_root_value, linux_cr2, i, irqflags;
+	unsigned long linux_root_value, restored_root_value, observed_tail_root = 0;
+	unsigned long linux_cr2, i, irqflags;
 	const u64 *linux_root, *linux_pdpt;
 	u64 *xnu_root, *xnu_pdpt;
 	int err;
@@ -126,6 +130,10 @@ int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physma
 
 	lixnu_bootkc_cr3_sample(xnu_root_pa, physmap_va, hib_va, fault_va, &sample);
 	restored_root_value = __read_cr3();
+	if (restored_root_value == linux_root_value && sample.root == xnu_root_pa &&
+	    sample.physmap_word == args_word && sample.hib_word == hib_word &&
+	    sample.fault_root == xnu_root_pa && sample.fault_addr == fault_va)
+		observed_tail_root = lixnu_bootkc_resume_vstart(tail);
 	write_cr2(linux_cr2);
 
 	for_each_set_bit(i, kernel, PTRS_PER_PUD)
@@ -134,6 +142,7 @@ int __init lixnu_bootkc_load_cr3(unsigned long xnu_root_pa, unsigned long physma
 		WRITE_ONCE(xnu_root[i], 0);
 	if (sample.root != xnu_root_pa || sample.fault_root != xnu_root_pa ||
 	    linux_root_value != restored_root_value || read_cr2() != linux_cr2 ||
+	    observed_tail_root != xnu_root_pa || __read_cr3() != linux_root_value ||
 	    sample.physmap_word != args_word || sample.hib_word != hib_word ||
 	    sample.fault_addr != fault_va)
 		err = -EIO;

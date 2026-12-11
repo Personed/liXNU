@@ -117,6 +117,10 @@ SUMS
       cp -- "$repo/tests/x86_64/boot-reservation/xnu_efi_adapter.c" \
         arch/x86/kernel/lixnu_bootkc_xnu_efi.c
     fi
+    if grep -Fq 'lixnu_bootkc_vstart.o' arch/x86/kernel/Makefile; then
+      cp -- "$repo/tests/x86_64/boot-reservation/bootkc_vstart_probe.c" \
+        arch/x86/kernel/lixnu_bootkc_vstart.c
+    fi
   fi
 )
 make -C "$source_dir" O="$build_dir" ARCH=x86_64 tinyconfig

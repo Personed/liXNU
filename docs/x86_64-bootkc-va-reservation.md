@@ -63,7 +63,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0015-lixnu-bootkc-cooperative-reader.patch \
   patches/linux/x86_64/0016-lixnu-bootkc-live-platform-tables.patch \
   patches/linux/x86_64/0017-lixnu-bootkc-live-metadata-alias.patch \
-  patches/linux/x86_64/0018-lixnu-bootkc-live-xnu-efi.patch
+  patches/linux/x86_64/0018-lixnu-bootkc-live-xnu-efi.patch \
+  patches/linux/x86_64/0019-lixnu-bootkc-vstart-prefix.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -259,6 +260,29 @@ for Haswell TCG and
 `c33aff928a6bb9df54a81416b7baaac201495fa3c212895747ce7d2f14641a36`
 for Ryzen nested KVM.
 
-The BootKC routines run with Linux owning the CPU and page tables.
-The `vstart` entry, XNU-owned physmap and firmware runtime services
-remain outside this test.
+## Execute the 25G342 BSP prefix at vstart
+
+The `0019-lixnu-bootkc-vstart-prefix.patch` adds a cooperative return at
+the BSP branch's first `LIDT` at `0xffffff80024c6a16`, after verifying the
+full rebased digest and before making the leased copy executable. The
+return unwinds the audited stack frame. The unchanged code at
+`vstart` (`0xffffff80024c6990`) accepts the nonzero physical argument
+`0x02000000` and calls the collection's descriptor converter. The
+probe checks all 32 formatted IDT descriptors against the original
+handler addresses and attributes, then restores the table bytes.
+
+Both VMs returned before the hardware IDT load and the subsequent
+`IA32_GS_BASE` write. The Linux state comparison and same-vCPU syscall
+passed. Once the executable alias was removed, the probe restored the
+original instruction bytes through the writable direct alias and
+matched the entire rebased digest before scrubbing. All six negative
+boots completed without reaching the checkpoint. Positive serial log
+SHA-256 values are
+`158b08e9f23eadd4ad48e3f84d780fedc6b263012621988132fbb637ab787c41`
+for Haswell TCG and
+`d38c430010045a2b948411b5720be3a384b2d5d1c69d9e2fb052474c11fccc0c`
+for Ryzen nested KVM.
+
+Linux owns the CPU and page tables throughout this profile. The
+remainder of `vstart`, XNU-owned physmap, firmware runtime services
+and the outer BootKC entry remain outside the test.

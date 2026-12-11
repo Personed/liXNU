@@ -1,0 +1,236 @@
+# BootKC virtual reservation on the disposable Linux test kernel
+
+The optional Linux 6.12 patch
+[`0010-lixnu-bootkc-va-reservation.patch`](../patches/linux/x86_64/0010-lixnu-bootkc-va-reservation.patch)
+claims the fixed virtual interval
+`[0xffffff8002100000, 0xffffff8006178000)` plus one trailing guard page.
+This is the page-rounded outer segment span of the Intel Tahoe 25G342 OTA
+BootKC at slide `0x02000000`. The existing boot-time physical lease is a
+separate resource.
+
+The kernel accepts one `lixnu_bootkc_va=1` command-line argument. With
+four-level paging, it checks for existing mappings, reserves the exact
+address interval in the Linux vmap allocator and confirms a nested range
+cannot be allocated. It temporarily maps one Linux scratch page into the
+reserved interval, checks its physical backing and RW/NX permissions,
+reads a canary, then unmaps and frees the scratch page. The address
+reservation persists and both the scratch VA and guard are unmapped.
+
+Build with the pinned upstream source and the existing disposable-kernel
+builder. The VM harness tests an enabled boot, an absent option, a duplicate
+option, and an invalid option. Host QEMU must expose the named virtual CPU
+profile. Use `kvm-amd` for local AMD KVM when available.
+
+```sh
+bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
+  patches/linux/x86_64/0010-lixnu-bootkc-va-reservation.patch
+bash tests/x86_64/test-bootkc-va-reservation-vm.sh \
+  "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" tcg-intel "$LOGS"
+bash tests/x86_64/test-bootkc-va-reservation-vm.sh \
+  "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" tcg-amd "$LOGS"
+```
+
+The local `6.12.0-lixnutest` build passed all four boots per profile on
+QEMU 10.0.13. The positive cases retained one 67,604,480-byte reservation
+through guest init, including the guard. Every guest powered off normally.
+
+| Profile | Positive serial log SHA-256 |
+| --- | --- |
+| Haswell-v1 TCG | `c72746eabd775797701e0e5b74bb956cce3b213a4d45e7dc2247815cb4613c3d` |
+| EPYC-v1 TCG | `fc7b98b4ccaff57ba3ca9618ed1869578f2044e2b13dc942e70262aa02b95132` |
+| Ryzen 5 4600G nested KVM | `3da676618848b08cfe5872d659c054cecd49be8ae210defde6ad165775d04fae` |
+
+The existing physical reservation and lease VM suite also passed on the
+same built kernel with the virtual reservation option absent.
+
+## Stage the exact Intel OTA BootKC in the fixed window
+
+The follow-up `0011-lixnu-bootkc-stage-fixed-va.patch` binds the virtual
+reservation to the existing 128 MiB physical lease. Prepare the stage
+image from the verified Intel 25G342 BootKC and its OTA inventory. The
+firmware input is the planner's pre-rebase image.
+
+```sh
+python3 tools/dev/x86_64/plan-bootkc-stage.py "$OTA_INVENTORY" \
+  --bootkc "$BOOTKC" --staged-image "$STAGED_BOOTKC" \
+  --slide 0x02000000 --reservation-pa 0x02000000 --reservation-bytes 0x05000000
+bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
+  patches/linux/x86_64/0010-lixnu-bootkc-va-reservation.patch \
+  patches/linux/x86_64/0011-lixnu-bootkc-stage-fixed-va.patch \
+  patches/linux/x86_64/0012-lixnu-bootkc-live-rebases.patch \
+  patches/linux/x86_64/0013-lixnu-bootkc-live-segment-permissions.patch \
+  patches/linux/x86_64/0014-lixnu-bootkc-live-handoff-data.patch \
+  patches/linux/x86_64/0015-lixnu-bootkc-cooperative-reader.patch \
+  patches/linux/x86_64/0016-lixnu-bootkc-live-platform-tables.patch \
+  patches/linux/x86_64/0017-lixnu-bootkc-live-metadata-alias.patch \
+  patches/linux/x86_64/0018-lixnu-bootkc-live-xnu-efi.patch
+bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
+  "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
+bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
+  "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" kvm-amd "$LOGS"
+```
+
+The guest enables the staging check with `lixnu_bootkc_stage=1`. The
+kernel verifies input length and digest before acquiring the physical
+lease. Under that generation it validates the reservation, maps the
+entire staging image as supervisor RW/NX, checks each leaf and its
+physical page, and verifies the digest through the fixed virtual address.
+The `0012-lixnu-bootkc-live-rebases.patch` applies the primary format-11
+rebases through that mapping. The decoder reads chain metadata and
+encoded words from the immutable input. It checks each destination's
+declared protections, original word and bounds before writing, then
+requires the offline rehearsal's full-image digest. This step runs
+with the staged pages still RW/NX.
+
+The `0013-lixnu-bootkc-live-segment-permissions.patch` enforces the
+page-rounded outer Mach-O protections after rebasing. For this exact
+image, the outer `__HIB` is declared RWX. The embedded kernel's
+`__HIB.__text` occupies the first five pages, which the test makes RX.
+The remaining `__HIB` pages stay RW/NX. The test removes three gaps in the
+outer segment coverage. It makes all executable candidates and their
+known direct-map aliases read-only before clearing NX on the fixed
+image mapping. It checks the final fixed and direct-map permissions
+page by page.
+
+The kernel unmaps the image, checks the window and guard are empty,
+restores direct-map write access, and
+scrubs the whole physical lease before releasing the generation. Failed
+cleanup retains the lease. The harness also exercises digest mismatch and
+a missing physical lease.
+
+The local Haswell-v1 TCG and Ryzen 5 4600G nested KVM guests each
+mapped 16,504 pages, applied 401,600 rebases, matched SHA-256
+`444b1777b3d97e565172c4a46241edee29d493e1b45f1d8fa0954462c0ca02ae`
+and verified 8,660 RX, 3,747 RO/NX, 4,094 RW/NX pages and 3 absent
+pages. Both validated the bootstrap data, released generation 1 after
+cleanup and powered off. The three negative cases continued to Linux
+init without an image mapping. The positive serial log digests are
+`34343054204c40d9d763e1b7e284b23d15fe18b2344dca886e68fd9f8c521d8d` for TCG
+and `4c8e12e44ea51b90817ccb4cf34478c4f8694d01035ff63428869a81a17135a6` for
+nested KVM.
+
+The `0014-lixnu-bootkc-live-handoff-data.patch` requires the physical
+lease to start at `0x02000000` for the fixed image mapping. It places the
+BootKC 1 MiB into the lease, so its physical address `0x02100000`
+matches the fixed VA minus XNU's bootstrap high alias. It refuses a
+different physical placement before writing the lease. The Linux
+builder links the project's source-pinned boot arguments, layout and
+EFI-map helpers into the disposable kernel for this check.
+
+The first three pages of the lease hold public-XNU version 2,
+revision 1 `boot_args`, the two-descriptor owned EFI map, and a minimal
+Apple Device Tree root. The EFI map marks the metadata, staged image
+and public-source bootstrap budget reserved. Conventional memory
+starts at `0x0637b000` and ends at the end of the lease. The positive
+test checks those addresses and the tree's structural validity. The
+negative tests cover the absent lease, a different physical placement,
+and corrupt firmware.
+
+The test executes no BootKC instructions. Complete platform data,
+the cooperative XNU entry, and permission transitions during bootstrap
+remain unverified.
+
+## Call the bounded cooperative reader
+
+The `0015-lixnu-bootkc-cooperative-reader.patch` links the reader from
+the public XNU 26.5 `boot.h` into Linux text. The kernel builder verifies
+the Apple header digest and ABI before compiling. The adapter runs while
+the physical lease and sealed BootKC mapping are active. It matches the
+host pointer, physical start, extent, and generation to the lease, then
+requires read-only text and argument pages. The argument page and the
+known Linux direct-map alias of the reader both retain NX.
+
+The adapter compares CR0, CR3, CR4, EFER, IDTR, GDTR, TR, FS and GS
+bases, IF and DF, CPU and task across the call. It exercises refusal for
+a stale generation, a shortened view, and a substituted physical
+address. After the call the kernel unmaps the BootKC and restores the
+argument page before scrubbing the lease. Guest init then runs a Linux
+syscall pinned to the recorded vCPU. The call site points to the linked
+reader. The BootKC's entry remains uncalled.
+
+The linked reader was 48 bytes on the local pinned Linux build. Both
+the Haswell-v1 TCG and Ryzen 5 4600G nested KVM guests returned to Linux
+on vCPU 1 with the observed state unchanged, executed the follow-up
+syscall there, and powered off. The positive serial log digests are
+`3c0b10005ba3b6ebbe34aba9219e941ed18a3ef5b2bb4f378daf7192f8af12a7` for TCG
+and `a934e43657e328372362f97f068400d662ed43edb8d0b4c8451b1281ee13792c` for
+nested KVM. The three negative boots also passed in each profile.
+
+## Describe guest ACPI topology through EFI
+
+The `0016-lixnu-bootkc-live-platform-tables.patch` sets
+`boot_args.efiSystemTable` to the lease-owned EFI64 table at
+`0x02003000`. It adds one ACPI 2 GUID entry and an owned RSDP, RSDT and
+XSDT. Both ACPI root tables point to the validated copy of the running
+guest's MADT at `0x02004000`. The adapter follows the physical table
+addresses within the lease, verifies the EFI CRC and ACPI checksums,
+and counts enabled CPUs in the copied MADT. The harness expects two
+enabled CPUs for each tested QEMU profile.
+
+The table has no runtime or boot-service pointers. The MADT records APIC
+topology and addresses. This fixture grants no access to the described
+controllers and supplies no FADT, DSDT or AML. [Public XNU EFI and ACPI lookup](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/i386/AT386/model_dep.c#L1795-L1906)
+
+Both local QEMU guests verified the EFI CRC, the ACPI checksums and two
+enabled CPUs through the copied MADT, then completed the cooperative
+reader, cleanup and normal shutdown. Positive serial log SHA-256:
+`1b44f93353479ee6e6c78bff8448b56f855a0659b7ebeb3929dc0c05cbe24f68` for
+Haswell TCG and
+`359b12ce4bc1c16c99ae2174d2da5fbef713a52bb8c5edd32199cf56c34c6c71` for
+Ryzen nested KVM. This initial validator reads the tables through
+Linux's direct map.
+
+## Map the owned metadata at the bootstrap high alias
+
+The `0017-lixnu-bootkc-live-metadata-alias.patch` allocates a second
+Linux vmap area at `0xffffff8002000000` while the physical lease is
+held. It maps only the five pages containing `boot_args`, the EFI
+memory map, the Apple Device Tree, the EFI/ACPI roots and the copied
+MADT. The following page is an unmapped guard. The mapping uses
+the address translation in the public x86 `ml_static_ptovirt()`.
+[Public XNU address translation](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/i386/machine_routines.c#L122-L130)
+
+The test verifies the EFI memory map, ADT and EFI/ACPI pointers and
+checksums through the high alias. It passes that same read-only,
+non-executable argument page to the bounded reader. The Linux direct
+alias of the argument page is also read-only during the call. After
+the reader returns, the test removes both the metadata and BootKC
+mappings before restoring write access and scrubbing the lease.
+
+Both local guests reported five verified pages and an absent guard,
+then called the reader using `0xffffff8002000000`. The same-vCPU Linux
+syscall and normal shutdown passed after teardown. The positive serial
+log SHA-256 values are
+`4bff269a39d0ab29d590021ac1b8f48d2d3c68c5f203aab84d2acd8a8e925e7f` for
+Haswell TCG and
+`007eb9685685c948ea5af9c41a00948856a1243f63406fef7b3ffcb2231427b9` for
+Ryzen nested KVM. This exercises `ml_static_ptovirt()`'s address relation
+with a Linux-owned mapping.
+
+## Run the public XNU EFI consumers
+
+The `0018-lixnu-bootkc-live-xnu-efi.patch` links the EFI initialization
+and ACPI RSDP lookup from public XNU 26.5 into the disposable Linux
+kernel. The builder checks the full `model_dep.c` and `efi.h` digests
+before extracting the function bodies verbatim. The adapter supplies
+the lease-backed high address for static and physmap translations, the
+EFI CRC32 primitive, and test-local EFI state. Any runtime mapping request
+fails the test, and the mapping adapter grants no such request.
+[Public XNU EFI initialization](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/i386/AT386/model_dep.c#L353-L479)
+
+Both VM profiles found the RSDP at `0x02003090` with physical and
+high-virtual EFI table pointers. XNU returned no RSDP on a missing
+GUID or bad CRC, and initialization did not publish the bad table.
+The adapter restores the input tables and clears the test-local state
+before Linux checks CPU state on the same vCPU. Both positive boots
+released the scrubbed lease, ran the Linux syscall and powered off.
+The six negative boots for staging also passed. Positive serial log
+SHA-256 values are
+`c96c4df03eb3a1ea91679ef1dcc4987320c098438828aff4536f652fa92d6e25`
+for Haswell TCG and
+`577b86cd3fde91ef588a025101330eab079d085c37237b35ddbefb0a203b8c97`
+for Ryzen nested KVM.
+
+The public routines run under Linux with its page tables. The 25G342
+BootKC entry, XNU-owned physmap and firmware runtime services remain
+outside this test.

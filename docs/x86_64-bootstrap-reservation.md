@@ -62,8 +62,11 @@ power down the VM. The module writes, checks, and restores distinct bytes at
 the endpoints of each successful allocation.
 
 The QEMU TCG guests use 1,536 MiB for the full profile and 768 MiB for the
-small profile. The full profile passes a valid local memory node to the
-allocator and tests repeated 128 MiB requests with room for fragmentation.
+small profile. The full profile places 1 GiB below 4 GiB and the remaining
+512 MiB above 4 GiB for general Linux allocations. A contiguous 128 MiB
+DMA32 allocation then starts at or below `0x38000000`, inside the pinned
+BootKC base ceiling. The probe passes a valid local memory node to the
+allocator and exercises repeated 128 MiB requests.
 The layout validator separately tests that the 2 MiB aligned base
 `0x3a400000` passes with the measured image dimensions and `NKPT=500`, and
 that the next aligned base returns `-ERANGE`. The guest measurements cover

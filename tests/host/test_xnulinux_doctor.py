@@ -39,6 +39,45 @@ def facts(system="Linux", machine="x86_64", qemu=None):
 
 
 class DoctorTest(unittest.TestCase):
+    def test_distribution_metadata_uses_vendor_file_when_system_file_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            primary = Path(tmp) / "etc-os-release"
+            fallback = Path(tmp) / "lib-os-release"
+            fallback.write_text("ID=vendor\n", encoding="utf-8")
+            with patch.object(doctor, "LINUX_DISTRIBUTION_PATHS", (str(primary), str(fallback))):
+                facts = doctor.linux_distribution_facts()
+                self.assertEqual(facts["source"], str(fallback))
+                primary.write_text("ID=local\n", encoding="utf-8")
+                facts = doctor.linux_distribution_facts()
+                self.assertEqual(facts["source"], str(primary))
+                self.assertEqual(facts["id"], "local")
+                primary.write_bytes(b"ID=\xff\n")
+                facts = doctor.linux_distribution_facts()
+                self.assertEqual(facts["status"], "unavailable")
+                self.assertIsNone(facts["source"])
+
+    def test_qemu_version_ignores_preceding_warnings(self):
+        output = "Warning: wrapper version 1.2.3\nQEMU emulator version 10.1.0\n"
+        with (
+            patch.object(doctor.shutil, "which", return_value="/fixture/qemu"),
+            patch.object(doctor.subprocess, "check_output", return_value=output),
+        ):
+            facts = doctor.qemu_facts()
+
+        self.assertEqual(facts["version"], "10.1.0")
+        self.assertEqual(facts["version_parts"], (10, 1, 0))
+        self.assertIsNone(facts["error"])
+
+    def test_invalid_distribution_encoding_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "os-release"
+            path.write_bytes(b"ID=linux\nPRETTY_NAME=\xff\n")
+            facts = doctor.linux_distribution_facts(path)
+
+        self.assertEqual(facts["status"], "unavailable")
+        self.assertIsNone(facts["source"])
+        self.assertTrue(all(facts[name] is None for name in doctor.LINUX_DISTRIBUTION_FIELDS.values()))
+
     def test_meminfo_parser(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "meminfo"
@@ -46,6 +85,34 @@ class DoctorTest(unittest.TestCase):
             values = doctor.read_meminfo(str(path))
         self.assertEqual(values["MemTotal"], 16367500 * 1024)
         self.assertEqual(values["MemAvailable"], 14965924 * 1024)
+
+    def test_darwin_memory_requires_measured_page_size_and_counts(self):
+        header = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+        cases = {
+            "zero pages": (header + "Pages free: 0.\nPages inactive: 0.\n", 0),
+            "16 KiB pages": (header + "Pages free: 2.\nPages inactive: 3.\n", 5 * 16384),
+            "missing page size": ("Pages free: 2.\nPages inactive: 3.\n", None),
+            "missing inactive count": (header + "Pages free: 2.\n", None),
+        }
+        for name, (output, expected) in cases.items():
+            with self.subTest(name=name), patch.object(
+                doctor.subprocess, "check_output", side_effect=[f"{16 * GIB}\n", output],
+            ):
+                self.assertEqual(doctor.memory_facts("Darwin"), (16 * GIB, expected))
+
+    def test_darwin_bounds_independent_memory_probes(self):
+        timeout = doctor.subprocess.TimeoutExpired
+        vm_stat = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 2.\nPages inactive: 3.\n"
+        cases = [
+            ([timeout("sysctl", 5), vm_stat], (None, 5 * 16384)),
+            ([f"{16 * GIB}\n", timeout("vm_stat", 5)], (16 * GIB, None)),
+        ]
+        for responses, expected in cases:
+            with self.subTest(expected=expected), patch.object(
+                doctor.subprocess, "check_output", side_effect=responses,
+            ) as command:
+                self.assertEqual(doctor.memory_facts("Darwin"), expected)
+                self.assertEqual([call.kwargs["timeout"] for call in command.call_args_list], [5, 5])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux")
     def test_linux_cpu_facts_use_one_cpu_entry(self):
@@ -82,6 +149,55 @@ class DoctorTest(unittest.TestCase):
         for cpu_info in ({}, {"flags": ""}, {"features": "fp asimd"}):
             with self.subTest(cpu_info=cpu_info):
                 self.assertIsNone(doctor.cpu_hypervisor_flag(cpu_info))
+
+    def test_linux_cpu_profiles_group_only_matching_processors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cpuinfo"
+            path.write_text(
+                "processor : 8\nvendor_id : GenuineIntel\nmodel : 158\nmicrocode : 0x20\n"
+                "flags : fma avx2 hypervisor\n\n"
+                "processor : 2\nvendor_id : GenuineIntel\nmodel : 158\nmicrocode : 0x20\n"
+                "flags : hypervisor avx2 fma\n\n"
+                "processor : 3\nvendor_id : GenuineIntel\nmodel : 158\nmicrocode : 0x21\n"
+                "flags : avx2 fma hypervisor\n\n"
+                "processor : 6\nvendor_id : GenuineIntel\nmodel : 158\nmicrocode : 0x20",
+                encoding="utf-8",
+            )
+            profiles = doctor.linux_x86_cpu_profiles(path)
+
+        self.assertEqual([profile["cpu_ids"] for profile in profiles], [[2, 8], [3], [6]])
+        self.assertEqual(profiles[0]["vendor"], "GenuineIntel")
+        self.assertEqual(profiles[0]["flags"], ["avx2", "fma", "hypervisor"])
+        self.assertIs(profiles[0]["hypervisor_flag"], True)
+        self.assertEqual(profiles[1]["microcode"], "0x21")
+        self.assertIsNone(profiles[2]["hypervisor_flag"])
+
+    def test_cpu_profiles_option_adds_inventory_and_affinity_to_json(self):
+        sample = [{"vendor": "AuthenticAMD", "cpu_ids": [1, 4, 6]}]
+        with (
+            patch.object(doctor.platform, "system", return_value="Linux"),
+            patch.object(doctor.platform, "machine", return_value="x86_64"),
+            patch.object(doctor, "collect_facts", return_value=facts()),
+            patch.object(doctor, "linux_x86_cpu_profiles", return_value=sample),
+            patch.object(doctor.os, "sched_getaffinity", return_value={6, 1}, create=True),
+            patch("builtins.print") as output,
+        ):
+            self.assertEqual(doctor.main(["--json", "--cpu-profiles"]), 0)
+        data = json.loads(output.call_args.args[0])
+        self.assertEqual(data["facts"]["linux_x86_cpu_profiles"], sample)
+        self.assertEqual(data["facts"]["linux_process_cpu_affinity"], [1, 6])
+
+    def test_default_json_omits_cpu_profile_fields(self):
+        with (
+            patch.object(doctor, "collect_facts", return_value=facts()),
+            patch.object(doctor, "linux_x86_cpu_profiles") as profiles,
+            patch("builtins.print") as output,
+        ):
+            self.assertEqual(doctor.main(["--json"]), 0)
+        data = json.loads(output.call_args.args[0])
+        self.assertNotIn("linux_x86_cpu_profiles", data["facts"])
+        self.assertNotIn("linux_process_cpu_affinity", data["facts"])
+        profiles.assert_not_called()
 
     def test_kernel_config_prefers_proc_gzip_and_hashes_decompressed_bytes(self):
         config = b"CONFIG_64BIT=y\nCONFIG_EXAMPLE=m\n"

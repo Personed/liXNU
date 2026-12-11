@@ -379,8 +379,9 @@ int main(int argc, char **argv)
 	struct relocation_sample sample32 = { 0 }, sample64 = { 0 };
 	struct mapped_file source, image;
 	uint64_t header, slide, base, size;
-	unsigned int file_argument = 1, relocation_count = 0, outer_segment_count = 0;
-	int apply_relocations = 0;
+	unsigned int relocation_count = 0, outer_segment_count = 0;
+	int file_argument = 1;
+	int apply_relocations = 0, check_zero_gaps = 0;
 	int err;
 
 	if (argc == 2 && !strcmp(argv[1], "--self-test-local-reloc-map")) {
@@ -394,17 +395,19 @@ int main(int argc, char **argv)
 		puts("BOOTKC_LOCAL_RELOCATION_MAP_FIXTURES destination_pairs=pass positive=pass negative=pass overflow=pass no_op=detected");
 		return 0;
 	}
-	if (argc == 8 && !strcmp(argv[1], "--apply-local-relocations")) {
-		apply_relocations = 1;
-		file_argument = 2;
+	if (argc == 8) {
+		apply_relocations = !strcmp(argv[1], "--apply-local-relocations");
+		check_zero_gaps = !strcmp(argv[1], "--verify-zero-gaps");
+		if (apply_relocations || check_zero_gaps)
+			file_argument = 2;
 	}
-	if ((apply_relocations ? argc != 8 : argc != 7) ||
+	if (argc != file_argument + 6 ||
 	    parse_u64(argv[file_argument + 2], &header) ||
 	    parse_u64(argv[file_argument + 3], &slide) ||
 	    parse_u64(argv[file_argument + 4], &base) ||
 	    parse_u64(argv[file_argument + 5], &size) ||
 	    slide > UINT32_MAX || base > UINT32_MAX || size > UINT32_MAX) {
-		fprintf(stderr, "usage: %s [--apply-local-relocations] BOOTKC IMAGE HEADER_PA SLIDE IMAGE_PA IMAGE_BYTES\n",
+		fprintf(stderr, "usage: %s [--verify-zero-gaps | --apply-local-relocations] BOOTKC IMAGE HEADER_PA SLIDE IMAGE_PA IMAGE_BYTES\n",
 			argv[0]);
 		return 2;
 	}
@@ -441,7 +444,11 @@ int main(int argc, char **argv)
 	args.ksize = (xnu_boot_u32)size;
 	args.kslide = (xnu_boot_u32)slide;
 	args.KC_hdrs_vaddr = header;
-	if (!apply_relocations) {
+	if (check_zero_gaps) {
+		err = xnu_x86_boot_kc_verify_staged_image(
+			&args, source.data, source.size, image.data, image.size,
+			scratch, XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS);
+	} else if (!apply_relocations) {
 		err = xnu_x86_boot_kc_verify_staged(
 			&args, source.data, source.size, image.data, image.size,
 			scratch, XNU_X86_BOOT_KC_MAX_OUTER_SEGMENTS);
@@ -504,6 +511,8 @@ out:
 		return 1;
 	}
 	puts("BOOTKC_STAGED_SEGMENTS_MATCH_PRE_REBASE");
+	if (check_zero_gaps)
+		puts("BOOTKC_STAGED_GAPS_ZERO");
 	if (apply_relocations)
 		printf("BOOTKC_LOCAL_RELOCATIONS_APPLIED_PRIVATE count=%u width32=%u width64=%u chain_disjoint=%u\n",
 		       relocation_audit.relocation_count, relocation_audit.width32_count,

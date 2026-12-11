@@ -8,7 +8,7 @@ import struct
 
 MACH_HEADER_64 = struct.Struct("<8I")
 LOAD_COMMAND = struct.Struct("<2I")
-SEGMENT_PREFIX = struct.Struct("<II16s4Q")
+SEGMENT_COMMAND_64 = struct.Struct("<II16s4Q4I")
 FIXUPS_HEADER = struct.Struct("<7I")
 STARTS_SEGMENT = struct.Struct("<IHHQIH")
 U16 = struct.Struct("<H")
@@ -26,7 +26,10 @@ class FixupError(ValueError):
     """The outer fixup payload is malformed or outside the inspection profile."""
 
 
-def outer_segments(image):
+def outer_segments(image, *, file_size=None):
+    """Read segment commands from a full image or from its load-command prefix."""
+    if file_size is None:
+        file_size = len(image)
     if len(image) < MACH_HEADER_64.size:
         raise FixupError("truncated outer Mach-O header")
     magic, cpu, _, file_type, ncmds, command_bytes, _, _ = MACH_HEADER_64.unpack_from(image)
@@ -45,12 +48,14 @@ def outer_segments(image):
         if size < LOAD_COMMAND.size or size % 8 or size > end - cursor:
             raise FixupError("invalid outer load command extent")
         if command == LC_SEGMENT_64:
-            if size < 72:
+            if size < SEGMENT_COMMAND_64.size:
                 raise FixupError("truncated outer segment command")
-            _, _, name, vmaddr, vmsize, fileoff, filesize = SEGMENT_PREFIX.unpack_from(image, cursor)
-            if vmaddr + vmsize > 1 << 64 or fileoff + filesize > len(image):
+            _, _, name, vmaddr, vmsize, fileoff, filesize, _, initprot, _, _ = (
+                SEGMENT_COMMAND_64.unpack_from(image, cursor)
+            )
+            if vmaddr + vmsize > 1 << 64 or fileoff + filesize > file_size:
                 raise FixupError("outer segment range exceeds its address space")
-            segments.append((name.rstrip(b"\x00"), vmaddr, vmsize, fileoff, filesize))
+            segments.append((name.rstrip(b"\x00"), vmaddr, vmsize, fileoff, filesize, initprot))
         cursor += size
     if cursor != end:
         raise FixupError("outer load command count does not match its extent")
@@ -62,7 +67,7 @@ def target_layout(segments):
     mapped_events = Counter()
     backed_events = Counter()
     ends = set()
-    for _, vmaddr, vmsize, _, filesize in segments:
+    for _, vmaddr, vmsize, _, filesize, _ in segments:
         if not vmsize:
             continue
         end = vmaddr + vmsize
@@ -99,7 +104,8 @@ def target_kind(address, layout):
     return kind
 
 
-def inspect_outer_fixups(image, dataoff, datasize):
+def inspect_outer_fixups(image, dataoff, datasize, *, require_primary_file_backed=False,
+                         visit_word=None):
     """Use the accepted outer extent from the C fileset inspector."""
     if dataoff < 0 or datasize < FIXUPS_HEADER.size or dataoff + datasize > len(image):
         raise FixupError("outer fixup payload exceeds the file")
@@ -133,7 +139,7 @@ def inspect_outer_fixups(image, dataoff, datasize):
         raise FixupError("outer starts table does not cover the segment command order")
 
     records = []
-    for index, (_, vmaddr, vmsize, fileoff, filesize) in enumerate(segments):
+    for index, (_, vmaddr, vmsize, fileoff, filesize, initprot) in enumerate(segments):
         record_offset, = U32.unpack_from(image, starts_file_offset + U32.size * (index + 1))
         if not record_offset:
             continue
@@ -154,7 +160,8 @@ def inspect_outer_fixups(image, dataoff, datasize):
         if (segment_offset != ((vmaddr - text_address) & MAX_U64)
             or not 0 < page_count <= (vmsize + page_size - 1) // page_size):
             raise FixupError("outer starts record does not match its segment's VM extent")
-        records.append((record_offset, size, page_size, page_count, fileoff, min(vmsize, filesize)))
+        records.append((record_offset, size, page_size, page_count, vmaddr, fileoff,
+                        min(vmsize, filesize), initprot))
 
     if not records:
         raise FixupError("outer starts table has no chained records")
@@ -167,9 +174,10 @@ def inspect_outer_fixups(image, dataoff, datasize):
     cache_levels = Counter()
     page_sizes = Counter()
     target_counts = Counter()
+    destination_protections = Counter()
     chains = pointer_count = authenticated = 0
     max_chain = page_split_words = 0
-    for record_offset, _, page_size, page_count, fileoff, file_backed_size in records:
+    for record_offset, _, page_size, page_count, vmaddr, fileoff, file_backed_size, initprot in records:
         page_sizes[page_size] += 1
         page_starts = starts_file_offset + record_offset + STARTS_SEGMENT.size
         previous_word_end = 0
@@ -195,6 +203,9 @@ def inspect_outer_fixups(image, dataoff, datasize):
                 word, = U64.unpack_from(image, fileoff + word_offset)
                 previous_word_end = word_end
                 chain_length += 1
+                # Record the Mach-O declaration at the write destination.
+                # This is independent of the pointer target and live PTE permissions.
+                destination_protections[initprot] += 1
                 cache_level = (word >> 30) & 3
                 is_authenticated = word >> 63
                 cache_levels[cache_level] += 1
@@ -206,6 +217,11 @@ def inspect_outer_fixups(image, dataoff, datasize):
                 else:
                     kind = target_kind(primary_base + (word & TARGET_MASK), layout)
                 target_counts[kind] += 1
+                if require_primary_file_backed and kind != "file_backed":
+                    raise FixupError(f"unsupported primary file-backed fixup target: {kind}")
+                if visit_word is not None:
+                    visit_word(vmaddr + word_offset, fileoff + word_offset,
+                               initprot, word, primary_base + (word & TARGET_MASK))
                 step = (word >> 51) & 0xFFF
                 if not step:
                     # The eight-byte terminal word may straddle the page if both
@@ -217,6 +233,9 @@ def inspect_outer_fixups(image, dataoff, datasize):
             pointer_count += chain_length
             max_chain = max(max_chain, chain_length)
 
+    if require_primary_file_backed and not pointer_count:
+        raise FixupError("primary file-backed fixup profile requires at least one word")
+
     return {
         "pointer_format": DYLD_CHAINED_PTR_X86_64_KERNEL_CACHE,
         "segment_count": seg_count,
@@ -224,6 +243,9 @@ def inspect_outer_fixups(image, dataoff, datasize):
         "page_size_segments": dict(sorted(page_sizes.items())),
         "chains": chains,
         "chain_words": pointer_count,
+        "destination_words_by_initprot": {
+            f"0x{bits:x}": words for bits, words in sorted(destination_protections.items())
+        },
         "page_split_terminal_words": page_split_words,
         "max_words_per_chain": max_chain,
         "cache_level_words": dict(sorted(cache_levels.items())),
@@ -231,3 +253,29 @@ def inspect_outer_fixups(image, dataoff, datasize):
         "primary_base_unslid": f"0x{primary_base:016x}",
         "target_words": dict(sorted(target_counts.items())),
     }
+
+
+def rehearse_primary_fixups(source, staged, dataoff, datasize, *, slide, staged_vm_base):
+    """Apply the validated primary chains to a private copy of a staged image."""
+    rebased = bytearray(staged)
+
+    def apply(vmaddr, fileoff, initprot, word, target):
+        if initprot != 3:
+            raise FixupError("rebase destination must be declared read/write and non-executable")
+        if fileoff < dataoff + datasize and dataoff < fileoff + U64.size:
+            raise FixupError("rebase destination overlaps the chained fixup metadata")
+        offset = vmaddr + slide - staged_vm_base
+        if not 0 <= offset <= len(rebased) - U64.size:
+            raise FixupError("rebase destination is outside the staged image")
+        if U64.unpack_from(rebased, offset)[0] != word:
+            raise FixupError("staged chain word differs from the source or was already written")
+        slid_target = target + slide
+        if not 0xffff800000000000 <= slid_target <= MAX_U64:
+            raise FixupError("slid rebase target is outside the canonical high half")
+        if not 0 <= slid_target - staged_vm_base < len(rebased):
+            raise FixupError("rebase target is outside the staged image")
+        U64.pack_into(rebased, offset, slid_target)
+
+    report = inspect_outer_fixups(source, dataoff, datasize,
+                                  require_primary_file_backed=True, visit_word=apply)
+    return rebased, report["chain_words"]

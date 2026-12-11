@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "route": "qemu-kvm-macos-guest",
+  "record_id": "REPLACE-WITH-UNIQUE-RUN-ID",
+  "reported_at_utc": null,
+  "host": {
+    "physical_status": "pending",
+    "physical_evidence_summary": "",
+    "physical_evidence": [],
+    "host_virtualized": null,
+    "cpu_vendor": "",
+    "cpu_family": null,
+    "cpu_model": "",
+    "cpu_features": [],
+    "amd_v_enabled": null,
+    "linux_distribution": "",
+    "kernel_release": "",
+    "available_ram_mib": null,
+    "kvm_device": {
+      "path": "/dev/kvm",
+      "readable": null,
+      "writable": null
+    },
+    "qemu_version": "",
+    "qemu_version_major": null
+  },
+  "software": {
+    "opencore_version": "1.0.8",
+    "amd_vanilla_commit": "eaf52ef292abf4ebec899df6d48626569ba50cc6",
+    "ocvalidate_status": "pending",
+    "provide_current_cpu_info": null,
+    "amd_darwin25_patches_present": null,
+    "core_count_patch_matches_vcpus": null,
+    "recovery_dmg_sha256": null,
+    "recovery_chunklist_sha256": null,
+    "recovery_disk_sha256": null,
+    "install_disk_size_gib": 100
+  },
+  "guest": {
+    "accelerator": null,
+    "cpu_model": "",
+    "vcpu_count": 4,
+    "ram_mib": 8192,
+    "product_version": null,
+    "build_version": null
+  },
+  "stages": {
+    "preflight": { "status": "pending", "summary": "", "evidence": [] },
+    "ovmf_opencore_picker": { "status": "pending", "summary": "", "evidence": [] },
+    "recovery_environment": { "status": "pending", "summary": "", "evidence": [] },
+    "separate_install_target": { "status": "pending", "summary": "", "evidence": [] },
+    "installer_completed": { "status": "pending", "summary": "", "evidence": [] },
+    "installed_macos_boot": { "status": "pending", "summary": "", "evidence": [] },
+    "desktop": { "status": "pending", "summary": "", "evidence": [] },
+    "version_build_verified": { "status": "pending", "summary": "", "evidence": [] },
+    "keyboard": { "status": "pending", "summary": "", "evidence": [] },
+    "display": { "status": "pending", "summary": "", "evidence": [] },
+    "storage": { "status": "pending", "summary": "", "evidence": [] },
+    "networking": { "status": "pending", "summary": "", "evidence": [] },
+    "guest_shutdown": { "status": "pending", "summary": "", "evidence": [] },
+    "qemu_exit": { "status": "pending", "summary": "", "evidence": [] },
+    "host_integrity": { "status": "pending", "summary": "", "evidence": [] }
+  },
+  "acceptance": {
+    "status": "pending",
+    "summary": "No physical AMD bare-metal run has been recorded yet."
+  },
+  "limitations": [
+    "A QEMU/KVM macOS guest run does not validate this project's native hosted-XNU x86_64 path.",
+    "TCG, nested KVM, and cloud VMs cannot be marked accepted for physical AMD hardware.",
+    "Keep the Apple SMC OSK, SMBIOS serial values, config.plist, and Apple disk contents out of this report and PR comments."
+  ]
+}

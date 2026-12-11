@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef LIXNU_TEST_MEDIATION_UAPI_H
+#define LIXNU_TEST_MEDIATION_UAPI_H
+
+#ifdef __KERNEL__
+#include <linux/lixnu_test_mediation.h>
+#else
+#include <linux/types.h>
+
+struct lixnu_test_mediation_owner_token {
+	__u32 version;
+	__u32 cpu;
+	__u64 generation;
+};
+#define LIXNU_TEST_MEDIATION_OWNER_VERSION 1U
+#define LIXNU_TEST_MEDIATION_OWNER_ANY_CPU (~0U)
+#endif
+
+#ifndef LIXNU_TEST_MEDIATION_SYSCALL_NR
+#define LIXNU_TEST_MEDIATION_SYSCALL_NR 0x4c58UL
+#endif
+#define LIXNU_TEST_MEDIATION_IOCTL_CLAIM 0x4c580001UL
+#define LIXNU_TEST_MEDIATION_IOCTL_RELEASE 0x4c580002UL
+#define LIXNU_TEST_MEDIATION_ARG1 0x13579bdfUL
+#define LIXNU_TEST_MEDIATION_ARG2 0x2468ace0UL
+#define LIXNU_TEST_MEDIATION_ARG3 0x55aa33ccUL
+#define LIXNU_TEST_MEDIATION_RETURN_RAX 0x4c584e555f535943UL
+#define LIXNU_TEST_MEDIATION_RETURN_RDX 0x4c584e555f524554UL
+#define LIXNU_TEST_MEDIATION_FAULT_RETURN 0x4c584e555f464c54UL
+
+#endif

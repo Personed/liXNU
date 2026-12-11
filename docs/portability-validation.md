@@ -5,7 +5,7 @@ Record the **host, runtime, and furthest verified stage** for each result. Booti
 ARM64 Linux VM does not mean that XNU ran. Building or probing a module does not mean
 Darwin userspace ran. A PureDarwin shell does not establish macOS compatibility.
 
-The project target is native hosted-XNU on x86_64 Linux PCs, targeting macOS Tahoe 26.7.3 while preserving the direct ARM64 hosted-XNU runtime and macOS 27 target. QEMU TCG → ARM64 Linux → FKI/XNU → PureDarwin and QEMU/KVM guest results are complementary profiles; neither establishes native x86_64 hosting.
+The project target is native hosted-XNU on x86_64 Linux PCs, targeting macOS Tahoe 26.7.3 while preserving the direct ARM64 hosted-XNU runtime and macOS 27 target. QEMU TCG → ARM64 Linux → FKI/XNU → PureDarwin and QEMU/KVM guest results are complementary profiles; neither establishes native x86_64 hosting. The exact XNU/KDK source identity gate and current Apple source audit are recorded in [the Tahoe 26.7.3 source gate](x86_64-tahoe-26.7.3-source-gate.md).
 
 | Stage | What counts as evidence |
 | --- | --- |
@@ -23,7 +23,7 @@ The project target is native hosted-XNU on x86_64 Linux PCs, targeting macOS Tah
 
 ## Native x86_64 hosted-XNU work status
 
-Native x86_64 hosting of Tahoe 26.7.3 is the project target; direct ARM64 hosting of macOS 27 remains preserved. PR #48 builds the x86_64 FKI host backend, #47 keeps the x86_64 XNU target fail-closed, and #78 adds bounded, read-only Mach-O metadata parsing. These milestones do not execute XNU, and the native runtime remains fail-closed (`fki_caps()==0`; `xnu.ko` returns `-EOPNOTSUPP`).
+Native x86_64 Linux hosting of Tahoe 26.7.3 is the project target; the direct ARM64 macOS 27 path remains preserved. The x86_64 FKI backend builds, while `xnu.ko` remains fail-closed (`fki_caps()==0`; its execution probe returns `-EOPNOTSUPP`). The [experimental #216 branch](https://github.com/Personed/liXNU/pull/216) explores owned memory and idle page tables but is still a draft. BootKC validation work in [#359–#366](https://github.com/Personed/liXNU/pull/366) checks static artifact placement and fixup mappings; it does not enter XNU or apply fixups.
 
 PR #144's disposable [QEMU TCG run #7](https://github.com/Personed/liXNU/actions/runs/46027708857) passed controlled `#PF` and segment-load `#GP` recovery on both vCPUs. The workflow ran on an Ubuntu 24.04 GitHub Actions runner and booted a Linux 7.0.0-44 VM with two QEMU vCPUs. It checked the expected error codes (`0` and `0xfff8`), GPR/DS/IDTR/RSP recovery, post-recovery syscalls on each vCPU, test-module cleanup, and normal Linux VM power-off. This boundary probe does not enter XNU, test NMI, validate Linux host integrity during XNU execution, or demonstrate macOS guest shutdown.
 
@@ -31,7 +31,44 @@ PR #144's disposable [QEMU TCG run #7](https://github.com/Personed/liXNU/actions
 
 PR #392's private-application mode was merged into PR #389. The Linux OTA audit run [#203](https://github.com/Personed/liXNU/actions/runs/46726819200) applied all 65,317 local-relocation records from the pinned 25G342 collection in a `MAP_PRIVATE` staged image, reported 14 width-32 and 65,303 width-64 records, and confirmed the staged file's SHA-256 was unchanged. That run did not compare any post-application target values. The updated [OTA run #204](https://github.com/Personed/liXNU/actions/runs/46735761770) passed source-based expected-value checks for one real target of each width at offsets selected by preflight and confirmed the staged file hash was unchanged. The [OTA run #206](https://github.com/Personed/liXNU/actions/runs/46737757117) then recalculated the two sample destinations from raw local-relocation records and outer segment metadata, confirmed they matched preflight, compared post-application values, and left the staged file unchanged. This path reuses parsed outer segment metadata; it does not use a second Mach-O parser. The current revision adds known-destination fixtures to `test-bootkc-synthetic-copy.py`: expected (file, staged) pairs `(36, 4)` for a negative and `(104, 0x2008)` for a positive displacement, plus overflow, underflow, and no-op detection. The synthetic-copy workflow test passed locally; CI for the updated head is pending. Synthetic fixtures also verify all fourteen 32-bit results and the 64-bit result, unchanged caller input, non-aliasing scratch, and no partial writes when the last record overflows. This remains offline validation: the helper is not wired into `macho_load()` or normal `xnu.ko`, chained fixups remain unapplied, and no XNU entry or physical-host acceptance follows from this check.
 
-Physical Intel and AMD x86-64 acceptance remain untested. No native minimum CPU, RAM, or Linux kernel requirements have been measured. Keep the two hardware profiles separate and record those requirements from full native-route tests before making support claims.
+PR [#401](https://github.com/Personed/liXNU/pull/401)'s [Linux 6.12 QEMU run #46768309609](https://github.com/Personed/liXNU/actions/runs/46768309609) passed the test-only owner-token checks: task/CPU/generation matching, refusal for non-owner and wrong-CPU calls, stale and duplicate token rejection, owner release, close-time revocation and fresh claim, and the no-owner `-ENOSYS` fallback while loaded. The run also exercised controlled `#PF`/`#GP` callbacks and module unload. Its CI host was a GitHub Actions Ubuntu 24.04 x86_64 runner; the disposable guest used QEMU TCG (`q35`, CPU `max,+hypervisor`, 2 vCPUs, 1,024 MiB RAM). These are the probe's host and guest settings, not measured runtime requirements. This disposable test kernel does not hand production CPU ownership to XNU, demonstrate Linux IPI/TLB progress while ceded, transfer host state, enter XNU, or validate production fault recovery, shutdown, or physical Intel/AMD hardware.
+
+PR [#404](https://github.com/Personed/liXNU/pull/404), merged at `796f3c7`, passed its [Linux 6.12 QEMU run #46774051077](https://github.com/Personed/liXNU/actions/runs/46774051077). The GitHub Actions Ubuntu 24.04 x86_64 runner built a disposable test kernel and modules, then booted a QEMU TCG `q35` guest with CPU `max,+hypervisor`, 2 vCPUs, and 1,024 MiB. One CPU-bound kthread disabled local interrupts for about 100 ms while a kthread on the other CPU queued an asynchronous call-function callback. Queueing succeeded; neither the callback nor remote worker completed in the masked interval; both completed after interrupt restoration. Module unload and guest poweroff also passed. This tests generic Linux call-function queueing and service delay only. It does not trigger a TLB shootdown, run XNU state, establish production CPU ownership or ceded-CPU service, or validate physical Intel or AMD hardware.
+
+PR [#410](https://github.com/Personed/liXNU/pull/410), merged at `de49421`, passed its [Linux 6.12 TLB run #46797366597](https://github.com/Personed/liXNU/actions/runs/46797366597) on a GitHub Actions Ubuntu 24.04.5 runner. The workflow built a disposable patched Linux 6.12 kernel and booted it with QEMU 8.2.2 TCG (`q35`, CPU `max,+hypervisor`, 2 vCPUs, 1,024 MiB). The kernel-range `vfree()` case passed. In the user-mm cases, the target remained on the same `mm` on vCPU 1 with local interrupts masked while vCPU 0 called `mprotect(PROT_NONE)` and then unmapped a touched 4 MiB range. Both records observed call-function vector `0xfb`; `mprotect` reported `freed_tables=0`, `munmap` reported `freed_tables=1`, and both operations completed only after the IRQ-off window ended. The modules unloaded and the disposable guest powered down. This is evidence for the tested Linux 6.12 paths and QEMU profile, not a runtime minimum. It does not execute XNU, establish Linux callback service while a production CPU is ceded to XNU, validate host integrity during XNU execution, or demonstrate physical Intel/AMD support. See the [probe contract and limits](../tests/x86_64/kernel-tlb-progress/README.md).
+
+Physical Intel and AMD x86-64 acceptance remain untested. No native minimum CPU, RAM, or Linux kernel requirements have been measured. Keep those two hardware profiles separate and record their requirements from full native-route tests before making support claims.
+
+PR [#413](https://github.com/Personed/liXNU/pull/413), merged at `a938859`, extended the #410 probe in its [Linux 6.12/QEMU TCG run #46801926593](https://github.com/Personed/liXNU/actions/runs/46801926593) to test both CPU-role directions: owner vCPU 0 → target 1 and owner vCPU 1 → target 0. Both `mprotect(PROT_NONE)` and a touched 4 MiB `munmap()` ran in each direction; all four records observed `CALL_FUNCTION_SINGLE_VECTOR` (`0xfb`). `mprotect` reported `freed_tables=0`, and `munmap` reported `freed_tables=1`. Every owner call returned after the target restored interrupts and serviced the callback. The kernel-range case, module unload, and guest shutdown also passed. This remains test-only Linux 6.12/QEMU evidence; it does not execute XNU, establish production service while a CPU is ceded, validate host integrity during XNU execution, or prove physical Intel/AMD support or minimum host requirements. See the [probe contract and limits](../tests/x86_64/kernel-tlb-progress/README.md).
+
+### Linux x86_64 build and fail-closed coverage
+
+The exact CI input for these checks was [`c2b79b35a4d7e2dea8c7e879001fbe6167b9befe`](https://github.com/Personed/liXNU/commit/c2b79b35a4d7e2dea8c7e879001fbe6167b9befe), an intermediate revision in [PR #368](https://github.com/Personed/liXNU/pull/368), before the fixture isolation change from [PR #370](https://github.com/Personed/liXNU/pull/370). The [xnu-x86_64 run #1720](https://github.com/Personed/liXNU/actions/runs/46482097038) passed at that SHA. [Modules run #2048](https://github.com/Personed/liXNU/actions/runs/46482096895) used the same SHA: its x86_64 FKI build and Debian 13 VM jobs passed, but the overall workflow was cancelled when the unrelated macOS QEMU job was cancelled. Do not treat that workflow as wholly green. The current main branch includes the later #370 fixture change.
+
+The separate local Debian 13/14 build and QEMU observations in #368 were not recorded with a per-run source SHA or guest resource log. They are historical observations and cannot be attributed to `c2b79b3` or used as reproducible CI evidence. The repository's Debian 13 CI VM harness sets 2 vCPUs and 1,024 MiB of guest RAM; x86_64 uses a 4 KiB base page. These describe the test profile, not minimum requirements. The manual Debian 14 observation has no CI run in this record.
+
+| Linux kernel profile | Build and disposable-VM result | Limit |
+| --- | --- | --- |
+| Debian 13 x86_64, Linux `6.12.117+deb13-amd64` headers, GCC 14.2 | The local report says the x86_64 stub built as ELF64 with matching vermagic. A QEMU 10.0.13 TCG guest running the matching kernel reached the expected unimplemented-world-switch refusal with Haswell; `max,vendor=AuthenticAMD` reached the existing Intel-vendor refusal. | The local source SHA and exact guest parameters were not retained. The separate CI VM harness profile is 2 vCPUs, 1,024 MiB, and 4 KiB base pages. Neither result executes XNU or establishes physical Intel/AMD support. |
+| Debian 14 x86_64, Linux `7.3.6+deb14-amd64` headers, GCC 16.2 | The local report says the stub built as ELF64 with matching vermagic. The matching QEMU 10.0.13 TCG guest reached the Haswell refusal and the AMD-vendor refusal; `Haswell,-avx2` was rejected for the missing AVX2 feature. | The local source SHA and exact guest parameters were not retained, and this profile has no CI run in this record. It does not establish physical hardware support, a minimum Linux version, or a running hosted XNU path. |
+
+These Debian kernel and compiler profiles are test observations, not a general distribution support promise. Validate each claimed Linux distribution and CPU vendor independently, then repeat on representative physical Intel and AMD PCs.
+
+#### Local Windows 11 / WSL2 x86_64 development profile (2026-12-05)
+
+The tested source tree was `246bf5f7edf5d068eaf1f2c6c024ccd85d885810` (PR #486 head `0fa18b5`, merged as `95cb4a4` with the same tree). The physical outer machine reports Windows 11 Pro build `22000`, AMD Ryzen 5 4600G, and 15.9 GiB visible RAM. Work ran in Ubuntu 24.04 under WSL2 with kernel `6.18.58.1-microsoft-standard-WSL2`; the x86_64 FKI and XNU refusal-stub modules were built against Ubuntu `6.8.0-155-generic` headers. The disposable test guests booted Ubuntu Linux `6.8.0-155.155-generic` (`6.8.12`) with QEMU 8.2.2.
+
+The FKI host-backend build, XNU refusal-stub build, and `tests/x86_64/test-xnu-stub-vm.sh` passed. After starting this WSL2 distro, `/dev/kvm` was available: the stub VM run exercised a KVM guest as well as its TCG feature/vendor refusal profiles and exited successfully. `tests/x86_64/test-boundary-probe-vm.sh` passed its two TCG profiles and one KVM profile, including the task-continuation matrix on both vCPUs. The local fixture suites also passed: 18 x86_64 boundary-model scripts and 9 launcher/disk-safety scripts.
+
+This profile is nested virtualization for development checks. The guest's AMD-visible CPU and KVM path are virtualized by WSL2; the XNU target remains a refusal stub, and the host-state probe does not enter XNU. These results do not establish direct hosted-XNU execution, Linux host-integrity or shutdown behavior during XNU execution, physical AMD acceptance, Intel acceptance, or minimum host requirements.
+
+#### Local Windows 11 / WSL2 Debian 13.5 x86_64 QEMU 10 profile (2026-12-05)
+
+The tested source commit was `bb2c341e0e118369d13221d2f0c48bea0a80989d` (tree `c570a78041b01b0da9932ec08793432f34cfe82b`). The physical outer machine was Windows 11 Pro build `22000` with an AMD Ryzen 5 4600G and 15.9 GiB visible RAM. Work ran in Debian GNU/Linux 13.5 under WSL2, whose kernel was `6.18.58.1-microsoft-standard-WSL2`; `/dev/kvm` was readable and writable there. FKI and the x86_64 XNU refusal stub were built against Debian `6.12.118+deb13-amd64` headers with GCC 14.2. The disposable Linux guests booted Debian `6.12.118+deb13-amd64` with 2 vCPUs and 1,024 MiB under QEMU 10.0.13 (`1:10.0.13+ds-0+deb13u1`); the guest base page size was 4 KiB.
+
+The x86_64 FKI host-backend build and XNU refusal-stub build passed. `tests/x86_64/test-xnu-stub-vm.sh` passed its KVM and TCG refusal profiles. `tests/x86_64/test-boundary-probe-vm.sh` passed two TCG profiles and one KVM profile, including both owner/responder vCPU directions, Linux syscall-state restoration, timer delivery after restore, and clean guest power-off.
+
+This is nested WSL2 virtualization for development checks. The guest-visible AMD CPU and KVM path are mediated by WSL2; the XNU target remains a refusal stub, and the boundary probe does not enter XNU. These results do not establish native hosted-XNU execution, Linux host integrity or shutdown during XNU execution, physical AMD or Intel acceptance, or minimum host requirements.
 
 ## Direct ARM64 hosted-XNU profiles
 
@@ -308,6 +345,43 @@ two virtualized 2 GiB observations remain experimental and do not establish a su
 guest minimum. Repeat the profiles on representative bare-metal Intel and AMD PCs before
 publishing guest or host resource floors; the 6 GiB profile remains the repeated baseline.
 
+### Local Ryzen 5 4600G / Debian WSL2, 3 GiB PureDarwin profile (2026-12-05)
+
+Windows 11 Pro build 22000 ran Debian under WSL2
+(`6.18.58.1-microsoft-standard-WSL2`). Immediately before QEMU launched, WSL
+reported 4,108,431,360 bytes total and 3,600,191,488 bytes available. QEMU
+10.0.13 used ARM64 `virt`, TCG, Cortex-A710, two vCPUs and 3 GiB guest RAM.
+The Linux guest used `mem=1G`, with a 1,792 MiB FKI carve-out at
+`0x80000000` and 1,536 MiB assigned to XNU. QEMU peak RSS was 2,320,844 KiB.
+
+The local harness came from `e0c539bd60c6ce90dd74fbe4018edf2739a1e4b6` and
+ran with `--require-direct`. The paired guest and disk came from
+[CI run 47488422866](https://github.com/Personed/liXNU/actions/runs/47488422866)
+at build-manifest commit `20c0a2c24268ee550aeea2373eb0a16ae322fc25`. Only the
+two Tahoe source availability documents differ between those revisions.
+The original inputs matched the following SHA-256 values before and after
+the boot. QEMU used a writable copy of the disk.
+
+| Input | SHA-256 |
+| --- | --- |
+| ARM64 Linux Image | `02d3f3935c6f91d19e6175d2f5105bb3afd95aadc6e6fb920baeb2a89555e9f6` |
+| Initramfs | `8baff55bba1a0237052192f8c80ff79eb23a373138af04603559298384750ecf` |
+| PureDarwin disk | `6ea250fb7634c1812d704d04653e6add5f9413acb69dc212b2773f03c66c7174` |
+| XNU kernel (build manifest) | `918c1323552676514295cee38ca21e5d4a35db92606077ac257e9a75bafd13ad` |
+
+QEMU booted Linux 7.0.0-44-generic directly, with no UEFI stage. The serial
+log shows FKI configuring the carve-out, XNU using contiguous DRAM at that
+base, and the bootstrap window write and execute probes passing. Carve-out
+reuse was outside this run. The emulated CPU used direct permissions with
+`TCR2_EL1` unavailable. XNU reported Darwin 25.5.0, reached the PureDarwin
+shell, and returned `Darwin` from `uname -s`. The shell issued `halt`, XNU
+halted, the initramfs confirmed XNU module unload, Linux powered off, and
+QEMU exited 0. The local harness returned 0 with every required marker.
+
+This is an experimental 3 GiB guest observation on WSL2. Physical Intel and
+AMD Linux acceptance, Tahoe 25G342 native x86_64 execution, and resource
+minimums remain pending. The repeated 6 GiB profile remains the baseline.
+
 ## Reproducing the complementary QEMU TCG boot profile
 
 On an x86-64 Linux PC, install QEMU ARM system emulation and Python 3. On Ubuntu, use
@@ -446,7 +520,7 @@ Report the profile alongside the stage:
   from the Linux guest. The ARM64 QEMU path in [#3] uses TCG, including on Intel/AMD hosts;
   distinguish it from the Apple Silicon krunkit path. The module smoke test in [#1]
   is a separate check. Neither substitutes for the PureDarwin test below.
-- **Native x86-64 hosted XNU on Intel/AMD Linux:** directly build and execute architecture-matched `fki.ko` and `xnu.ko` on Linux while hosting Tahoe 26.7.3. The ARM64/macOS 27 path remains preserved. #48 builds the FKI backend, #47 is fail-closed, and #78 adds read-only Mach-O metadata parsing only; none executes XNU. Native runtime and physical Intel/AMD acceptance remain pending. Keep host results separate and record host-integrity checks and guest-initiated shutdown.
+- **Native x86-64 hosted XNU on Intel/AMD Linux:** directly build and execute architecture-matched `fki.ko` and `xnu.ko` on Linux while hosting Tahoe 26.7.3. The ARM64/macOS 27 path remains preserved. [#368](https://github.com/Personed/liXNU/pull/368) fixes split Linux CPUID headers for the fail-closed x86 stub, [#370](https://github.com/Personed/liXNU/pull/370) tightens its negative fixture, and [#359–#366](https://github.com/Personed/liXNU/pull/366) validate static BootKC placement and fixup mappings; none executes XNU. Native runtime and physical Intel/AMD acceptance remain pending. Keep host results separate and record host-integrity checks and guest-initiated shutdown.
 - **x86-64 PC → QEMU TCG → ARM64 Linux:** keep the PC's CPU/OS/QEMU details separate from
   the ARM64 guest. The reference FKI carve-out profile is tracked in [#23]: x86-64 Linux,
   QEMU 10.0.13 TCG, an ARM64 `virt` guest with 1 GiB of RAM and `mem=768M`, and FKI

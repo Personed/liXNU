@@ -1,0 +1,63 @@
+diff --git a/arch/x86/mm/tlb.c b/arch/x86/mm/tlb.c
+--- a/arch/x86/mm/tlb.c
++++ b/arch/x86/mm/tlb.c
+@@ -2,0 +3 @@
++#include <linux/atomic.h>
+@@ -14,0 +16 @@
++#include <linux/sched.h>
+@@ -24,0 +27,6 @@
++
++extern atomic_t lixnu_test_tlb_progress_armed;
++extern atomic_t lixnu_test_tlb_progress_owner_pid;
++extern atomic_t lixnu_test_tlb_progress_flush_entered;
++extern atomic_t lixnu_test_tlb_progress_freed_tables;
++extern smp_call_func_t lixnu_test_tlb_progress_target_func;
+@@ -927,0 +936,6 @@
++	if (atomic_read_acquire(&lixnu_test_tlb_progress_armed) &&
++	    atomic_read(&lixnu_test_tlb_progress_owner_pid) == current->pid) {
++		WRITE_ONCE(lixnu_test_tlb_progress_target_func, flush_tlb_func);
++		atomic_set_release(&lixnu_test_tlb_progress_freed_tables,
++				   info->freed_tables);
++	}
+@@ -1072,0 +1087,5 @@
++		if (atomic_read_acquire(&lixnu_test_tlb_progress_armed) &&
++		    atomic_read(&lixnu_test_tlb_progress_owner_pid) == current->pid)
++			WRITE_ONCE(lixnu_test_tlb_progress_target_func,
++				   do_kernel_range_flush);
++
+diff --git a/kernel/smp.c b/kernel/smp.c
+--- a/kernel/smp.c
++++ b/kernel/smp.c
+@@ -10,0 +11 @@
++#include <linux/atomic.h>
+@@ -51,0 +53,13 @@
++/* Test-only handshake for the disposable Linux TLB progress probe. */
++atomic_t lixnu_test_tlb_progress_armed = ATOMIC_INIT(0);
++EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_armed);
++atomic_t lixnu_test_tlb_progress_owner_pid = ATOMIC_INIT(-1);
++EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_owner_pid);
++atomic_t lixnu_test_tlb_progress_flush_entered = ATOMIC_INIT(0);
++EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_flush_entered);
++atomic_t lixnu_test_tlb_progress_freed_tables = ATOMIC_INIT(-1);
++EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_freed_tables);
++atomic_t lixnu_test_tlb_progress_observed_freed_tables = ATOMIC_INIT(-1);
++EXPORT_SYMBOL_GPL(lixnu_test_tlb_progress_observed_freed_tables);
++smp_call_func_t lixnu_test_tlb_progress_target_func;
++
+@@ -868,0 +883,16 @@
++
++		/* Test-only marker after a post-queue IPI, before the sync wait. */
++		if (wait && !cpumask_empty(cfd->cpumask) &&
++		    atomic_read_acquire(&lixnu_test_tlb_progress_armed) &&
++		    atomic_read(&lixnu_test_tlb_progress_owner_pid) == current->pid &&
++		    func == READ_ONCE(lixnu_test_tlb_progress_target_func)) {
++			/* A non-empty call queue can coalesce the normal IPI send. */
++			if (nr_cpus < (int)cpumask_weight(cfd->cpumask))
++				send_call_function_ipi_mask(cfd->cpumask);
++			/* Freeze the first matching flush's freed_tables bit. */
++			atomic_cmpxchg(
++				&lixnu_test_tlb_progress_observed_freed_tables, -1,
++				atomic_read_acquire(
++					&lixnu_test_tlb_progress_freed_tables));
++			atomic_set_release(&lixnu_test_tlb_progress_flush_entered, 1);
++		}

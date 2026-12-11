@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Plan BootKC placement and optionally rehearse the copies in userspace."""
+"""Plan BootKC placement and optionally rehearse copies and rebases in userspace."""
 
 import argparse
 import hashlib
@@ -11,12 +11,15 @@ from pathlib import Path
 import stat
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/x86_64"))
+from inspect_bootkc_fixups import MACH_HEADER_64, outer_segments, rehearse_primary_fixups
+
 ALIAS = 0xFFFFFF8000000000
 IMAGE_BASE = 0x100000
 PA_END = 1 << 32
 PAGE_BYTES = 4096
 RESERVATION_ALIGNMENT = 1 << 21
-MACH_HEADER_BYTES = 32
+MACH_HEADER_BYTES = MACH_HEADER_64.size
 COPY_CHUNK_BYTES = 1 << 20
 
 
@@ -36,6 +39,19 @@ def end_without_overlap(spans, description):
             raise ValueError(f"overlapping {description} ranges")
         end = start + size
     return end
+
+
+def inventory_segment(segment):
+    name = bytes.fromhex(segment["name_bytes_hex"])
+    if len(name) != 16:
+        raise ValueError("invalid segment name width")
+    return (
+        name.rstrip(b"\0"),
+        hex_value(segment["vmaddr"]),
+        hex_value(segment["vmsize"]),
+        hex_value(segment["fileoff"]),
+        hex_value(segment["filesize"]),
+    )
 
 
 def plan(report, slide, owned_pa, owned_bytes):
@@ -63,20 +79,13 @@ def plan(report, slide, owned_pa, owned_bytes):
     memory_spans = []
     header = None
     for segment in outer["segments"]:
-        name = bytes.fromhex(segment["name_bytes_hex"])
-        if len(name) != 16:
-            raise ValueError("invalid segment name width")
-        name = name.split(b"\0", 1)[0]
-        va = hex_value(segment["vmaddr"])
-        vm_bytes = hex_value(segment["vmsize"])
-        fileoff = hex_value(segment["fileoff"])
-        size = hex_value(segment["filesize"])
+        name, va, vm_bytes, fileoff, size = inventory_segment(segment)
         if fileoff > file_bytes or size > file_bytes - fileoff or size > vm_bytes:
             raise ValueError("segment file range does not fit the collection or its VM range")
         if va < ALIAS:
             raise ValueError("segment VM address is below the bootstrap high alias")
         pa = va - ALIAS + slide
-        if name == b"__TEXT":
+        if name.split(b"\0", 1)[0] == b"__TEXT":
             if header is not None or fileoff != 0 or size < header_bytes:
                 raise ValueError("unique outer __TEXT must cover the header and load commands")
             header = pa
@@ -178,7 +187,28 @@ def verify_boot_ranges(source, image, fileset, result):
     return positions
 
 
-def rehearse_copy(path, collection, result, staged_image=None):
+def verify_source_layout(source, source_size, fileset):
+    source.seek(0)
+    header = source.read(MACH_HEADER_BYTES)
+    if len(header) != MACH_HEADER_BYTES:
+        raise ValueError("truncated outer BootKC header")
+    command_bytes = MACH_HEADER_64.unpack(header)[5]
+    if command_bytes != fileset["load_command_bytes"]:
+        raise ValueError("outer load command size does not match the BootKC inventory")
+    if command_bytes > source_size - MACH_HEADER_BYTES:
+        raise ValueError("outer load commands exceed the BootKC source")
+    prefix = header + source.read(command_bytes)
+    segments = outer_segments(prefix, file_size=source_size)
+    actual = [
+        (name, vmaddr, vmsize, fileoff, filesize)
+        for name, vmaddr, vmsize, fileoff, filesize, _ in segments
+    ]
+    expected = [inventory_segment(segment) for segment in fileset["outer"]["segments"]]
+    if actual != expected:
+        raise ValueError("outer segment inventory does not match the BootKC source")
+
+
+def rehearse_copy(path, collection, result, staged_image=None, *, rehearse_fixups=False):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
         before = os.fstat(fd)
@@ -195,10 +225,23 @@ def rehearse_copy(path, collection, result, staged_image=None):
         sha256 = digest.hexdigest()
         if sha256 != collection["sha256"]:
             raise ValueError("BootKC source SHA-256 does not match inventory")
+        verify_source_layout(source, before.st_size, collection["fileset"])
 
         with mmap.mmap(-1, result["boot_args_fields"]["ksize"], flags=mmap.MAP_PRIVATE) as image:
             apply_placements(source, image, result)
             positions = verify_boot_ranges(source, image, collection["fileset"], result)
+            fixup_rehearsal = None
+            if rehearse_fixups:
+                fixups = collection["fileset"]["chained_fixups"]
+                boot = result["boot_args_fields"]
+                with mmap.mmap(fd, 0, access=mmap.ACCESS_READ) as original:
+                    rebased, count = rehearse_primary_fixups(
+                        original, image, hex_value(fixups["dataoff"]), hex_value(fixups["datasize"]),
+                        slide=boot["kslide"], staged_vm_base=ALIAS + boot["kaddr"],
+                    )
+                verify_boot_ranges(source, rebased, collection["fileset"], result)
+                fixup_rehearsal = {"rebased_words": count,
+                                   "rebased_sha256": hashlib.sha256(rebased).hexdigest()}
             after = os.fstat(fd)
             if (before.st_size, before.st_ctime_ns, before.st_mtime_ns) != (
                 after.st_size, after.st_ctime_ns, after.st_mtime_ns
@@ -215,27 +258,33 @@ def rehearse_copy(path, collection, result, staged_image=None):
                     os.unlink(staged_image)
                     raise
 
-    return {
+    report = {
         "source_sha256": sha256,
         "staged_sha256": image_sha256,
         "copied_bytes": sum(p["copy_bytes"] for p in result["placements"]),
         "zero_filled_bytes": sum(p["zero_fill_bytes"] for p in result["placements"]),
         "verified_positions": positions,
     }
+    if fixup_rehearsal is not None:
+        report["primary_fixup_rehearsal"] = fixup_rehearsal
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inventory", type=Path, help="JSON from the Intel Tahoe OTA audit")
-    parser.add_argument("--bootkc", type=Path, help="rehearse the plan using the matching BootKC file")
+    parser.add_argument("--bootkc", type=Path,
+                        help="verify the inventory against the BootKC file and rehearse the plan")
     parser.add_argument("--staged-image", type=Path,
                         help="write the verified private staging image to a new file")
+    parser.add_argument("--rehearse-fixups", action="store_true",
+                        help="report a private rebase rehearsal while preserving pre-rebase staging bytes")
     parser.add_argument("--slide", required=True, type=lambda s: int(s, 0))
     parser.add_argument("--reservation-pa", required=True, type=lambda s: int(s, 0))
     parser.add_argument("--reservation-bytes", required=True, type=lambda s: int(s, 0))
     args = parser.parse_args()
-    if args.staged_image is not None and args.bootkc is None:
-        parser.error("--staged-image requires --bootkc")
+    if (args.staged_image is not None or args.rehearse_fixups) and args.bootkc is None:
+        parser.error("--staged-image and --rehearse-fixups require --bootkc")
     try:
         with args.inventory.open() as stream:
             inventory = json.load(stream)
@@ -243,6 +292,7 @@ def main():
         if args.bootkc is not None:
             result["copy_rehearsal"] = rehearse_copy(
                 args.bootkc, inventory["ota_boot_collection"], result, args.staged_image,
+                rehearse_fixups=args.rehearse_fixups,
             )
     except (OSError, KeyError, TypeError, ValueError) as exc:
         print(f"BootKC staging plan: {exc}", file=sys.stderr)

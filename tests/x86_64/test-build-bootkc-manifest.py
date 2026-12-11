@@ -19,25 +19,44 @@ GENERATOR = runpy.run_path(str(TOOL))
 BUILD_REAL = GENERATOR["build_real_manifest"]
 PAGE_BYTES = 4096
 SEGMENTS = 620
-GAP_OFFSET = 310 * PAGE_BYTES
+SEGMENT_COMMAND = struct.Struct("<II16sQQQQIIII")
+OUTER_COMMAND_BYTES = SEGMENTS * SEGMENT_COMMAND.size
+OUTER_HEADER_BYTES = 32 + OUTER_COMMAND_BYTES
+TEXT_EXTRA_BYTES = (OUTER_HEADER_BYTES - 1) // PAGE_BYTES * PAGE_BYTES
+GAP_OFFSET = 310 * PAGE_BYTES + TEXT_EXTRA_BYTES
 GAP_BYTES = 3 * PAGE_BYTES
 
 
 def real_scale_fixture(tail_bytes=0):
-    source = b"".join(bytes([index % 251]) * (PAGE_BYTES - 1) + b"\0" for index in range(SEGMENTS))
+    source = bytearray(b"".join(
+        bytes([index % 251]) * (PAGE_BYTES - 1) + b"\0" for index in range(SEGMENTS)
+    ))
+    # Give __TEXT enough file-backed space for every outer segment command.
+    source[PAGE_BYTES:PAGE_BYTES] = bytes(TEXT_EXTRA_BYTES)
+    struct.pack_into("<8I", source, 0, 0xFEEDFACF, 0x01000007, 3, 12,
+                     SEGMENTS, OUTER_COMMAND_BYTES, 0, 0)
     expected = bytearray(len(source) + GAP_BYTES)
     segments = []
     image_base = GENERATOR["ALIAS"] + 0x100000
     for index in range(SEGMENTS):
         name = {0: "__HIB", 1: "__TEXT", 2: "__DATA", SEGMENTS - 1: "__LINKEDIT"}.get(index, "__DATA")
-        destination = index * PAGE_BYTES + (GAP_BYTES if index >= 310 else 0)
-        source_offset = ({0: 1, 1: 0}.get(index, index)) * PAGE_BYTES
-        size = PAGE_BYTES - (tail_bytes if index == SEGMENTS - 2 else 0)
+        destination = index * PAGE_BYTES + (TEXT_EXTRA_BYTES if index >= 2 else 0)
+        if destination >= GAP_OFFSET:
+            destination += GAP_BYTES
+        file_index = {0: 1, 1: 0}.get(index, index)
+        source_offset = file_index * PAGE_BYTES + (TEXT_EXTRA_BYTES if file_index else 0)
+        vm_bytes = PAGE_BYTES + (TEXT_EXTRA_BYTES if index == 1 else 0)
+        size = vm_bytes - (tail_bytes if index == SEGMENTS - 2 else 0)
         expected[destination:destination + size] = source[source_offset:source_offset + size]
-        segments.append(GENERATOR["segment"](name, 0x100000 + destination, PAGE_BYTES, source_offset, size))
+        segments.append(GENERATOR["segment"](name, 0x100000 + destination, vm_bytes, source_offset, size))
+        SEGMENT_COMMAND.pack_into(source, 32 + index * SEGMENT_COMMAND.size,
+                                  0x19, SEGMENT_COMMAND.size, name.encode(), image_base + destination,
+                                  vm_bytes, source_offset, size, 7, 3, 0, 0)
+    expected[PAGE_BYTES:PAGE_BYTES + OUTER_HEADER_BYTES] = source[:OUTER_HEADER_BYTES]
 
     zip_bytes, zip_sha256 = GENERATOR["PINNED_OTA"]
-    linkedit_offset = (SEGMENTS - 1) * PAGE_BYTES
+    linkedit_offset = len(source) - PAGE_BYTES
+    kernel_offset = 2 * PAGE_BYTES + TEXT_EXTRA_BYTES + 0x20
     report = {
         "schema_version": 1, "status": "ota_boot_collection_inspected",
         "source_digest_verified": True,
@@ -47,17 +66,17 @@ def real_scale_fixture(tail_bytes=0):
             "path": GENERATOR["OTA_AUDIT"]["BOOT_MEMBER"],
             "bytes": len(source), "sha256": hashlib.sha256(source).hexdigest(),
             "fileset": {
-                "status": "accepted", "file_type": 12, "load_command_bytes": 96,
+                "status": "accepted", "file_type": 12, "load_command_bytes": OUTER_COMMAND_BYTES,
                 "outer": {"segment_result": 0, "segments": segments},
-                "kernel": {"fileoff": hex(2 * PAGE_BYTES + 0x20), "load_command_bytes": 32,
-                           "vmaddr": hex(image_base + 2 * PAGE_BYTES + 0x20)},
+                "kernel": {"fileoff": hex(kernel_offset), "load_command_bytes": 32,
+                           "vmaddr": hex(image_base + kernel_offset)},
                 "chained_fixups": {"dataoff": hex(linkedit_offset + 0x120), "datasize": "0x40",
                                     "linkedit": {"vmaddr": hex(image_base + linkedit_offset + GAP_BYTES),
                                                  "fileoff": hex(linkedit_offset)}},
             },
         },
     }
-    return report, source, expected
+    return report, bytes(source), expected
 
 
 class BuildBootKCManifestTest(unittest.TestCase):
@@ -157,8 +176,9 @@ class BuildBootKCManifestTest(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<IIII", manifest, 8), (2, 184, 32, count))
         self.assertEqual(manifest[64:96], bytes.fromhex(source_digest))
         self.assertEqual(struct.unpack_from("<QQQ", manifest, 104),
-                         (PAGE_BYTES, 2 * PAGE_BYTES + 0x20, (SEGMENTS - 1) * PAGE_BYTES + GAP_BYTES + 0x120))
-        self.assertEqual(struct.unpack_from("<QQQ", manifest, 128), (128, 64, 64))
+                         (PAGE_BYTES, 2 * PAGE_BYTES + TEXT_EXTRA_BYTES + 0x20,
+                          len(expected) - PAGE_BYTES + 0x120))
+        self.assertEqual(struct.unpack_from("<QQQ", manifest, 128), (OUTER_HEADER_BYTES, 64, 64))
         self.assertEqual(manifest[152:184], hashlib.sha256(expected).digest())
 
         entries = list(struct.iter_unpack("<IIQQQ", manifest[184:]))

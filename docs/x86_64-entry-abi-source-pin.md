@@ -64,6 +64,19 @@ This means the entry is not a normal Linux long-mode kernel call. A host impleme
 
 ## Boot arguments consumed early
 
+Compile the local wire types against the original header from the pinned
+source tree before using them in a hosted handoff:
+
+```sh
+bash tests/x86_64/test-x86-boot-args-source-pin.sh /path/to/xnu/pexpert/pexpert/i386/boot.h
+```
+
+The check verifies the header hash and compares the structure sizes,
+alignment, field offsets, field sizes and boot constants on x86_64. It
+covers `boot_args`, both video layouts and the EFI memory descriptor.
+For a future target source revision, review the layout before updating
+the header hash. A pass for this source pin verifies the public 26.5 layout.
+
 `pexpert/pexpert/i386/boot.h` defines a 4096-byte `boot_args`. Version 2 revision 0 is the base layout; revision 1 adds `KC_hdrs_vaddr` and the authenticated-root-volume fields. Early `vstart()` reads at least `Revision`, `Version`, `CommandLine`, the physical memory-map pointer/size/descriptor fields, `kaddr`, `ksize`, `efiRuntimeServices*`, `deviceTreeP`, `deviceTreeLength`, `kslide`, `PhysicalMemorySize`, and `KC_hdrs_vaddr` before or during platform and page-table initialization.
 
 `vstart()` treats a nonzero first argument as the BSP boot-argument physical address, computes the initial physical-free point as `kaddr + ksize`, and later converts the argument pointer with `ml_static_ptovirt()`. A null first argument is the non-boot-CPU protocol. PR #108's validation-only `boot_args` layout work is relevant input, but it does not by itself establish the physical memory map, kernel placement, or handoff state required here.
@@ -90,18 +103,69 @@ preparation routine does not relax that gate or enable a handoff.
 `xnu_x86_boot_kc_verify_staged()` separately parses all outer segments from
 the supplied collection into caller-owned scratch space and checks every
 file-backed span and zero-filled tail at its slid physical offset in the
-staged image. It rejects overlapping inputs, overlapping segment ranges,
-missing header placement, truncation and byte mismatches. The caller must
+staged image. It requires exactly one null-padded `__TEXT` segment and requires
+that segment to cover the complete header at `KC_hdrs_vaddr`. It rejects
+overlapping inputs, overlapping segment ranges, missing header placement,
+truncation and byte mismatches. The caller must
 authenticate and keep the source and image stable through subsequent use and
 prove that their backing storage is independent; virtual range checks cannot
-detect aliases. Unmapped gaps, page-table mappings, runtime fixups, and the actual XNU
-transition are not established by this comparison.
+detect aliases. `verify-bootkc-staged --verify-zero-gaps` also requires all
+bytes before, between, and after the outer segment spans to be zero. The Tahoe
+OTA audit runs this check on the pre-rebase image. Page-table mappings,
+runtime fixups, and the XNU transition require separate validation.
+
+`xnu_x86_boot_kc_validate_entry_span()` can separately validate a caller-chosen
+nonempty window starting at the outer entry RIP. It requires the whole window
+inside one executable file-backed segment and checks the supervisor-executable
+mapping across every page. The existing single-byte check remains available.
+The caller must still bind the inspected metadata and bytes to the same image;
+a successful window check does not establish the entry ABI or recovery.
+
+`xnu_x86_boot_kc_validate_primary_target()` checks a supplied format-11
+unauthenticated primary-cache word against the complete outer segment list.
+It uses the lowest segment VM address as the base and requires the requested
+access span to be file-backed and mapped to owned physical bytes with the
+requested supervisor permissions. It does not prove the word is in a valid
+chain, inspect the target's contents, apply rebases, or validate full root
+ownership. The caller must first validate BootKC placement with the same
+arguments, layout and snapshot, bind the word and metadata to the same stable
+image, and audit and retain the snapshot before use.
+
+`xnu_x86_boot_kc_validate_primary_chains()` walks the bounded format-11 starts
+and words before rebasing. It rejects malformed or overlapping records,
+unsupported authenticated/non-primary words, unbacked targets and words that
+lack writable supervisor mappings, including a terminal word split across
+pages. It also rejects words overlapping the fixup payload, which XNU reads
+again while rebasing. Target mapping covers one byte; later dereferences require their own
+span and protection checks. The preflight caps page entries and words at one
+million each and may be expensive; it is not wired into the native entry path.
+It assumes the caller has bound and retained the source, staged bytes, segment
+list, metadata and full audited page-table snapshot together.
 
 For the Intel 25G342 OTA BootKC, the [CI inventory](https://github.com/Personed/liXNU/actions/runs/46313990442/job/141506537134)
 recorded 621 outer segments and 401,600 format-11 chained words. All were
 unauthenticated level-zero pointers whose targets were file-backed; five
 terminal words crossed a page boundary. This is evidence about the inspected
 source bytes, not proof that XNU's runtime rebase has executed safely.
+
+The OTA staging CI also invokes the C chain preflight on the downloaded
+collection after verifying the source and staged bytes. It constructs an
+uninstalled, synthetic owned page-table snapshot and checks the source chains
+against that snapshot. It compares the C walk's completed-word count with the
+independent Python inventory. This preflight only inspects the synthetic
+snapshot and the collection.
+
+The staging planner's `--rehearse-fixups` option computes the format-11
+primary rebases in a separate non-executable copy. It verifies each original
+chain word at its staged destination and writes the slid primary base plus
+the decoded target offset. The report records the written-word count and
+the rebased image digest. The raw staging image retains the original encoded
+words for the C preflight and the kernel's rebase routine. The planner
+rechecks the headers and fixup payload after the rehearsal.
+For the Intel 25G342 OTA collection at slide `0x02000000`, the 401,600
+rebased words produced SHA-256
+`444b1777b3d97e565172c4a46241edee29d493e1b45f1d8fa0954462c0ca02ae`.
+The OTA workflow checks this digest separately from the raw staging digest.
 
 The Intel BootKC in the verified 25G342 OTA has an embedded `__TEXT` at VM `0xffffff80002e8000` and file offset `0xe8000`. Its `__HIB` starts at the earlier VM `0xffffff8000100000` and the later file offset `0x126c000`. A flat copy of the collection cannot preserve those relative locations. The outer fixup blob starts at file offset `0x406b928`. XNU looks it up by adding `0xd67928` to the slid outer `__LINKEDIT` VM address, which gives unslid VM `0xffffff800416b928`. The fixture uses these observed member and fixup offsets with synthetic outer `__TEXT`, slides, and page tables. It fails when only the flat-copy location remains mapped. [25G342 OTA inspection](https://github.com/Personed/liXNU/pull/222#issuecomment-7232007136) · [Pinned fixup address calculation](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h#L268-L294)
 

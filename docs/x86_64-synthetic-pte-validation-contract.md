@@ -102,6 +102,15 @@ After the full audit, the owner must validate each required handoff object with 
 
 Every expected mapping must have a canonical virtual-address span, exact physical equality for the full byte range, contained ownership, and effective permissions derived through all ancestor entries. Permission checks must account for write, execute/NX, and user bits represented by the audit. Readability is a consequence of presence in this bounded model. Effective permissions may be stricter than a leaf because ancestor entries remove rights.
 
+For a candidate layout that requires W^X, use
+`xnu_x86_page_table_audit_ranges_no_wx()` with the complete expected range
+list. After matching the full root, it rejects a writable/executable range
+and any physical overlap between a writable mapping and an executable
+mapping, including aliases at different VAs with different leaf sizes. A
+read-only, non-executable alias is permitted. This check covers a single
+snapshot. The handoff still needs a separate audit of Linux aliases, other
+roots and the effective CPU permission controls.
+
 For the pinned high-alias profile, virtual addresses must be derived from the same slide/base relationship used by the BootKC layout. The checker must not accept a mapping merely because a flat-copy guess or unrelated alias happens to contain the bytes.
 
 Negative validation must independently cover absent mappings, wrong physical addresses, wrong write permission, wrong NX/execute permission, wrong user permission, noncanonical ranges, partially overlapping or out-of-owned leaves, unintended virtual-object overlap, malformed entries, snapshot truncation, root outside the snapshot, same-path table-cycle and work-limit behavior, stale lease generation, and mutation after validation. A reused table image after a failed mutation must be re-audited before reuse.

@@ -12,7 +12,7 @@ for _ in range(ncmds):
         if vmaddr <= va < vmaddr + filesize:
             fo = fileoff + (va - vmaddr); code = d[fo:fo + n]
             words = struct.unpack('<%dI' % (len(code) // 4), code)
-            import tempfile, os
+            import tempfile
             t = tempfile.mkdtemp()
             open(t + '/c.s', 'w').write('.text\n.globl _x\n_x:\n' + ''.join('.inst 0x%08x\n' % w for w in words))
             subprocess.run(['xcrun', 'clang', '-arch', 'arm64e', '-c', t + '/c.s', '-o', t + '/c.o'], check=True)

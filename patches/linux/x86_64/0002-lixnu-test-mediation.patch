@@ -1,0 +1,300 @@
+diff --git a/arch/x86/entry/common.c b/arch/x86/entry/common.c
+index 94941c5..da403ec 100644
+--- a/arch/x86/entry/common.c
++++ b/arch/x86/entry/common.c
+@@ -22,0 +23,1 @@
++#include <linux/lixnu_test_mediation.h>
+@@ -83,1 +84,4 @@ __visible noinstr bool do_syscall_64(struct pt_regs *regs, int nr)
+-	if (!do_syscall_x64(regs, nr) && !do_syscall_x32(regs, nr) && nr != -1) {
++	if (nr == LIXNU_TEST_MEDIATION_SYSCALL_NR &&
++	    lixnu_test_mediation_dispatch_syscall(regs)) {
++		/* The registered test callback supplied the return register state. */
++	} else if (!do_syscall_x64(regs, nr) && !do_syscall_x32(regs, nr) && nr != -1) {
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+index 7199729..16506d0 100644
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -6,0 +7,1 @@ extra-y	+= vmlinux.lds
++obj-y	+= lixnu_test_mediation.o
+diff --git a/arch/x86/kernel/lixnu_test_mediation.c b/arch/x86/kernel/lixnu_test_mediation.c
+new file mode 100644
+index 0000000..1cf5331
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_test_mediation.c
+@@ -0,0 +1,202 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Opt-in callback slots for a disposable x86 test kernel only. */
++#include <linux/errno.h>
++#include <linux/export.h>
++#include <linux/hardirq.h>
++#include <linux/lixnu_test_mediation.h>
++#include <linux/mutex.h>
++#include <linux/preempt.h>
++#include <linux/rcupdate.h>
++#include <linux/sched.h>
++#include <linux/sched/task.h>
++#include <linux/slab.h>
++#include <linux/smp.h>
++#include <linux/spinlock.h>
++
++struct lixnu_test_mediation_active_owner {
++	struct task_struct *task;
++	unsigned int cpu;
++	u64 generation;
++};
++
++static DEFINE_MUTEX(lixnu_test_mediation_lock);
++static DEFINE_SPINLOCK(lixnu_test_mediation_owner_lock);
++static const struct lixnu_test_mediation_ops __rcu *lixnu_test_mediation_ops;
++static struct lixnu_test_mediation_active_owner __rcu *lixnu_test_mediation_owner;
++static u64 lixnu_test_mediation_owner_generation;
++
++int lixnu_test_mediation_register(const struct lixnu_test_mediation_ops *ops)
++{
++	unsigned long flags;
++	int error = 0;
++
++	if (!ops || !ops->syscall || !ops->exception)
++		return -EINVAL;
++
++	mutex_lock(&lixnu_test_mediation_lock);
++	spin_lock_irqsave(&lixnu_test_mediation_owner_lock, flags);
++	if (rcu_access_pointer(lixnu_test_mediation_ops))
++		error = -EBUSY;
++	else
++		rcu_assign_pointer(lixnu_test_mediation_ops, ops);
++	spin_unlock_irqrestore(&lixnu_test_mediation_owner_lock, flags);
++	mutex_unlock(&lixnu_test_mediation_lock);
++
++	return error;
++}
++EXPORT_SYMBOL_GPL(lixnu_test_mediation_register);
++
++int lixnu_test_mediation_unregister(const struct lixnu_test_mediation_ops *ops)
++{
++	unsigned long flags;
++	int error = 0;
++
++	mutex_lock(&lixnu_test_mediation_lock);
++	spin_lock_irqsave(&lixnu_test_mediation_owner_lock, flags);
++	if (rcu_access_pointer(lixnu_test_mediation_ops) != ops) {
++		error = -ENOENT;
++	} else if (rcu_access_pointer(lixnu_test_mediation_owner)) {
++		error = -EBUSY;
++	} else {
++		RCU_INIT_POINTER(lixnu_test_mediation_ops, NULL);
++	}
++	spin_unlock_irqrestore(&lixnu_test_mediation_owner_lock, flags);
++	mutex_unlock(&lixnu_test_mediation_lock);
++
++	if (!error)
++		synchronize_rcu();
++	return error;
++}
++EXPORT_SYMBOL_GPL(lixnu_test_mediation_unregister);
++
++int lixnu_test_mediation_claim_current(
++	struct lixnu_test_mediation_owner_token *owner)
++{
++	struct lixnu_test_mediation_active_owner *active;
++	unsigned long flags;
++	unsigned int cpu;
++	int error = 0;
++
++	if (!owner || owner->version != LIXNU_TEST_MEDIATION_OWNER_VERSION ||
++	    owner->cpu != LIXNU_TEST_MEDIATION_OWNER_ANY_CPU ||
++	    owner->generation)
++		return -EPROTO;
++	if (in_interrupt())
++		return -EWOULDBLOCK;
++	active = kzalloc(sizeof(*active), GFP_ATOMIC);
++	if (!active)
++		return -ENOMEM;
++
++	preempt_disable();
++	cpu = raw_smp_processor_id();
++	spin_lock_irqsave(&lixnu_test_mediation_owner_lock, flags);
++	if (!rcu_access_pointer(lixnu_test_mediation_ops)) {
++		error = -ENODEV;
++	} else if (rcu_access_pointer(lixnu_test_mediation_owner)) {
++		error = -EBUSY;
++	} else if (lixnu_test_mediation_owner_generation == ~0ULL) {
++		error = -EOVERFLOW;
++	} else {
++		get_task_struct(current);
++		active->task = current;
++		active->cpu = cpu;
++		lixnu_test_mediation_owner_generation++;
++		active->generation = lixnu_test_mediation_owner_generation;
++		owner->cpu = active->cpu;
++		owner->generation = active->generation;
++		rcu_assign_pointer(lixnu_test_mediation_owner, active);
++		active = NULL;
++	}
++	spin_unlock_irqrestore(&lixnu_test_mediation_owner_lock, flags);
++	preempt_enable();
++	kfree(active);
++	return error;
++}
++EXPORT_SYMBOL_GPL(lixnu_test_mediation_claim_current);
++
++static int lixnu_test_mediation_drop_owner(
++	const struct lixnu_test_mediation_owner_token *owner, bool revoke)
++{
++	struct lixnu_test_mediation_active_owner *active = NULL;
++	struct task_struct *task = NULL;
++	unsigned long flags;
++	int error = 0;
++
++	if (!owner || owner->version != LIXNU_TEST_MEDIATION_OWNER_VERSION)
++		return -EPROTO;
++	if (in_atomic())
++		return -EWOULDBLOCK;
++
++	preempt_disable();
++	spin_lock_irqsave(&lixnu_test_mediation_owner_lock, flags);
++	active = rcu_access_pointer(lixnu_test_mediation_owner);
++	if (!active || owner->generation != active->generation ||
++	    owner->cpu != active->cpu) {
++		error = -ESTALE;
++	} else if (!revoke && active->task != current) {
++		error = -EPERM;
++	} else {
++		task = active->task;
++		RCU_INIT_POINTER(lixnu_test_mediation_owner, NULL);
++	}
++	spin_unlock_irqrestore(&lixnu_test_mediation_owner_lock, flags);
++	preempt_enable();
++	if (task) {
++		synchronize_rcu();
++		put_task_struct(task);
++		kfree(active);
++	}
++	return error;
++}
++
++int lixnu_test_mediation_release_current(
++	const struct lixnu_test_mediation_owner_token *owner)
++{
++	return lixnu_test_mediation_drop_owner(owner, false);
++}
++EXPORT_SYMBOL_GPL(lixnu_test_mediation_release_current);
++
++int lixnu_test_mediation_revoke_owner(
++	const struct lixnu_test_mediation_owner_token *owner)
++{
++	return lixnu_test_mediation_drop_owner(owner, true);
++}
++EXPORT_SYMBOL_GPL(lixnu_test_mediation_revoke_owner);
++
++static bool lixnu_test_mediation_owner_matches_current(void)
++{
++	const struct lixnu_test_mediation_active_owner *owner;
++
++	owner = rcu_dereference(lixnu_test_mediation_owner);
++	return owner && owner->task == current &&
++	       owner->cpu == raw_smp_processor_id();
++}
++
++bool lixnu_test_mediation_dispatch_syscall(struct pt_regs *regs)
++{
++	const struct lixnu_test_mediation_ops *ops;
++	bool handled = false;
++
++	rcu_read_lock();
++	ops = rcu_dereference(lixnu_test_mediation_ops);
++	if (ops && lixnu_test_mediation_owner_matches_current())
++		handled = ops->syscall(regs);
++	rcu_read_unlock();
++	return handled;
++}
++
++bool lixnu_test_mediation_dispatch_exception(struct pt_regs *regs,
++					     unsigned int vector,
++					     unsigned long error_code,
++					     unsigned long address)
++{
++	const struct lixnu_test_mediation_ops *ops;
++	bool handled = false;
++
++	rcu_read_lock();
++	ops = rcu_dereference(lixnu_test_mediation_ops);
++	if (ops && lixnu_test_mediation_owner_matches_current())
++		handled = ops->exception(regs, vector, error_code, address);
++	rcu_read_unlock();
++	return handled;
++}
+diff --git a/arch/x86/kernel/traps.c b/arch/x86/kernel/traps.c
+index 2dbadf3..0722a84 100644
+--- a/arch/x86/kernel/traps.c
++++ b/arch/x86/kernel/traps.c
+@@ -45,0 +46,1 @@
++#include <linux/lixnu_test_mediation.h>
+@@ -726,0 +728,4 @@ DEFINE_IDTENTRY_ERRORCODE(exc_general_protection)
++	if (lixnu_test_mediation_dispatch_exception(regs, X86_TRAP_GP,
++						    error_code, 0))
++		goto exit;
++
+diff --git a/arch/x86/mm/fault.c b/arch/x86/mm/fault.c
+index e6c469b..f6a07ba 100644
+--- a/arch/x86/mm/fault.c
++++ b/arch/x86/mm/fault.c
+@@ -23,0 +24,1 @@
++#include <linux/lixnu_test_mediation.h>
+@@ -1538,0 +1540,7 @@ DEFINE_IDTENTRY_RAW_ERRORCODE(exc_page_fault)
++	if (!user_mode(regs) &&
++	    lixnu_test_mediation_dispatch_exception(regs, X86_TRAP_PF,
++						    error_code, address)) {
++		instrumentation_end();
++		irqentry_exit(regs, state);
++		return;
++	}
+diff --git a/include/linux/lixnu_test_mediation.h b/include/linux/lixnu_test_mediation.h
+new file mode 100644
+index 0000000..bf80cde
+--- /dev/null
++++ b/include/linux/lixnu_test_mediation.h
+@@ -0,0 +1,43 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_LIXNU_TEST_MEDIATION_H
++#define _LINUX_LIXNU_TEST_MEDIATION_H
++
++#include <linux/types.h>
++
++struct pt_regs;
++
++/* Deliberately outside Linux's syscall table for disposable-kernel probes. */
++#define LIXNU_TEST_MEDIATION_SYSCALL_NR 0x4c58UL
++#define LIXNU_TEST_MEDIATION_OWNER_VERSION 1U
++#define LIXNU_TEST_MEDIATION_OWNER_ANY_CPU (~0U)
++
++struct lixnu_test_mediation_owner_token {
++	u32 version;
++	u32 cpu;
++	u64 generation;
++};
++
++struct lixnu_test_mediation_ops {
++	bool (*syscall)(struct pt_regs *regs);
++	bool (*exception)(struct pt_regs *regs, unsigned int vector,
++			  unsigned long error_code, unsigned long address);
++};
++
++/* Callbacks run in entry/exception context and must not sleep or unregister. */
++/* Release/revoke wait for an RCU grace period; call only from process context. */
++int lixnu_test_mediation_register(const struct lixnu_test_mediation_ops *ops);
++int lixnu_test_mediation_unregister(const struct lixnu_test_mediation_ops *ops);
++int lixnu_test_mediation_claim_current(
++	struct lixnu_test_mediation_owner_token *owner);
++int lixnu_test_mediation_release_current(
++	const struct lixnu_test_mediation_owner_token *owner);
++int lixnu_test_mediation_revoke_owner(
++	const struct lixnu_test_mediation_owner_token *owner);
++
++bool lixnu_test_mediation_dispatch_syscall(struct pt_regs *regs);
++bool lixnu_test_mediation_dispatch_exception(struct pt_regs *regs,
++					     unsigned int vector,
++					     unsigned long error_code,
++					     unsigned long address);
++
++#endif /* _LINUX_LIXNU_TEST_MEDIATION_H */

@@ -1,0 +1,254 @@
+diff --git a/arch/x86/include/asm/lixnu_tlb_bridge_preflight.h b/arch/x86/include/asm/lixnu_tlb_bridge_preflight.h
+new file mode 100644
+--- /dev/null
++++ b/arch/x86/include/asm/lixnu_tlb_bridge_preflight.h
+@@ -0,0 +1,122 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _ASM_X86_LIXNU_TLB_BRIDGE_PREFLIGHT_H
++#define _ASM_X86_LIXNU_TLB_BRIDGE_PREFLIGHT_H
++
++#include <linux/build_bug.h>
++#include <linux/stddef.h>
++#include <linux/types.h>
++#include <asm/processor-flags.h>
++#include <asm/ptrace.h>
++
++/*
++ * Compile-only ABI candidate for the disposable Linux v6.12 bridge preflight.
++ * It is not a production interface and is never consumed by runtime code.
++ * The pt_regs image remains on the Linux task stack; this record stores only
++ * its address.
++ */
++struct lixnu_tlb_bridge_preflight_record {
++	u64 generation;
++	u64 worker_ip;
++	u64 saved_task_rsp;
++	u64 shim_rip;
++	u64 shim_rsp;
++	u64 shim_rflags;
++	u64 linux_cr3;
++	u64 synthetic_cr3;
++	u64 linux_cr4;
++	u64 shim_cr4;
++	u64 linux_gs_base;
++	u64 linux_kernel_gs_base;
++	u64 shim_gs_base;
++	u64 shim_kernel_gs_base;
++	u64 csd_addr;
++	u64 request_info_addr;
++	u64 callback_addr;
++	u32 vector;
++	u32 cpu;
++	u32 state;
++	u32 reserved;
++	u64 linux_regs_addr;
++} __aligned(16);
++
++#define LIXNU_TLB_BRIDGE_RFLAGS_ALLOWED \
++	(X86_EFLAGS_CF | X86_EFLAGS_PF | X86_EFLAGS_AF | X86_EFLAGS_ZF | \
++	 X86_EFLAGS_SF | X86_EFLAGS_OF | X86_EFLAGS_FIXED)
++#define LIXNU_TLB_BRIDGE_RFLAGS_SANITIZE(flags) \
++	(((flags) & LIXNU_TLB_BRIDGE_RFLAGS_ALLOWED) | X86_EFLAGS_FIXED)
++
++static_assert(sizeof(unsigned long) == sizeof(u64),
++	      "bridge preflight requires the x86-64 ABI");
++static_assert(sizeof(struct pt_regs) == 168,
++	      "Linux v6.12 x86-64 pt_regs size changed");
++
++#define LIXNU_TLB_BRIDGE_ASSERT_PTREG(member, value) \
++	static_assert(offsetof(struct pt_regs, member) == (value), \
++		      "Linux v6.12 pt_regs offset changed: " #member)
++
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(r15, 0);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(r14, 8);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(r13, 16);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(r12, 24);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(bp, 32);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(bx, 40);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(r11, 48);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(r10, 56);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(r9, 64);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(r8, 72);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(ax, 80);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(cx, 88);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(dx, 96);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(si, 104);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(di, 112);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(orig_ax, 120);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(ip, 128);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(cs, 136);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(flags, 144);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(sp, 152);
++LIXNU_TLB_BRIDGE_ASSERT_PTREG(ss, 160);
++
++#undef LIXNU_TLB_BRIDGE_ASSERT_PTREG
++
++#define LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(member, value) \
++	static_assert(offsetof(struct lixnu_tlb_bridge_preflight_record, \
++			       member) == (value), \
++		      "bridge preflight record offset changed: " #member)
++
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(generation, 0);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(worker_ip, 8);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(saved_task_rsp, 16);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(shim_rip, 24);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(shim_rsp, 32);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(shim_rflags, 40);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(linux_cr3, 48);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(synthetic_cr3, 56);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(linux_cr4, 64);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(shim_cr4, 72);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(linux_gs_base, 80);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(linux_kernel_gs_base, 88);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(shim_gs_base, 96);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(shim_kernel_gs_base, 104);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(csd_addr, 112);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(request_info_addr, 120);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(callback_addr, 128);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(vector, 136);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(cpu, 140);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(state, 144);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(reserved, 148);
++LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET(linux_regs_addr, 152);
++
++#undef LIXNU_TLB_BRIDGE_ASSERT_RECORD_OFFSET
++
++static_assert(sizeof(struct lixnu_tlb_bridge_preflight_record) == 160,
++	      "bridge preflight record size changed");
++static_assert(__alignof__(struct lixnu_tlb_bridge_preflight_record) == 16,
++	      "bridge preflight record alignment changed");
++static_assert((LIXNU_TLB_BRIDGE_RFLAGS_SANITIZE(~0UL) &
++	       ~LIXNU_TLB_BRIDGE_RFLAGS_ALLOWED) == 0,
++	      "bridge preflight RFLAGS policy retained a control/reserved bit");
++static_assert((LIXNU_TLB_BRIDGE_RFLAGS_SANITIZE(~0UL) &
++	       X86_EFLAGS_FIXED) != 0,
++	      "bridge preflight RFLAGS policy omitted the fixed bit");
++
++#endif /* _ASM_X86_LIXNU_TLB_BRIDGE_PREFLIGHT_H */
+diff --git a/arch/x86/kernel/asm-offsets.c b/arch/x86/kernel/asm-offsets.c
+--- a/arch/x86/kernel/asm-offsets.c
++++ b/arch/x86/kernel/asm-offsets.c
+@@ -22,0 +23,1 @@
++#include <asm/lixnu_tlb_bridge_preflight.h>
+@@ -122,0 +123,58 @@
++#ifdef CONFIG_X86_64
++	BLANK();
++	DEFINE(LIXNU_TLB_BRIDGE_CONTROL_SIZE,
++	       sizeof(struct lixnu_tlb_bridge_preflight_record));
++	DEFINE(LIXNU_TLB_BRIDGE_CONTROL_ALIGN,
++	       __alignof__(struct lixnu_tlb_bridge_preflight_record));
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_GENERATION,
++	       lixnu_tlb_bridge_preflight_record, generation);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_WORKER_IP,
++	       lixnu_tlb_bridge_preflight_record, worker_ip);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_TASK_RSP,
++	       lixnu_tlb_bridge_preflight_record, saved_task_rsp);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_SHIM_RIP,
++	       lixnu_tlb_bridge_preflight_record, shim_rip);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_SHIM_RSP,
++	       lixnu_tlb_bridge_preflight_record, shim_rsp);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_SHIM_RFLAGS,
++	       lixnu_tlb_bridge_preflight_record, shim_rflags);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_LINUX_CR3,
++	       lixnu_tlb_bridge_preflight_record, linux_cr3);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_SYNTHETIC_CR3,
++	       lixnu_tlb_bridge_preflight_record, synthetic_cr3);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_LINUX_CR4,
++	       lixnu_tlb_bridge_preflight_record, linux_cr4);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_SHIM_CR4,
++	       lixnu_tlb_bridge_preflight_record, shim_cr4);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_LINUX_GS_BASE,
++	       lixnu_tlb_bridge_preflight_record, linux_gs_base);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_LINUX_KERNEL_GS_BASE,
++	       lixnu_tlb_bridge_preflight_record, linux_kernel_gs_base);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_SHIM_GS_BASE,
++	       lixnu_tlb_bridge_preflight_record, shim_gs_base);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_SHIM_KERNEL_GS_BASE,
++	       lixnu_tlb_bridge_preflight_record, shim_kernel_gs_base);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_CSD_ADDR,
++	       lixnu_tlb_bridge_preflight_record, csd_addr);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_INFO_ADDR,
++	       lixnu_tlb_bridge_preflight_record, request_info_addr);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_CALLBACK_ADDR,
++	       lixnu_tlb_bridge_preflight_record, callback_addr);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_VECTOR,
++	       lixnu_tlb_bridge_preflight_record, vector);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_CPU,
++	       lixnu_tlb_bridge_preflight_record, cpu);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_STATE,
++	       lixnu_tlb_bridge_preflight_record, state);
++	OFFSET(LIXNU_TLB_BRIDGE_CONTROL_LINUX_REGS_ADDR,
++	       lixnu_tlb_bridge_preflight_record, linux_regs_addr);
++	DEFINE(LIXNU_TLB_BRIDGE_PTREGS_SIZE, sizeof(struct pt_regs));
++	OFFSET(LIXNU_TLB_BRIDGE_PTREGS_ORIG_AX, pt_regs, orig_ax);
++	OFFSET(LIXNU_TLB_BRIDGE_PTREGS_IP, pt_regs, ip);
++	OFFSET(LIXNU_TLB_BRIDGE_PTREGS_CS, pt_regs, cs);
++	OFFSET(LIXNU_TLB_BRIDGE_PTREGS_FLAGS, pt_regs, flags);
++	OFFSET(LIXNU_TLB_BRIDGE_PTREGS_SP, pt_regs, sp);
++	OFFSET(LIXNU_TLB_BRIDGE_PTREGS_SS, pt_regs, ss);
++	DEFINE(LIXNU_TLB_BRIDGE_THREAD_SIZE, THREAD_SIZE);
++#endif
++
+diff --git a/arch/x86/kernel/Makefile b/arch/x86/kernel/Makefile
+--- a/arch/x86/kernel/Makefile
++++ b/arch/x86/kernel/Makefile
+@@ -55,0 +56,3 @@
++obj-y			+= lixnu_tlb_bridge_preflight_layout.o
++obj-y			+= lixnu_tlb_bridge_preflight_asm.o
++CFLAGS_lixnu_tlb_bridge_preflight_layout.o += -fstack-usage
+
+diff --git a/arch/x86/kernel/lixnu_tlb_bridge_preflight_layout.c b/arch/x86/kernel/lixnu_tlb_bridge_preflight_layout.c
+new file mode 100644
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_tlb_bridge_preflight_layout.c
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Compile-only stack witness for the disposable v6.12 bridge preflight.
++ * This function has no caller or init hook; it is never executed.
++ */
++#include <linux/compiler.h>
++#include <asm/lixnu_tlb_bridge_preflight.h>
++
++static noinline __used unsigned long
++lixnu_tlb_bridge_preflight_stack_witness(unsigned long saved_flags)
++{
++	struct pt_regs regs;
++
++	barrier_data(&regs);
++	regs.flags = LIXNU_TLB_BRIDGE_RFLAGS_SANITIZE(saved_flags);
++	barrier_data(&regs);
++
++	return regs.flags;
++}
+diff --git a/arch/x86/kernel/lixnu_tlb_bridge_preflight_asm.S b/arch/x86/kernel/lixnu_tlb_bridge_preflight_asm.S
+new file mode 100644
+--- /dev/null
++++ b/arch/x86/kernel/lixnu_tlb_bridge_preflight_asm.S
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#include <linux/linkage.h>
++#include <asm/alternative.h>
++#include <asm/asm-offsets.h>
++#include <asm/cpufeatures.h>
++#include <asm/ibt.h>
++#include <asm/percpu.h>
++#include <asm/linkage.h>
++#include <asm/nospec-branch.h>
++#include <asm/smap.h>
++#include "../entry/calling.h"
++
++/*
++ * Disassembly-only fixture. It is local, unreferenced, and has no runtime
++ * entry path. Do not turn this into a callable bridge.
++ */
++SYM_FUNC_START_LOCAL(lixnu_tlb_bridge_preflight_gates)
++	ENDBR
++	ASM_CLAC
++	cld
++	FENCE_SWAPGS_KERNEL_ENTRY
++	CALL_DEPTH_ACCOUNT
++	VALIDATE_UNRET_END
++	movl $LIXNU_TLB_BRIDGE_CONTROL_LINUX_REGS_ADDR, %eax
++	RET
++SYM_FUNC_END(lixnu_tlb_bridge_preflight_gates)

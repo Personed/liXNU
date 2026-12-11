@@ -200,6 +200,12 @@ zero-fill, segment endpoints, gaps, overlapping segments, and arithmetic
 overflow. Authenticated words and other cache levels have separate counts.
 These are observations about the unslid collection bytes. Runtime mapping,
 slide, and fixup application have separate validation requirements.
+For a stricter static inventory, `--require-primary-file-backed-fixups`
+requires `--audit-fixups` and refuses a table with no chain words,
+authenticated words, non-primary caches and target start addresses outside exactly one file-backed
+segment. It does not validate the bytes read through a resolved pointer, page
+permissions, mutation of chains, or successful rebasing. The OTA CI opts into
+this profile for the pinned Intel collection.
 [Pinned fixup structures](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/EXTERNAL_HEADERS/mach-o/fixup-chains.h) · [Pinned kernel fixup walker](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/osfmk/mach/dyld_kernel_fixups.h) · [Pinned primary base selection](https://github.com/apple-oss-distributions/xnu/blob/ac9718fb1af618d5ce8678d0dc6e8a58f252216f/pexpert/gen/kcformat.c#L78-L104)
 
 With a local System volume from `25G76`, add `--base-system-root /path/to/volume`

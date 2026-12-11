@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,26 @@ X86_64H_FEATURES = (
     "avx2",
     "bmi2",
 )
+
+LINUX_CPU_FIELDS = {
+    "vendor_id",
+    "model name",
+    "cpu family",
+    "model",
+    "stepping",
+    "microcode",
+    "flags",
+    "features",
+}
+
+LINUX_DISTRIBUTION_PATHS = ("/etc/os-release", "/usr/lib/os-release")
+LINUX_DISTRIBUTION_FIELDS = {
+    "ID": "id",
+    "ID_LIKE": "id_like",
+    "NAME": "name",
+    "VERSION_ID": "version_id",
+    "PRETTY_NAME": "pretty_name",
+}
 
 
 def read_meminfo(path="/proc/meminfo"):
@@ -54,13 +75,15 @@ def memory_facts(system):
         return values.get("MemTotal"), values.get("MemAvailable")
     if system == "Darwin":
         try:
-            total = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True).strip())
+            total = int(subprocess.check_output(
+                ["sysctl", "-n", "hw.memsize"], text=True, timeout=5,
+            ).strip())
         except (OSError, subprocess.SubprocessError, ValueError):
             total = None
         available = None
         try:
-            vm_stat = subprocess.check_output(["vm_stat"], text=True)
-            page_size = 4096
+            vm_stat = subprocess.check_output(["vm_stat"], text=True, timeout=5)
+            page_size = None
             pages = {}
             for line in vm_stat.splitlines():
                 match = re.search(r"page size of (\d+) bytes", line)
@@ -69,9 +92,8 @@ def memory_facts(system):
                 key, _, value = line.partition(":")
                 if value.strip().rstrip(".").isdigit():
                     pages[key.strip()] = int(value.strip().rstrip("."))
-            free_pages = pages.get("Pages free", 0) + pages.get("Pages inactive", 0)
-            if free_pages:
-                available = free_pages * page_size
+            if page_size and "Pages free" in pages and "Pages inactive" in pages:
+                available = (pages["Pages free"] + pages["Pages inactive"]) * page_size
         except (OSError, subprocess.SubprocessError):
             pass
         return total, available
@@ -105,50 +127,90 @@ def qemu_facts(executable="qemu-system-aarch64"):
     if not path:
         return facts
     try:
-        output = subprocess.check_output([path, "--version"], text=True, stderr=subprocess.STDOUT, timeout=10)
+        output = subprocess.check_output(
+            [path, "--version"], text=True, errors="replace", stderr=subprocess.STDOUT, timeout=10,
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         facts["error"] = str(exc)
         return facts
-    first_line = output.splitlines()[0] if output.splitlines() else output
-    match = re.search(r"version\s+(\d+)\.(\d+)\.(\d+)", first_line, re.IGNORECASE)
+    lines = output.splitlines()
+    match = re.search(
+        r"^QEMU (?:PC )?emulator version\s+(\d+)\.(\d+)\.(\d+)",
+        output, re.IGNORECASE | re.MULTILINE,
+    )
     if match:
         facts["version_parts"] = tuple(int(part) for part in match.groups())
         facts["version"] = ".".join(match.groups())
     else:
-        facts["error"] = "unparsed version: " + first_line
+        facts["error"] = "unparsed version: " + (lines[0] if lines else "")
     return facts
 
 
-def linux_cpu_info(path="/proc/cpuinfo"):
-    """Read selected fields from the first CPU entry Linux reports."""
+def linux_cpu_records(path="/proc/cpuinfo"):
+    """Yield selected fields from each record in the Linux CPU inventory."""
     fields = {}
     try:
         with open(path, encoding="utf-8") as cpuinfo:
             for line in cpuinfo:
-                if not line.strip() and fields:
-                    break
+                if not line.strip():
+                    if fields:
+                        yield fields
+                        fields = {}
+                    continue
                 name, separator, value = line.partition(":")
                 key = name.strip().lower()
-                if separator and key in {
-                    "vendor_id",
-                    "model name",
-                    "cpu family",
-                    "model",
-                    "stepping",
-                    "microcode",
-                    "flags",
-                    "features",
-                }:
+                if separator and (key == "processor" or key in LINUX_CPU_FIELDS):
                     fields[key] = value.strip()
     except OSError:
-        return {}
-    return fields
+        return
+    if fields:
+        yield fields
+
+
+def linux_cpu_info(path="/proc/cpuinfo"):
+    """Read selected fields from the first CPU entry Linux reports."""
+    for fields in linux_cpu_records(path):
+        info = {key: value for key, value in fields.items() if key in LINUX_CPU_FIELDS}
+        if info:
+            return info
+    return {}
 
 
 def cpu_hypervisor_flag(cpu_info):
     """Return the first reported CPU's hypervisor-flag hint, if available."""
     flags = cpu_info.get("flags", "").split()
     return "hypervisor" in flags if flags else None
+
+
+def linux_x86_cpu_profiles(path="/proc/cpuinfo"):
+    """Group Linux-reported logical CPUs with matching identity and flags."""
+    groups = {}
+    for record in linux_cpu_records(path):
+        cpu_id = record.get("processor", "")
+        if not cpu_id.isdecimal():
+            continue
+        identity = {
+            "vendor": record.get("vendor_id"),
+            "model_name": record.get("model name"),
+            "family": record.get("cpu family"),
+            "model": record.get("model"),
+            "stepping": record.get("stepping"),
+            "microcode": record.get("microcode"),
+        }
+        flags = tuple(sorted(set(record.get("flags", "").split())))
+        key = (*identity.values(), flags)
+        group = groups.setdefault(key, {
+            **identity,
+            "flags": list(flags),
+            "hypervisor_flag": cpu_hypervisor_flag(record),
+            "cpu_ids": [],
+        })
+        group["cpu_ids"].append(int(cpu_id))
+
+    profiles = list(groups.values())
+    for profile in profiles:
+        profile["cpu_ids"].sort()
+    return sorted(profiles, key=lambda profile: profile["cpu_ids"][0])
 
 
 def linux_kernel_config_facts(release, proc_config_path="/proc/config.gz", boot_config_dir="/boot"):
@@ -184,6 +246,86 @@ def linux_kernel_config_facts(release, proc_config_path="/proc/config.gz", boot_
     return {"status": "unavailable", "source": None, "sha256": None}
 
 
+def linux_distribution_facts(path=None):
+    """Read descriptive distribution fields without sourcing the shell file."""
+    fields = {output_name: None for output_name in LINUX_DISTRIBUTION_FIELDS.values()}
+    unavailable = {"status": "unavailable", "source": None, **fields}
+    paths = LINUX_DISTRIBUTION_PATHS if path is None else (path,)
+    for source in paths:
+        try:
+            with open(source, encoding="utf-8") as os_release:
+                lines = os_release.readlines()
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeError):
+            return unavailable
+        break
+    else:
+        return unavailable
+
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, encoded_value = line.partition("=")
+        if not separator or key not in LINUX_DISTRIBUTION_FIELDS:
+            continue
+        try:
+            tokens = shlex.split(encoded_value, comments=False, posix=True)
+        except ValueError:
+            continue
+        fields[LINUX_DISTRIBUTION_FIELDS[key]] = " ".join(tokens)
+
+    available = any(value not in (None, "") for value in fields.values())
+    return {
+        "status": "available" if available else "unavailable",
+        "source": source if available else None,
+        **fields,
+    }
+
+
+def linux_virtualization_probe(executable, mode):
+    try:
+        result = subprocess.run(
+            [executable, f"--{mode}"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"status": "unavailable", "identifier": None, "exit_code": None}
+
+    if result.returncode == 0:
+        status = "detected"
+    elif result.returncode == 1:
+        status = "not_detected"
+    else:
+        status = "error"
+    return {
+        "status": status,
+        "identifier": result.stdout.strip() or None,
+        "exit_code": result.returncode,
+    }
+
+
+def linux_virtualization_facts():
+    executable = shutil.which("systemd-detect-virt")
+    if not executable:
+        return {
+            "status": "unavailable",
+            "source": None,
+            "vm": {"status": "unavailable", "identifier": None, "exit_code": None},
+            "container": {"status": "unavailable", "identifier": None, "exit_code": None},
+        }
+    return {
+        "status": "available",
+        "source": executable,
+        "vm": linux_virtualization_probe(executable, "vm"),
+        "container": linux_virtualization_probe(executable, "container"),
+    }
+
+
 def collect_facts():
     system = platform.system() or "Unknown"
     machine = platform.machine() or "unknown"
@@ -196,6 +338,25 @@ def collect_facts():
         linux_kernel_config_facts(platform.release())
         if system == "Linux"
         else {"status": "not_applicable", "source": None, "sha256": None}
+    )
+    linux_distribution = (
+        linux_distribution_facts()
+        if system == "Linux"
+        else {
+            "status": "not_applicable",
+            "source": None,
+            **{output_name: None for output_name in LINUX_DISTRIBUTION_FIELDS.values()},
+        }
+    )
+    linux_virtualization = (
+        linux_virtualization_facts()
+        if system == "Linux"
+        else {
+            "status": "not_applicable",
+            "source": None,
+            "vm": None,
+            "container": None,
+        }
     )
     try:
         free_disk = shutil.disk_usage(os.getcwd()).free
@@ -223,6 +384,8 @@ def collect_facts():
         "linux_kernel_config_status": kernel_config["status"],
         "linux_kernel_config_source": kernel_config["source"],
         "linux_kernel_config_sha256": kernel_config["sha256"],
+        "linux_distribution": linux_distribution,
+        "linux_virtualization_hints": linux_virtualization,
     }
 
 
@@ -356,10 +519,25 @@ def human_report(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    parser.add_argument(
+        "--cpu-profiles", action="store_true",
+        help="include all reported logical CPU profiles and process affinity in Linux x86_64 JSON",
+    )
     parser.add_argument("--strict", action="store_true", help="exit nonzero for warnings as well as failures")
     args = parser.parse_args(argv)
 
+    if args.cpu_profiles and (
+        not args.json or platform.system() != "Linux"
+        or platform.machine().lower() not in {"x86_64", "amd64"}
+    ):
+        parser.error("--cpu-profiles requires --json on Linux x86_64")
     facts = collect_facts()
+    if args.cpu_profiles:
+        facts["linux_x86_cpu_profiles"] = linux_x86_cpu_profiles()
+        try:
+            facts["linux_process_cpu_affinity"] = sorted(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            facts["linux_process_cpu_affinity"] = None
     checks, overall = evaluate(facts)
     report = {"schema": 1, "facts": facts, "checks": checks, "overall": overall}
     if args.json:

@@ -202,7 +202,9 @@ run_probe_vm() {
   local accel="$1"
   local cpu="$2"
   local log="$3"
+  local sysenter_pattern="$4"
   local qemu_status
+  local vcpu
 
   set +e
   timeout 300 qemu-system-x86_64 -machine q35 -accel "$accel" -cpu "$cpu" -smp 2 -m 1024 \
@@ -220,10 +222,28 @@ run_probe_vm() {
     echo "disposable VM did not report the boundary-probe success marker ($accel)" >&2
     exit 1
   }
-  grep -Fq 'X86_FKI_TASK_CONTINUATION_PASS' "$log" || {
-    echo "disposable VM did not report the task-continuation success marker ($accel)" >&2
+  grep -Fq 'X86_FKI_TASK_CONTINUATION_PASS owner_cpu=0 immediate_responder_cpu=1' "$log" || {
+    echo "disposable VM did not report the owner-vCPU-0 continuation matrix pass ($accel)" >&2
     exit 1
   }
+  grep -Fq 'X86_FKI_TASK_CONTINUATION_PASS owner_cpu=1 immediate_responder_cpu=0' "$log" || {
+    echo "disposable VM did not report the owner-vCPU-1 continuation matrix pass ($accel)" >&2
+    exit 1
+  }
+  grep -Fq 'X86_FKI_TASK_CONTINUATION_MATRIX_PASS' "$log" || {
+    echo "disposable VM did not report the complete task-continuation matrix ($accel)" >&2
+    exit 1
+  }
+  for vcpu in 0 1; do
+    grep -Eq "x86-boundary-probe: cpu $vcpu mode [0-9]+ restored host state .*syscall_msrs=ok sysenter=($sysenter_pattern)" "$log" || {
+      echo "disposable VM did not verify Linux syscall MSRs on CPU $vcpu ($accel, cpu=$cpu, SYSENTER=$sysenter_pattern)" >&2
+      exit 1
+    }
+    grep -Fq "x86-boundary-probe: cpu $vcpu Linux deadline delivered after restore" "$log" || {
+      echo "disposable VM did not observe a restored Linux timer callback on CPU $vcpu ($accel)" >&2
+      exit 1
+    }
+  done
   grep -Fq 'reboot: Power down' "$log" || {
     echo "disposable VM did not power down cleanly ($accel)" >&2
     exit 1
@@ -231,10 +251,11 @@ run_probe_vm() {
 }
 
 if [ "$QEMU_TCG_XSAVE_OK" -eq 1 ]; then
-  run_probe_vm tcg max "$STAGE/tcg.log"
+  run_probe_vm tcg max "$STAGE/tcg.log" checked
+  run_probe_vm tcg max,-sep "$STAGE/tcg-no-sep.log" unavailable
 fi
 if [ "$KVM_USABLE" -eq 1 ]; then
-  run_probe_vm kvm host "$STAGE/kvm.log"
+  run_probe_vm kvm host "$STAGE/kvm.log" 'checked|unavailable'
 else
   echo 'skipping optional KVM boundary-probe run: KVM/XSAVE/AVX is unavailable'
 fi

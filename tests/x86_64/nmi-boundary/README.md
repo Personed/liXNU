@@ -14,6 +14,14 @@ specific message when they are missing. For example, the Ubuntu 6.8.0-1060 heade
 the Ubuntu 7.0.0-44 headers selected by the current CI package glob provide them. The FRED runtime check is compiled
 only when the headers define `X86_FEATURE_FRED`; older kernels without FRED use the legacy IDT entry path.
 
+The runner boots a Linux-root control and a separate private-root profile. The private profile requires QEMU TCG,
+one possible CPU, four-level paging and a plain physical CR3 without PCID, PTI, LAM or memory encryption. It copies
+the active Linux PML4 into one owned page with IRQs and preemption disabled. All mappings, including the Linux
+NMI handler and its stack, remain identical. The module checks for the copied root in the callback and after
+the shim returns from IRET. The log's `cr3=` tuple is ordered `before/callback/return/after`: the root before the
+NMI window, inside the callback, after the return shim, and after restoring Linux's root. The module restores and
+reads back the original Linux CR3 before releasing the page.
+
 The test leaves Linux's IDT installed. It compares the IDTR base and limit before, inside, and after the callback; checks
 the callback's Linux NMI type, CPU, RIP window, saved GPRs, RSP and RFLAGS; checks the shim's post-`iretq` GPRs, RSP and
 RFLAGS, task identity and CR3; executes post-return syscalls; unregisters the handler through Linux and checks normal module unload and guest

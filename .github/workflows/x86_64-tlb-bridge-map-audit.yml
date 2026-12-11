@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: x86_64 Linux TLB bridge map and record-map fixture
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/x86_64-tlb-bridge-map-audit.yml"
+      - "tests/x86_64/tlb-bridge-map-audit/**"
+      - "tests/x86_64/tlb-bridge-candidate/**"
+      - "tests/x86_64/build-boot-reserve-test-kernel.sh"
+      - "patches/linux/x86_64/0001-bounded-boot-reservation.patch"
+      - "patches/linux/x86_64/0004-lixnu-tlb-bridge-preflight.patch"
+      - "patches/linux/x86_64/0005-lixnu-tlb-bridge-map-audit.patch"
+      - "patches/linux/x86_64/0008-lixnu-tlb-bridge-entry-candidate.patch"
+      - "patches/linux/x86_64/0009-lixnu-tlb-bridge-record-map-preflight.patch"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/x86_64-tlb-bridge-map-audit.yml"
+      - "tests/x86_64/tlb-bridge-map-audit/**"
+      - "tests/x86_64/tlb-bridge-candidate/**"
+      - "tests/x86_64/build-boot-reserve-test-kernel.sh"
+      - "patches/linux/x86_64/0001-bounded-boot-reservation.patch"
+      - "patches/linux/x86_64/0004-lixnu-tlb-bridge-preflight.patch"
+      - "patches/linux/x86_64/0005-lixnu-tlb-bridge-map-audit.patch"
+      - "patches/linux/x86_64/0008-lixnu-tlb-bridge-entry-candidate.patch"
+      - "patches/linux/x86_64/0009-lixnu-tlb-bridge-record-map-preflight.patch"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  map-audit-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare artifact directory
+        run: mkdir -p map-audit-artifacts
+      - name: Install pinned kernel build and QEMU dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential bc bison flex libelf-dev libssl-dev \
+            qemu-system-x86 cpio busybox-static
+      - name: Fetch and verify pinned Linux v6.12 source
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/linux-6.12.tar.gz" https://codeload.github.com/torvalds/linux/tar.gz/refs/tags/v6.12
+          echo 'c148131ddf77ec5252eb1067cad8ed62b498c4bee79cc46b44659f2348cbd494  '"$RUNNER_TEMP/linux-6.12.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/linux-6.12"
+          tar -xzf "$RUNNER_TEMP/linux-6.12.tar.gz" -C "$RUNNER_TEMP"
+      - name: Build the disposable Linux map and record-map fixture kernel
+        env:
+          LIXNU_TEST_KERNEL_ENABLE_CONFIG: DEBUG_KERNEL DEBUG_PAGEALLOC DEBUG_ENTRY CPU_MITIGATIONS MITIGATION_PAGE_TABLE_ISOLATION PROVE_LOCKING TRACE_IRQFLAGS MITIGATION_RETHUNK OBJTOOL NOINSTR_VALIDATION
+          KCFLAGS: -fstack-usage
+        run: |
+          set -o pipefail
+          bash tests/x86_64/build-boot-reserve-test-kernel.sh \
+            "$RUNNER_TEMP/linux-6.12" "$RUNNER_TEMP/linux-build" \
+            "$GITHUB_WORKSPACE/patches/linux/x86_64/0004-lixnu-tlb-bridge-preflight.patch" \
+            "$GITHUB_WORKSPACE/patches/linux/x86_64/0005-lixnu-tlb-bridge-map-audit.patch" \
+            "$GITHUB_WORKSPACE/patches/linux/x86_64/0008-lixnu-tlb-bridge-entry-candidate.patch" \
+            "$GITHUB_WORKSPACE/patches/linux/x86_64/0009-lixnu-tlb-bridge-record-map-preflight.patch" \
+            2>&1 | tee "$RUNNER_TEMP/tlb-bridge-map-audit-build.log"
+      - name: Collect compile-only candidate entry evidence
+        run: |
+          mkdir -p map-audit-artifacts/candidate
+          bash tests/x86_64/tlb-bridge-candidate/collect-artifacts.sh \
+            "$RUNNER_TEMP/linux-build" map-audit-artifacts/candidate
+      - name: Boot the map-audit fixture under QEMU TCG
+        run: |
+          bash tests/x86_64/tlb-bridge-map-audit/run-vm.sh \
+            "$RUNNER_TEMP/linux-build/arch/x86/boot/bzImage" \
+            "$(command -v busybox)" map-audit-artifacts
+      - name: Retain build log and input hashes
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/tlb-bridge-map-audit-build.log" ]]; then
+            cp "$RUNNER_TEMP/tlb-bridge-map-audit-build.log" map-audit-artifacts/
+          fi
+          {
+            sha256sum \
+              patches/linux/x86_64/0001-bounded-boot-reservation.patch \
+              patches/linux/x86_64/0004-lixnu-tlb-bridge-preflight.patch \
+              patches/linux/x86_64/0005-lixnu-tlb-bridge-map-audit.patch \
+              patches/linux/x86_64/0008-lixnu-tlb-bridge-entry-candidate.patch \
+              patches/linux/x86_64/0009-lixnu-tlb-bridge-record-map-preflight.patch
+            if [[ -f "$RUNNER_TEMP/linux-6.12.tar.gz" ]]; then
+              sha256sum "$RUNNER_TEMP/linux-6.12.tar.gz"
+            fi
+          } > map-audit-artifacts/input-hashes.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x86_64-tlb-bridge-record-map-preflight
+          path: map-audit-artifacts/
+          if-no-files-found: warn

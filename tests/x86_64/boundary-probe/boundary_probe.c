@@ -7,6 +7,7 @@
 #include <linux/completion.h>
 #include <linux/errno.h>
 #include <linux/fs.h>
+#include <linux/hrtimer.h>
 #include <linux/jiffies.h>
 #include <linux/irqflags.h>
 #include <linux/kthread.h>
@@ -16,14 +17,22 @@
 #include <linux/preempt.h>
 #include <linux/sched.h>
 #include <linux/sched/task_stack.h>
+#include <linux/slab.h>
 #include <linux/smp.h>
 #include <linux/uaccess.h>
+#include <linux/version.h>
 #include <linux/workqueue.h>
 #include <asm/cpufeature.h>
+#ifdef __has_include
+#if __has_include(<asm/cpuid/api.h>)
+#include <asm/cpuid/api.h>
+#endif
+#endif
 #include <asm/desc.h>
 #include <asm/fpu/api.h>
 #include <asm/msr-index.h>
 #include <asm/msr.h>
+#include <asm/processor.h>
 #include <asm/processor-flags.h>
 #include <asm/special_insns.h>
 
@@ -47,6 +56,7 @@
 #define BP_COOP_REPLY_TIMEOUT_MS 2000
 #define BP_COOP_CANCEL_TIMEOUT_MS 200
 #define BP_COOP_TEARDOWN_TIMEOUT_MS 2000
+#define BP_HOST_DEADLINE_TIMEOUT_MS 2000
 
 struct bp_asm_result {
 	unsigned long host_entry_rsp;
@@ -76,6 +86,15 @@ struct bp_work {
 	struct x86_boundary_probe_request request;
 	struct fki_x86_context_control_v1 control_model;
 	struct fki_x86_host_constraints host_model;
+};
+
+struct bp_host_deadline {
+	struct hrtimer timer;
+	struct completion delivered;
+	unsigned int deliveries;
+	unsigned int delivery_cpu;
+	bool host_restored;
+	bool restored_on_delivery;
 };
 
 struct bp_coop_context {
@@ -150,11 +169,21 @@ static int bp_read_xcr0(u64 *xcr0)
 	return 0;
 }
 
+static int bp_read_msr(u32 msr, u64 *value)
+{
+	u32 low, high;
+	int err;
+
+	err = rdmsr_safe(msr, &low, &high);
+	if (!err)
+		*value = ((u64)high << 32) | low;
+	return err;
+}
+
 static noinline int bp_snapshot(struct bp_host_snapshot *snapshot)
 {
 	struct desc_ptr gdt, idt;
 	unsigned long flags;
-	u32 low, high;
 	int err;
 
 	snapshot->cpu = raw_smp_processor_id();
@@ -188,18 +217,23 @@ static noinline int bp_snapshot(struct bp_host_snapshot *snapshot)
 	err = bp_read_xcr0(&snapshot->xcr0);
 	if (err)
 		return err;
-	if (rdmsr_safe(MSR_FS_BASE, &low, &high))
+	if (bp_read_msr(MSR_FS_BASE, &snapshot->fs_base) ||
+	    bp_read_msr(MSR_GS_BASE, &snapshot->gs_base) ||
+	    bp_read_msr(MSR_KERNEL_GS_BASE, &snapshot->kernel_gs_base) ||
+	    bp_read_msr(MSR_EFER, &snapshot->efer) ||
+	    bp_read_msr(MSR_STAR, &snapshot->star) ||
+	    bp_read_msr(MSR_LSTAR, &snapshot->lstar) ||
+	    bp_read_msr(MSR_SYSCALL_MASK, &snapshot->sfmask))
 		return -EIO;
-	snapshot->fs_base = ((u64)high << 32) | low;
-	if (rdmsr_safe(MSR_GS_BASE, &low, &high))
+	snapshot->sysenter_cs = 0;
+	snapshot->sysenter_eip = 0;
+	snapshot->sysenter_esp = 0;
+	snapshot->has_sysenter = cpu_has(&cpu_data(snapshot->cpu), X86_FEATURE_SEP);
+	if (snapshot->has_sysenter &&
+	    (bp_read_msr(MSR_IA32_SYSENTER_CS, &snapshot->sysenter_cs) ||
+	     bp_read_msr(MSR_IA32_SYSENTER_EIP, &snapshot->sysenter_eip) ||
+	     bp_read_msr(MSR_IA32_SYSENTER_ESP, &snapshot->sysenter_esp)))
 		return -EIO;
-	snapshot->gs_base = ((u64)high << 32) | low;
-	if (rdmsr_safe(MSR_KERNEL_GS_BASE, &low, &high))
-		return -EIO;
-	snapshot->kernel_gs_base = ((u64)high << 32) | low;
-	if (rdmsr_safe(MSR_EFER, &low, &high))
-		return -EIO;
-	snapshot->efer = ((u64)high << 32) | low;
 	return 0;
 }
 
@@ -221,6 +255,12 @@ static bool bp_snapshots_match_internal(const struct bp_host_snapshot *before,
 	       before->xcr0 == after->xcr0 &&
 	       before->cr0 == after->cr0 && before->cr4 == after->cr4 &&
 	       before->efer == after->efer &&
+	       before->star == after->star && before->lstar == after->lstar &&
+	       before->sfmask == after->sfmask &&
+	       before->has_sysenter == after->has_sysenter &&
+	       before->sysenter_cs == after->sysenter_cs &&
+	       before->sysenter_eip == after->sysenter_eip &&
+	       before->sysenter_esp == after->sysenter_esp &&
 	       before->gdt_base == after->gdt_base &&
 	       before->gdt_limit == after->gdt_limit &&
 	       before->idt_base == after->idt_base &&
@@ -394,9 +434,52 @@ static bool bp_gprs_have_sentinels(const unsigned long *gprs)
 	return bp_gprs_match(gprs, sentinels);
 }
 
+static enum hrtimer_restart bp_host_deadline_expire(struct hrtimer *timer)
+{
+	struct bp_host_deadline *deadline =
+		container_of(timer, struct bp_host_deadline, timer);
+
+	deadline->delivery_cpu = raw_smp_processor_id();
+	deadline->restored_on_delivery = READ_ONCE(deadline->host_restored);
+	WRITE_ONCE(deadline->deliveries, READ_ONCE(deadline->deliveries) + 1);
+	complete(&deadline->delivered);
+	return HRTIMER_NORESTART;
+}
+
+static void bp_host_deadline_init(struct bp_host_deadline *deadline)
+{
+	init_completion(&deadline->delivered);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+	hrtimer_setup(&deadline->timer, bp_host_deadline_expire, CLOCK_MONOTONIC,
+		      HRTIMER_MODE_ABS_PINNED_HARD);
+#else
+	hrtimer_init(&deadline->timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS_PINNED_HARD);
+	deadline->timer.function = bp_host_deadline_expire;
+#endif
+}
+
+static long bp_host_deadline_finish(struct bp_host_deadline *deadline,
+				    unsigned int cpu, long status)
+{
+	if (!status && irqs_disabled())
+		status = -EUCLEAN;
+	if (!status && !wait_for_completion_timeout(&deadline->delivered,
+			msecs_to_jiffies(BP_HOST_DEADLINE_TIMEOUT_MS)))
+		status = -ETIMEDOUT;
+	/* The timer owns this storage until a running callback has finished. */
+	hrtimer_cancel(&deadline->timer);
+	if (!status && (deadline->deliveries != 1 || deadline->delivery_cpu != cpu ||
+			!deadline->restored_on_delivery))
+		status = -EUCLEAN;
+	if (!status)
+		pr_info("x86-boundary-probe: cpu %u Linux deadline delivered after restore\n", cpu);
+	return status;
+}
+
 static long bp_run_on_cpu(void *arg)
 {
 	struct bp_work *work = arg;
+	struct bp_host_deadline *deadline = NULL;
 	struct bp_host_snapshot before, after;
 	struct bp_asm_result result = {};
 	unsigned long irq_flags;
@@ -435,6 +518,14 @@ static long bp_run_on_cpu(void *arg)
 	WRITE_ONCE(*high_canary, BP_STACK_HIGH_CANARY);
 	stack_top = (unsigned long)high_canary;
 	entry_rsp = (stack_top & ~0xfUL) - 32;
+	if (work->request.mode == X86_BOUNDARY_PROBE_MODE_RETURN) {
+		deadline = kzalloc(sizeof(*deadline), GFP_KERNEL);
+		if (!deadline) {
+			ret = -ENOMEM;
+			goto out_free;
+		}
+		bp_host_deadline_init(deadline);
+	}
 
 	preempt_disable();
 	local_irq_save(irq_flags);
@@ -471,6 +562,14 @@ static long bp_run_on_cpu(void *arg)
 	ret = bp_tx_step(&tx, FKI_X86_TX_SNAPSHOT_OK);
 	if (ret)
 		goto out_restore;
+	if (deadline) {
+		/* Make the deadline due on this CPU before switching stacks. */
+		hrtimer_start(&deadline->timer, ktime_get(), HRTIMER_MODE_ABS_PINNED_HARD);
+		if (!hrtimer_is_queued(&deadline->timer)) {
+			ret = -EUCLEAN;
+			goto out_restore;
+		}
+	}
 	ret = bp_tx_step(&tx, FKI_X86_TX_ENTER);
 	if (ret)
 		goto out_restore;
@@ -561,18 +660,34 @@ static long bp_run_on_cpu(void *arg)
 	}
 
 out_restore:
+	if (deadline) {
+		if (!ret && (READ_ONCE(deadline->deliveries) ||
+			     !hrtimer_is_queued(&deadline->timer)))
+			ret = -EUCLEAN;
+		if (ret)
+			hrtimer_try_to_cancel(&deadline->timer);
+		else
+			WRITE_ONCE(deadline->host_restored, true);
+	}
 	local_irq_restore(irq_flags);
 	preempt_enable();
+	if (deadline) {
+		ret = bp_host_deadline_finish(deadline, work->request.cpu, ret);
+		kfree(deadline);
+	}
+out_free:
 	__free_pages(xsave_page, xsave_order);
 	__free_pages(stack_page, BP_STACK_ORDER);
 	if (ret)
 		return ret;
 	pr_info("x86-boundary-probe: cpu %u mode %u restored host state "
 		"shim_entry_rsp_mod16=%lu preempt_count=%u "
-		"irqs_disabled=%u xcr0=%#llx transaction_state=%u stack_canaries=ok\n",
+		"irqs_disabled=%u xcr0=%#llx transaction_state=%u stack_canaries=ok "
+		"syscall_msrs=ok sysenter=%s\n",
 		work->request.cpu, work->request.mode, result.alt_entry_rsp & 0xf,
 		before.preempt_count, before.irq_disabled,
-		(unsigned long long)before.xcr0, tx);
+		(unsigned long long)before.xcr0, tx,
+		before.has_sysenter ? "checked" : "unavailable");
 	return result.status;
 }
 

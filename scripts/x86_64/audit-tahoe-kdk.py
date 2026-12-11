@@ -5,11 +5,13 @@
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import plistlib
 import re
 import struct
 import subprocess
+import time
 from xml.etree import ElementTree
 
 PRODUCT_VERSION = "26.7.3"
@@ -22,9 +24,140 @@ KERNEL_IDENTITY = re.compile(
     rb"root:xnu_development-([0-9]+(?:\.[0-9]+){2,}(?:~[0-9]+)?)/DEVELOPMENT_X86_64\x00"
 )
 HIB_ENTRY_WINDOW_BYTES = 32
+MAX_UUID_CANDIDATES = 256
+MAX_MATCHING_DEBUG_CANDIDATES = 16
+UUID_SCAN_SECONDS = 90
+DWARF_DIE = re.compile(r"^0x[0-9a-f]+:( +)(DW_TAG_\w+|NULL)\s*$", re.MULTILINE)
+UUID_X86_64 = re.compile(
+    r"^UUID:\s+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) \(x86_64\)",
+    re.MULTILINE | re.IGNORECASE,
+)
 
 
-def inspect(package, hib_inspector):
+def dwarf_number(attributes, attribute):
+    match = re.search(rf"^\s*{attribute}\s+\((0x[0-9a-f]+|[0-9]+)\)\s*$",
+                      attributes, re.MULTILINE)
+    if match:
+        number = match[1]
+        return int(number, 16 if number.startswith("0x") else 10)
+    return None
+
+
+def dwarf_name(attributes):
+    match = re.search(r'^\s*DW_AT_name\s+\("([A-Za-z_]\w*)"\)\s*$',
+                      attributes, re.MULTILINE | re.ASCII)
+    return match[1] if match else None
+
+
+def boot_args_layout(output):
+    entries = list(DWARF_DIE.finditer(output))
+    definitions = set()
+    for index, entry in enumerate(entries):
+        if entry[2] != "DW_TAG_structure_type":
+            continue
+        following = index + 1
+        attrs = output[entry.end():entries[following].start() if following < len(entries) else None]
+        if dwarf_name(attrs) != "boot_args" or "DW_AT_declaration" in attrs:
+            continue
+        depth = len(entry[1])
+        size = dwarf_number(attrs, "DW_AT_byte_size")
+        members = {}
+        # The C boot_args definition contains only direct members.
+        while following < len(entries):
+            child = entries[following]
+            child_depth = len(child[1])
+            if child_depth <= depth or (child_depth == depth + 2 and child[2] == "NULL"):
+                break
+            if child_depth != depth + 2 or child[2] != "DW_TAG_member":
+                return {"status": "incomplete"}
+            following += 1
+            attrs = output[child.end():entries[following].start() if following < len(entries) else None]
+            name = dwarf_name(attrs)
+            offset = dwarf_number(attrs, "DW_AT_data_member_location")
+            if not name or name in members or offset is None or size is None or offset >= size:
+                return {"status": "incomplete"}
+            members[name] = offset
+        if not {"Revision", "Version"} <= members.keys():
+            return {"status": "incomplete"}
+        definitions.add((size, tuple(sorted(members.items()))))
+    if len(definitions) != 1:
+        return {"status": "ambiguous" if definitions else "not_found"}
+    size, members = definitions.pop()
+    return {"status": "observed", "byte_size": size, "member_offsets": dict(members)}
+
+
+def kernel_debug_candidates(root):
+    def raise_walk_error(error):
+        raise error
+
+    for directory, _, files in os.walk(root, followlinks=False, onerror=raise_walk_error):
+        parent = pathlib.Path(directory)
+        bundled = (len(parent.parts) >= 4
+                   and parent.parts[-3:] == ("Contents", "Resources", "DWARF")
+                   and parent.parts[-4].lower().endswith(".dsym"))
+        kernel_bundle = bundled and parent.parts[-4].lower().startswith("kernel")
+        for name in files:
+            lower = name.lower()
+            if not (kernel_bundle or (lower.startswith("kernel")
+                                      and (bundled or lower.endswith(".dwarf")))):
+                continue
+            path = parent / name
+            if not path.is_symlink() and path.is_file():
+                yield path
+
+
+def inspect_boot_args_debug(dwarfdump, kernel, package_root):
+    def dump(path, *options, timeout=90):
+        return subprocess.check_output(
+            [dwarfdump, *options, str(path)], text=True, timeout=timeout,
+            stderr=subprocess.DEVNULL,
+        )
+
+    try:
+        kernel_uuids = UUID_X86_64.findall(dump(kernel, "--uuid", timeout=15))
+        if len(kernel_uuids) != 1:
+            return {"status": "kernel_uuid_unavailable"}
+        uuid = kernel_uuids[0].upper()
+        candidates = []
+        for debug in kernel_debug_candidates(package_root):
+            candidates.append(debug)
+            if len(candidates) > MAX_UUID_CANDIDATES:
+                return {"status": "candidate_limit", "kernel_uuid": uuid,
+                        "debug_candidates_at_least": len(candidates)}
+        matching = []
+        deadline = time.monotonic() + UUID_SCAN_SECONDS
+        for debug in sorted(candidates):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {"status": "uuid_scan_timeout", "kernel_uuid": uuid,
+                        "debug_candidates": len(candidates)}
+            try:
+                uuid_output = dump(debug, "--uuid", timeout=min(remaining, 15))
+            except subprocess.TimeoutExpired:
+                return {"status": "uuid_scan_timeout", "kernel_uuid": uuid,
+                        "debug_candidates": len(candidates)}
+            if [item.upper() for item in UUID_X86_64.findall(uuid_output)] == [uuid]:
+                matching.append(debug)
+                if len(matching) > MAX_MATCHING_DEBUG_CANDIDATES:
+                    return {"status": "matching_candidate_limit", "kernel_uuid": uuid,
+                            "debug_candidates": len(candidates),
+                            "matching_debug_candidates_at_least": len(matching)}
+        layout = boot_args_layout("\n".join(
+            dump(debug, "--arch=x86_64", "--name=boot_args", "--show-children")
+            for debug in [kernel, *matching]
+        ))
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return {"status": "inspection_failed"}
+    return {
+        **layout,
+        "kernel_uuid": uuid,
+        "debug_source": "kernel_and_uuid_matched_symbols" if matching else "kernel",
+        "debug_candidates": len(candidates),
+        "matching_debug_candidates": len(matching),
+    }
+
+
+def inspect(package, hib_inspector, dwarfdump=None):
     # The component package puts System/Library directly under Payload.
     metadata = ElementTree.parse(package / "PackageInfo").getroot()
     if (metadata.tag != "pkg-info"
@@ -95,7 +228,7 @@ def inspect(package, hib_inspector):
         raise ValueError("__HIB entry hash window extends beyond the KDK kernel")
     hib_window = kernel[file_offset:file_offset + HIB_ENTRY_WINDOW_BYTES]
 
-    return {
+    report = {
         "product_version": PRODUCT_VERSION,
         "product_build": PRODUCT_BUILD,
         "darwin_version": DARWIN_VERSION.decode("ascii"),
@@ -119,6 +252,9 @@ def inspect(package, hib_inspector):
             "window_sha256": hashlib.sha256(hib_window).hexdigest(),
         },
     }
+    if dwarfdump is not None:
+        report["boot_args_debug"] = inspect_boot_args_debug(dwarfdump, kernel_path, package.parent)
+    return report
 
 
 def main():
@@ -126,9 +262,10 @@ def main():
     parser.add_argument("package", type=pathlib.Path)
     parser.add_argument("report", type=pathlib.Path)
     parser.add_argument("--hib-inspector", type=pathlib.Path, required=True)
+    parser.add_argument("--dwarfdump")
     args = parser.parse_args()
     try:
-        report = json.dumps(inspect(args.package, args.hib_inspector), indent=2) + "\n"
+        report = json.dumps(inspect(args.package, args.hib_inspector, args.dwarfdump), indent=2) + "\n"
         args.report.write_text(report, encoding="utf-8")
         print(report, end="")
     except (OSError, ValueError, plistlib.InvalidFileException, ElementTree.ParseError) as error:

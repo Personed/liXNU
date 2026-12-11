@@ -27,6 +27,7 @@ int xnu_x86_boot_kc_validate(
 /*
  * Inspect all outer segments directly from collection and compare each staged
  * file-backed span and zero-fill with the supplied image at args->kaddr.
+ * Require one exact __TEXT segment containing the full staged header.
  * The caller supplies private scratch storage and must keep all buffers stable
  * for the full check and through any later use. Source, image and scratch
  * must have independent backing, and scratch must also be disjoint from args.
@@ -36,6 +37,14 @@ int xnu_x86_boot_kc_validate(
  * mappings, fixup semantics or readiness to execute XNU.
  */
 int xnu_x86_boot_kc_verify_staged(
+	const struct xnu_x86_boot_args *args,
+	const void *collection, unsigned long collection_size,
+	const void *image, unsigned long image_size,
+	struct xnu_macho_x86_64_segment *scratch, unsigned int capacity);
+
+/* Also require zero bytes before, between and after the outer segments.
+ * This variant may reorder the entries in the private scratch buffer. */
+int xnu_x86_boot_kc_verify_staged_image(
 	const struct xnu_x86_boot_args *args,
 	const void *collection, unsigned long collection_size,
 	const void *image, unsigned long image_size,
@@ -143,3 +152,60 @@ int xnu_x86_boot_kc_validate_entry(
 	const struct xnu_macho_x86_64_segment *outer_segments,
 	unsigned int outer_segment_count,
 	xnu_boot_u64 collection_bytes);
+
+/* Validate a nonempty window from RIP, including all pages and the entire
+ * file-backed executable segment extent. Any overlapping segment is rejected.
+ * The caller still binds the segment list, source and staged bytes to the same
+ * immutable collection and validates the remaining execution/return state. */
+int xnu_x86_boot_kc_validate_entry_span(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *outer_segments,
+	unsigned int outer_segment_count,
+	xnu_boot_u64 collection_bytes, xnu_boot_u64 span_bytes);
+
+/* Check a caller-supplied format-11 primary rebase target and its requested
+ * access span against the complete outer segment list and a stable snapshot.
+ * The caller must first validate the BootKC placement against the same args,
+ * layout and snapshot, verify that the word belongs to a bounded chain, bind
+ * all metadata and bytes to the same immutable image, audit the complete root
+ * and preserve it until use. Segment protection semantics, actual fixup writes,
+ * CPU state, entry and recovery are separate requirements. */
+int xnu_x86_boot_kc_validate_primary_target(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_segment *segments,
+	unsigned int segment_count, xnu_boot_u64 collection_bytes,
+	xnu_boot_u64 encoded_word, xnu_boot_u64 access_bytes,
+	unsigned int permissions);
+
+#define XNU_X86_BOOT_KC_MAX_CHAIN_PAGES 1000000ULL
+#define XNU_X86_BOOT_KC_MAX_CHAIN_WORDS 1000000ULL
+/* Validate format-11 primary chains and supervisor-writable fixup words and
+ * readable target bytes. The caller binds fileset metadata, all segments and
+ * source bytes to the same immutable collection; verifies staged bytes and
+ * full page-table ownership; and retains all inputs until use. This bounded
+ * read-only preflight neither applies fixups nor establishes entry/recovery. */
+/* The counted variant writes validated_words only after complete success;
+ * when supplied, it must point to separate writable storage, not an input. */
+int xnu_x86_boot_kc_validate_primary_chains_count(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *segments, unsigned int segment_count,
+	const void *collection, unsigned long collection_bytes,
+	xnu_boot_u64 *validated_words);
+int xnu_x86_boot_kc_validate_primary_chains(
+	const struct xnu_x86_boot_args *args,
+	const struct xnu_x86_boot_layout *layout,
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	const struct xnu_macho_x86_64_info *fileset,
+	xnu_boot_u64 outer_text_vmaddr,
+	const struct xnu_macho_x86_64_segment *segments, unsigned int segment_count,
+	const void *collection, unsigned long collection_bytes);

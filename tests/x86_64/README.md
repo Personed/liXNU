@@ -31,7 +31,8 @@ neither is marked supported until tested on physical hardware.
   (`/usr/share/edk2/x64`), and openSUSE (`/usr/share/qemu`) layouts. `OVMF_DIR` adds a custom directory; explicit
   `OVMF_CODE` and `OVMF_VARS_TEMPLATE` remain supported.
 - A bootable Tahoe 26 x86_64 raw or qcow2 disk with EFI/OpenCore already configured. AMD guests need matching OpenCore
-  AMD kernel patches.
+  AMD kernel patches. For a first install, the Linux recovery-image packer and a separate writable target disk are
+  documented in [`docs/x86_64-amd-qemu-kvm-first-boot.md`](../../docs/x86_64-amd-qemu-kvm-first-boot.md).
 - A locally supplied 64-byte Apple SMC OSK value in `APPLE_SMC_OSK`. Keep it out of the repository and logs. The launcher writes it to a mode-0600 temporary QEMU config, never puts it in QEMU's argv or environment, and removes the config when QEMU exits.
 
 The launcher defaults to `CPU_MODEL=host` in KVM mode so the guest receives the actual host CPU model/features. TCG
@@ -49,8 +50,10 @@ scripts/x86_64/xnulinux-boot.sh --check
 scripts/x86_64/xnulinux-boot.sh
 ```
 
-For a raw image, set `DISK_FORMAT=raw`. Override `OVMF_DIR`, `OVMF_CODE`, `OVMF_VARS_TEMPLATE`, `STATE_DIR`,
-`QEMU_DISPLAY`, `CPU_MODEL`, `CPUS`, or `RAM_MB` when the host needs different paths or resources. The default state directory is
+For a raw image, set `DISK_FORMAT=raw`. Set `INSTALL_DISK` and `INSTALL_DISK_FORMAT` to attach a separate writable disk
+for an installer target. The launcher writes to this file directly; make a fresh image and do not select a disk with
+data you need. Override `OVMF_DIR`, `OVMF_CODE`, `OVMF_VARS_TEMPLATE`, `STATE_DIR`, `QEMU_DISPLAY`, `CPU_MODEL`, `CPUS`,
+or `RAM_MB` when the host needs different paths or resources. The default state directory is
 `$XDG_STATE_HOME/xnulinux/x86_64` when `XDG_STATE_HOME` is set, or `~/.local/state/xnulinux/x86_64` otherwise. It
 stores writable OVMF variables and a persistent qcow2 overlay backed by the source disk. Only one QEMU process may use a
 state directory at a time; use one readable, writable, and searchable `STATE_DIR` per VM. Guest writes do not change the source image. Keep the source
@@ -84,11 +87,28 @@ loads the supplied `fki.ko`. The default runner command below builds its own FKI
 
 ```sh
 bash tests/x86_64/test-launcher.sh
+bash tests/x86_64/test-prepare-recovery-disk.sh
 bash tests/x86_64/test-tcg-smoke.sh
 tests/x86_64/tcg-smoke.sh /path/to/x86_64/vmlinuz /path/to/initrd.cpio.gz
 tests/x86_64/test-boundary-probe-vm.sh /path/to/x86_64/kernel-headers
 tests/x86_64/exception-recovery/test-vm.sh /path/to/x86_64/kernel-headers
 ```
+
+The fixture-based recovery packager test needs `qemu-img`, `sgdisk` (from `gdisk`), and `mformat`, `mmd`, `mcopy`,
+and `mdir` (from `mtools`), plus Python 3 for plist preflight. It builds sparse 4 GiB images from synthetic OpenCore
+and Recovery files, checks the GPT EFI partition and FAT32 sector count against each other, and verifies that the AMD
+reporter kext is present, enabled, and has the pinned `Contents/Info.plist`; it also checks that the enabled HFS+
+driver in `config.plist` is the file included in the EFI tree. The `Info.plist` fixture is copied unmodified from the
+[OpenCore Legacy Patcher archive at commit `b36abba19ce8494ae0e3e036df23b960ed61e56c`](https://raw.githubusercontent.com/dortania/OpenCore-Legacy-Patcher/b36abba19ce8494ae0e3e036df23b960ed61e56c/payloads/Kexts/Misc/AppleMCEReporterDisabler-v1.0.0.zip)
+(SHA-256
+`79fb8659a4e8776fb3c8706d3e54e6f212579fb863d3823241ba0eca8ecb2a78`); the fixture SHA-256 is
+`597ee9b2c34ef29bc6b9c2774c2e0c41e2a7847e6a99bdad595072c0961f4253`. The test changes a metadata field while
+preserving bundle ID/version and verifies that packaging rejects the altered plist. It checks that the generated
+recovery image has mode `0600` and verifies copied file contents for both supported Recovery pair names. It does not
+download or commit Apple recovery data or the full kext payload.
+`test-create-install-disk.sh` uses a fake `qemu-img` to verify private permissions,
+destination no-clobber behavior, symlink rejection, and atomic publication under
+concurrent file and symlink races; it does not require QEMU or allocate a guest disk.
 
 The smoke initramfs must print `XNU_LINUX_TCG_BOOTED` on its serial console and shut down before the timeout. TCG boots
 only a disposable Linux guest; it does not demonstrate macOS boot, KVM, Intel/AMD compatibility or useful performance.
@@ -110,17 +130,25 @@ The boundary probe builds a separate test module and boots it only in a disposab
 assembly call on each requested online CPU via `work_on_cpu`, switches to a temporary stack with low/high canaries,
 deliberately clobbers callee-saved GPRs and RFLAGS, and checks normal and software-abort returns. Kernel snapshots
 compare task/CPU identity, task stack bounds/RSP, CR3 root plus PCID, FS/GS/KERNEL_GS bases, preemption/IRQ state and
-XCR0. The preemption-count check is nonzero only when the kernel is built with `CONFIG_PREEMPT_COUNT`; all builds still
-compare its before/after value. The shim entry uses the SysV 16-byte stack rule; the Linux kernel call frame is checked
+XCR0. They also compare EFER, STAR, LSTAR and FMASK. The probe compares SYSENTER CS, EIP and ESP on CPUs advertising
+SEP and records the availability for each CPU. The preemption-count check is nonzero only when the kernel is built
+with `CONFIG_PREEMPT_COUNT`. All builds compare its before/after value. The shim entry uses the SysV 16-byte stack rule; the Linux kernel call frame is checked
 for bounds and restoration without imposing that user ABI on internal kernel calls. Userspace captures and compares
 the full standard XSAVE image for all XCR0-enabled user components around the raw ioctl syscall. The probe deliberately
 seeds and overwrites x87 ST(0), the x87 control word, MXCSR, and YMM0–YMM7. Other enabled user components have passive
 before/after comparison. The test also checks Linux syscalls before and after each ioctl. The VM must unload both modules and
-power off cleanly. TCG runs on every CI attempt; the script adds a KVM run when
+power off cleanly. CI runs TCG with SEP enabled and masked to exercise both SYSENTER paths. The script adds a KVM run when
 `/dev/kvm` and host XSAVE/AVX are available. On a local host whose QEMU is older than 8.2,
 setting `X86_BOUNDARY_ALLOW_KVM_ONLY=1` skips the unsupported TCG profile and instead requires
 the KVM/host run. That explicit fallback is complementary local validation only; it is not a
 substitute for the CI TCG profile.
+
+For the normal-return case on each vCPU, the probe arms a due Linux high-resolution
+timer with local IRQs masked. It checks that the timer remains queued through the stack
+switch and host-state validation. After restoring IRQs, the probe requires exactly one
+callback on the selected CPU with the restored-state marker set. It drains the timer
+before freeing the callback state. This exercises the existing Linux timer and IRQ path
+in the disposable VM.
 
 The boundary-probe and exception-recovery disposable VMs use the Linux `no5lvl` boot parameter because version 1 of the control contract is explicitly four-level; this fixture constraint is not evidence that the contract supports five-level paging hosts. The boundary probe also exercises the validation-only FKI control-block and transaction-state models around the
 same normal-return and software-abort calls. The test builds a synthetic `HOST_BOUND_SHIM`/`ENTER` object from live
@@ -171,7 +199,7 @@ and lists the Tahoe artifact and ABI evidence still required before any XNU hand
 as validation objects without linking them into `xnu.ko`; on x86_64 `macho_rebase()` returns `-EOPNOTSUPP` rather than
 simulating PAC signing. `build-xnu-main.sh KDIR` remains a diagnostic probe and currently exposes AArch64-specific
 assumptions in `xnu_main.c`; it is not yet an x86_64 pass condition. The x86_64 fail-closed XNU target rejects CPUs
-that lack the documented feature floor before reaching its world-switch refusal. The native port must keep XNU execution
+that lack the documented feature floor before reaching its world-switch refusal; that gate tests refusal behavior only and is not a measured physical support minimum. Use the physical boundary procedure below to establish any claimed floor. The native port must keep XNU execution
 capability disabled until its context switch, memory isolation and exception paths are implemented.
 
 `tools/dev/x86_64/xnu-macho-inspect` is a host-side read-only inspector for a candidate `kernel.development` artifact.
@@ -215,7 +243,58 @@ the x86_64 parser job. No Tahoe artifact has yet been confirmed against this sub
 
 ## Acceptance evidence still required
 
-- Boot Tahoe 26 to the desktop on physical Intel and AMD PCs separately. Record CPU model/features, Linux kernel,
-  RAM, guest build, display/input/network/disk results, shutdown and host-integrity checks.
+- Boot macOS Tahoe 26.7.3 (25G342) to the desktop on physical Intel and AMD PCs separately. Record CPU model/features, Linux kernel,
+  RAM, XNU/Tahoe build, display/input/network/disk results, shutdown initiated by the hosted macOS system, and
+  host-integrity checks after shutdown.
 - Re-run the documented macOS 27 ARM64 desktop smoke on supported ARM64 hardware and record the result.
-- Keep support rows separate and claim only combinations with complete logs and passing results.
+- Keep support rows separate and claim only combinations with complete logs and passing results. One successful PC
+  does not establish universal compatibility.
+
+### Establishing CPU, RAM, and Linux kernel floors
+
+Measure Intel and AMD separately on physical PCs. For each claimed floor, the upper point must pass the
+complete native hosted-XNU route to the Tahoe desktop, including shutdown and host-integrity checks; the nearest
+tested lower point must fail at the relevant documented compatibility or resource gate. Vary one limit at a time
+while holding the other recorded inputs constant where the hardware permits. If CPU features/topology or memory
+visibility change together, record the complete profiles and leave a generalized floor unestablished. The
+fail-closed stub's refusal, a build-only result, or a QEMU/virtual-machine result never establishes a native physical
+floor. If a boundary has not been bracketed, mark its minimum as **not established**. CI and virtual-machine results
+do not establish physical minimums.
+
+| Floor | Evidence to record |
+| --- | --- |
+| CPU | Vendor, model, family/model/stepping, microcode, socket/core/thread counts, page size, and the complete per-CPU feature set; identify the logical CPU(s) selected for XNU and record each worker's effective CPU affinity. Establish a CPU floor only from a full physical native hosted-XNU pass and a lower physical CPU profile rejected at XNU's compatibility gate; the fail-closed stub's refusal never establishes an accepted floor. |
+| RAM | Installed DIMM capacity from hardware/firmware when available; Linux `MemTotal` and `MemAvailable` before artifact preparation and at boot; any `mem=` limit or firmware reservation; and the FKI carve-out size/ownership plus XNU-managed memory. Report installed RAM separately from memory visible and available to Linux. |
+| Linux kernel | Distribution, exact release, source/header provenance, kernel `.config` hash, compiler/Kbuild version, page size, and relevant config symbols. Keep the build floor separate from the runtime floor: an older-version build failure establishes only a build floor; a runtime floor requires the full native route on the oldest passing release and a lower tested release rejected at the expected runtime gate. |
+
+For repeatable host inventory, collect the profile before artifact preparation and again at the native boot
+stage on each Intel or AMD PC:
+
+```sh
+sudo tests/x86_64/capture-physical-host-profile.sh before-artifact > intel-before.tsv
+sudo tests/x86_64/capture-physical-host-profile.sh at-boot > intel-at-boot.tsv
+```
+
+Use distinct filenames for each machine and phase. The TSV records Linux-reported per-CPU model/features, topology,
+visible and available memory, boot memory-limit arguments, page size, kernel release/build string, config hash and
+selected Kconfig values. The profile lists Linux-reported features per online CPU but does not identify which CPU(s) XNU uses or their runtime affinity; record the selected logical CPU(s) and each worker's effective CPU affinity with every physical run. It prefers `/proc/config.gz` for the running kernel; fallback `/boot/config-<release>` and
+module build-tree configs are labeled as release-associated but unverified. The `system_compiler_context` row reports
+the host's default `cc` version only; record exact Kbuild/compiler provenance for each artifact separately. Topology
+comes from `lscpu`; if that command is missing or fails, the profile labels the source and records only the logical
+CPU count. When run as root with `dmidecode` installed, it reports populated type-17 DIMM entries and a
+firmware-derived total; if firmware reports no populated entries or usable capacities, the count or total is marked
+unknown rather than zero. The firmware report may be incomplete. The collector omits the hostname, DIMM serials, and
+the raw kernel command line. Review the report before sharing it.
+
+Profile format version 2 keeps the legacy `virtualization_detector` summary and adds structured
+`virtualization_vm_*` and `virtualization_container_*` fields for probe status, identifier, and exit code.
+Statuses are `detected` (exit 0), `not_detected` (exit 1), `error` (other exit), and `unavailable`
+(the detector is missing). A blank identifier is the detector's empty output. These probes are advisory;
+`not_detected` or `unavailable` does not establish that Linux is running directly on physical hardware.
+The profile is supporting evidence only. It does not identify the CPU(s) selected for XNU, verify host
+integrity or shutdown, or establish a CPU, RAM, or kernel minimum. Preserve it with the full acceptance
+run record.
+
+For each boundary run, retain the CPU and memory report, selected XNU CPU(s) and worker affinity, kernel/config provenance, XNU and FKI build identifiers, boot-stage logs, module load/unload results, the hosted macOS shutdown request, and the final Linux host state. A crash,
+host-integrity failure, or unexplained boot failure is not a valid minimum boundary; report it as a failed acceptance
+run.

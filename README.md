@@ -1,20 +1,19 @@
 # liXNU
 
-Port xnulinux's hosted-XNU runtime to native x86_64 Linux PCs while preserving its working direct ARM64 path. The x86_64 runtime target is macOS Tahoe 26.7.3, the latest macOS release compatible with Intel. The native port remains under development; QEMU/KVM guest launching and ARM64 TCG tests are complementary experiments, not proof of the native port.
+Run Apple's open-source XNU kernel inside Linux. On ARM64, the `fki.ko` host interface and `xnu.ko` module run Darwin and Linux processes side by side. The x86_64 port targets physical PCs with Intel and AMD CPUs.
 
-On ARM64, xnulinux builds XNU, the open-source kernel of macOS, from Apple's published sources and runs it as a loadable kernel
-module (`xnu.ko`) inside an unmodified arm64 Linux kernel. The hosted XNU drives the CPU and MMU directly, so macOS
-processes run natively next to Linux processes on the same CPUs. Linux lends XNU its memory, timers, files, network and
-GPU through a small interface module (`fki.ko`).
+[Architecture support](#architecture-support) · [Requirements](#requirements) · [Building and running](#building-and-running) · [Validation records](docs/portability-validation.md)
 
-On x86_64 Linux PCs, the target is to build and run architecture-matched `fki.ko` and `xnu.ko` directly in Linux, hosting macOS Tahoe 26 x86_64. No native x86_64 hosted-XNU desktop boot has been validated yet.
+## Which path should I use?
 
-The repository also contains a QEMU/KVM macOS guest launcher and QEMU TCG ARM64 tests. These are complementary experiments and do not satisfy the native x86_64 hosted-XNU target. Firmware, Linux userspace, module builds, the XNU
-module probe, the PureDarwin console, and a macOS desktop are separate validation stages; see
-[`docs/portability-validation.md`](docs/portability-validation.md).
+| Path | Verified scope | Guide |
+| --- | --- | --- |
+| **ARM64 direct hosting** | macOS 27 desktop on the recorded Apple Silicon Linux VM and bare-metal NVIDIA DGX Spark profiles. | [Hosted service](docs/hosted-service.md) |
+| **x86_64 direct hosting** | Experimental. Execution remains fail-closed pending provenance for Tahoe 26.7.3 / 25G342 and separate physical acceptance on Intel and AMD. | [Source gate](docs/x86_64-tahoe-26.7.3-source-gate.md) · [Native acceptance](docs/x86_64-native-acceptance-runbook.md) |
+| **ARM64 guest on an x86_64 host** | QEMU TCG portability tests report the furthest stage reached, including the PureDarwin console on recorded profiles. | [QEMU ARM64 guide](docs/qemu.md) |
+| **x86_64 macOS guest** | Separate QEMU/KVM guest experiment with its own host and guest requirements. | [QEMU/KVM launcher](#experimental-x86_64-macos-guest-qemukvm) |
 
-On a supported ARM64 host with a stock Ubuntu kernel, `insmod xnu.ko` boots a macOS 27 system disk made by Apple's own installer to the
-desktop: loginwindow, WindowServer, Dock, Finder, Safari and Chrome.
+An ARM64 Linux guest boot, an XNU module probe, a PureDarwin console and a macOS desktop each have separate evidence in the [validation records](docs/portability-validation.md).
 
 ![macOS and Linux userspace side by side](docs/images/macos-and-linux.jpg)
 
@@ -22,6 +21,9 @@ desktop: loginwindow, WindowServer, Dock, Finder, Safari and Chrome.
 WindowServer, Dock and Finder running). Right: from that macOS, an SSH session into the Linux it runs inside (Ubuntu,
 Linux 7.0, the `xnu` and `fki` modules loaded, and the `insmod xnu.ko` process the macOS kernel runs in).
 Straight from the hosted framebuffer, 1280×800.*
+
+<details>
+<summary>More ARM64 desktop evidence</summary>
 
 ![The hosted macOS desktop](docs/images/desktop.jpg)
 
@@ -45,6 +47,8 @@ host into the hosted Darwin userspace.*
 
 *Inside the hosted macOS on DGX Spark: About This Mac (`Chip: Unknown`, `7.80 GB` memory, `macOS Golden Gate 27.2`)
 alongside `sysctl machdep.cpu` (`ARM processor`, `hw.cpufamily: 0`, `hw.ncpu: 4`) and `hw.optional.arm`.*
+
+</details>
 
 ## Current ARM64 hosting model
 
@@ -100,8 +104,8 @@ Working on two arm64 Linux setups:
 | Linux host | Guest target | Status |
 |---|---|---|
 | ARM64 Linux at EL1 with PAC and 4 KiB pages | macOS 27 ARM64 (direct hosted XNU) | Existing supported path; tested on Apple Silicon Linux VMs and NVIDIA DGX Spark as described above. |
-| Intel x86_64 Linux | macOS Tahoe 26.7.3 through native hosted XNU | Project target. The x86_64 FKI backend builds, but XNU execution remains fail-closed; native runtime and physical Intel acceptance remain pending. |
-| AMD x86_64 Linux | macOS Tahoe 26.7.3 through native hosted XNU | Project target. The current source-pinned XNU CPU path rejects AMD; vendor-specific handling and physical AMD acceptance remain pending. |
+| Intel x86_64 Linux | macOS Tahoe 26.7.3 / 25G342 through native hosted XNU | Project target. The x86_64 FKI backend builds, but XNU execution remains fail-closed until target-source provenance and both physical vendor gates pass; native runtime and physical Intel acceptance remain pending. |
+| AMD x86_64 Linux | macOS Tahoe 26.7.3 / 25G342 through native hosted XNU | Project target. The current source-pinned XNU CPU path rejects AMD; vendor-specific handling and physical AMD acceptance remain pending. XNU execution remains fail-closed. |
 | x86-64 Linux under QEMU TCG (hosted CI VM) | ARM64 Linux → PureDarwin console | Complementary test profile: PR #98 run [#158](https://github.com/Personed/xnulinux/actions/runs/45911026412) passed the complete 6 GiB route on tested head `589c40e` with `cortex-a710`; Ubuntu 24.04/QEMU 8.2.2, Windows Server 2025/QEMU 11.1.0, and Intel macOS 15/QEMU 11.1.0 all reached Darwin userland and guest shutdown using the same artifacts. This records one hosted-runner pass per profile; it is not evidence for representative physical PCs or a physical RAM floor. `-cpu max`/PIE remains a separate compatibility profile. |
 | Physical Intel x86-64 Linux under QEMU TCG | ARM64 Linux → PureDarwin console | Not validated; no bare-metal Intel PC is attached to the available executor. |
 | Physical AMD x86-64 Linux under QEMU TCG | ARM64 Linux → PureDarwin console | Not validated; AMD EPYC virtual CPUs in CI do not establish bare-metal AMD support. |
@@ -110,7 +114,7 @@ Working on two arm64 Linux setups:
 | Intel/AMD x86-64 with QEMU/KVM | User-prepared macOS guest | Separate launcher experiment; it does not use the hosted-XNU modules or validate the TCG route. |
 
 The native x86_64 port remains incomplete: the FKI host backend exposes no XNU execution capabilities, and
-its architecture-specific XNU execution path plus physical Intel and AMD desktop boots remain pending. QEMU TCG
+its architecture-specific XNU execution path plus physical Intel and AMD hosted-XNU boots remain pending. QEMU TCG
 validates ARM64 guest integration; it does not establish native x86_64 hosted-XNU support. See
 [`tests/x86_64/README.md`](tests/x86_64/README.md) and [`docs/portability-validation.md`](docs/portability-validation.md)
 for complementary launcher/tests and stage-specific evidence.
@@ -137,6 +141,20 @@ the system volume, AMFI is patched and SIP relaxed, and memory access is slower 
 
 ## Requirements
 
+The CLI wrapper can be installed for the current user with `scripts/install.sh`; the default destination is
+`~/.local/bin/xnulinux`. A system-wide installation requires `/usr/bin/python3`, a root-owned checkout whose files
+and directories are not writable by other users, and a protected wrapper directory. Directory paths used for the
+system wrapper must not contain symlinks or `..` or start with `//`; links in the checkout must be relative and stay within it at every
+resolution step. The system wrapper rechecks the checkout before running as root, so changes to ownership or
+permissions after installation can require an administrator to fix the checkout before retrying. After updating an
+existing system installation, rerun `sudo scripts/install.sh` with the original prefix to replace its wrapper and
+enable the current guard.
+The ARM64 rebuild and PureDarwin collection build now prepare temporary directories for their SDK links; a supplied
+`NETINC` remains under the caller's control. If an older rebuild left
+`build/netinc` in the checkout, remove that generated directory before installing or using the system wrapper.
+These checks cover the checkout and wrapper directory; external configuration, toolchains and kernel headers used
+by privileged commands also need trusted sources.
+
 ### ARM64 direct path
 
 Run `scripts/xnulinux-boot.sh --check` on the Linux host (inside the Linux VM if you use one). It checks the
@@ -156,8 +174,8 @@ for FKI carve-out setup; booting XNU also depends on the FKI backend and its mem
 
 ### Native x86_64 hosted-XNU port
 
-- Linux on an Intel or AMD x86_64 PC. Kernel versions, CPU features, RAM, and page-size requirements are being established by the port.
-- User-provided macOS Tahoe 26 x86_64 artifacts that match the selected XNU build. No Apple system image or binary is provided here.
+- Linux on a physical Intel or AMD x86_64 PC. Minimum CPU features, RAM, and kernel versions remain unknown until measured separately during native acceptance on both vendors.
+- User-provided macOS Tahoe 26.7.3 / 25G342 x86_64 artifacts that match the selected XNU build and verified source. No Apple system image or binary is provided here; the exact public XNU/KDK mapping for this build remains unverified.
 - The x86_64 FKI host-backend build merged in [#48](https://github.com/Personed/xnulinux/pull/48), and the fail-closed x86_64 XNU stub merged in [#47](https://github.com/Personed/xnulinux/pull/47). Neither milestone provides native XNU execution. The QEMU/KVM launcher below is a separate optional guest experiment.
 
 To record a Linux test machine's CPU vendor and model, kernel release, page size, memory, and reported x86 flags, run
@@ -213,10 +231,15 @@ Tahoe 26 x86_64 disk with EFI/OpenCore (including AMD kernel patches on AMD); an
 OSK in `APPLE_SMC_OSK`. The launcher auto-detects common Debian/Ubuntu, Fedora/RHEL, Arch, and openSUSE OVMF layouts;
 override `OVMF_CODE` and `OVMF_VARS_TEMPLATE`, or add a custom directory with `OVMF_DIR`, when needed. The default
 guest allocation is 8 GiB and can be changed with `RAM_MB`; allow additional memory for Linux/QEMU.
+The Linux Recovery-image preparation procedure additionally needs `gdisk` and `mtools`; see the
+[AMD first-boot guide](docs/x86_64-amd-qemu-kvm-first-boot.md).
 
-The launcher requires a bootable image prepared separately by the user. QEMU writes macOS changes to a persistent qcow2
-overlay under `$XDG_STATE_HOME/xnulinux/x86_64` when `XDG_STATE_HOME` is set, or `~/.local/state/xnulinux/x86_64`
-otherwise; OVMF variable state is stored there too. Only one QEMU process can use a state directory at a time; use a
+The launcher accepts a bootable image prepared separately by the user. QEMU writes changes to the boot source through a
+persistent qcow2 overlay under `$XDG_STATE_HOME/xnulinux/x86_64` when `XDG_STATE_HOME` is set, or
+`~/.local/state/xnulinux/x86_64` otherwise; OVMF variable state is stored there too. An optional `INSTALL_DISK` can be
+attached as a separate macOS install target; QEMU writes directly to that file, so use a new disposable disk image.
+The [first-boot guide](docs/x86_64-amd-qemu-kvm-first-boot.md) shows how to build an Apple Recovery/OpenCore boot disk
+on Linux and install Tahoe into a separate target. Only one QEMU process can use a state directory at a time; use a
 readable, writable, and searchable `STATE_DIR` for each VM. The source image and firmware templates stay untouched. The overlay grows as the
 guest writes data. Overlay identity is tied to the canonical source path, format, and a SHA-256 sidecar. If the source
 file metadata changes, the launcher hashes it: identical restored bytes keep the existing overlay, while changed bytes
@@ -251,7 +274,8 @@ scripts/x86_64/xnulinux-boot.sh
 
 KVM and QEMU's `host` CPU model are the defaults. `CPU_MODEL`, `CPUS`, `RAM_MB`, `STATE_DIR`, and `QEMU_DISPLAY` can be
 overridden. `ACCEL=tcg` is only for development and Linux smoke tests; it is not a performance or hardware-support
-result. For AMD, OpenCore must already contain AMD kernel patches. The current x86_64 path is separate from the ARM64
+result. For AMD, OpenCore must already contain AMD kernel patches. `INSTALL_DISK` is written directly during a
+Recovery-based install and is not covered by the boot-source overlay. The current x86_64 path is separate from the ARM64
 `fki.ko`/`xnu.ko` runtime.
 
 ### Testing the Linux host layer in QEMU

@@ -1,0 +1,99 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -euo pipefail
+
+if [ "$#" -ne 5 ]; then
+  echo "usage: $0 KERNEL_IMAGE BUSYBOX_STATIC STAGED_BOOTKC tcg-intel|kvm-amd LOG_DIR" >&2
+  exit 2
+fi
+kernel=$1
+profile=$4
+log_dir=$5
+case "$profile" in
+  tcg-intel) accel=tcg; cpu=Haswell-v1; vendor=GenuineIntel ;;
+  kvm-amd) accel=kvm; cpu=host; vendor=AuthenticAMD ;;
+  *) echo "unknown VM profile: $profile" >&2; exit 2 ;;
+esac
+printf '%s  %s\n' 834d252be2542316700810c6977f06c2f7d337aa448c6b0972f71d1f4223f91d "$3" |
+  sha256sum --check --strict
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+rootfs="$stage/rootfs"
+mkdir -p "$rootfs/bin" "$rootfs/dev" "$rootfs/proc" "$rootfs/lib/firmware/lixnu" "$log_dir"
+install -m 0755 "$2" "$rootfs/bin/busybox"
+firmware="$rootfs/lib/firmware/lixnu/bootkc-25g342-stage.bin"
+install -m 0644 "$3" "$firmware"
+printf '%s\n' "$vendor" > "$rootfs/vendor"
+cat > "$rootfs/init" <<'INIT'
+#!/bin/busybox sh
+set -eu
+export PATH=/bin
+/bin/busybox --install -s /bin
+trap '/bin/busybox poweroff -f' EXIT
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+test "$(awk '/^vendor_id[[:space:]]*:/ { print $NF; exit }' /proc/cpuinfo)" = "$(cat /vendor)"
+test "$(uname -r)" = '6.12.0-lixnutest'
+cpu=$(dmesg | sed -n 's/.*LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=\([0-9][0-9]*\) state=.*/\1/p')
+if [ -n "$cpu" ]; then
+  test "$(taskset -c "$cpu" /bin/busybox uname -r)" = '6.12.0-lixnutest'
+  printf '<5>LIXNU_BOOTKC_COOPERATIVE_USER_RETURN cpu=%s\n' "$cpu" > /dev/kmsg
+fi
+# Keep the init marker in a single kernel record so asynchronous messages
+# cannot split it on the serial console.
+printf '<5>LIXNU_BOOTKC_STAGE_LINUX_INIT_PASS\n' > /dev/kmsg
+INIT
+chmod +x "$rootfs/init"
+
+pack_initrd() {
+  (cd "$rootfs" && find . -print0 | cpio --null -o -H newc | gzip -1) > "$stage/initrd.gz"
+}
+
+run_case() {
+  local name=$1 reserve=$2 log="$log_dir/$profile-$1.log"
+  timeout 180 qemu-system-x86_64 -machine q35 -accel "$accel" -cpu "$cpu" -m 1024 -smp 2 \
+    -nographic -monitor none -no-reboot -net none -kernel "$kernel" -initrd "$stage/initrd.gz" \
+    -append "console=ttyS0 no5lvl panic=1 lixnu_bootkc_va=1 lixnu_bootkc_stage=1 $reserve" \
+    </dev/null >"$log" 2>&1
+  if ! grep -Fq LIXNU_BOOTKC_STAGE_LINUX_INIT_PASS "$log" ||
+     ! grep -Fq 'reboot: Power down' "$log" ||
+     grep -Eq 'BUG:|Oops:|Kernel panic|WARNING: CPU:|LIXNU_BOOTKC_VA_IMAGE_QUARANTINED' "$log"; then
+    tail -60 "$log" >&2
+    return 1
+  fi
+  case "$name" in
+    valid)
+      if ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_MAPPED pages=16504 generation=1 rw_nx=1 digest=verified' "$log" ||
+         ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_REBASED words=401600 digest=verified' "$log" ||
+         ! grep -F 'LIXNU_BOOTKC_VA_SEALED rx=8660 ro_nx=3747 rw_nx=4094 gaps=3 aliases=verified' "$log" ||
+         ! grep -E 'LIXNU_BOOTKC_PLATFORM efi_pa=0x0*2003000 acpi_tables=1 madt_cpus=2 crc=verified runtime=absent' "$log" ||
+         ! grep -E 'LIXNU_BOOTKC_VA_HANDOFF args_pa=0x0*2000000 image_pa=0x0*2100000 first_usable=0x0*637b000 efi_entries=2 adt=verified' "$log" ||
+         ! grep -F 'LIXNU_BOOTKC_METADATA_ALIAS va=0xffffff8002000000 pages=5 guard=absent tables=verified' "$log" ||
+         ! grep -F 'LIXNU_BOOTKC_XNU_EFI rsdp=0x2003090 physical=verified virtual=verified bad_crc=refused missing_guid=refused runtime=absent' "$log" ||
+         ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_RETURN cpu=[0-9]+ state=unchanged stale=refused extent=refused phys=refused view=0xffffff8002000000' "$log" ||
+         ! grep -E 'LIXNU_BOOTKC_COOPERATIVE_USER_RETURN cpu=[0-9]+' "$log" ||
+         ! grep -F 'LIXNU_BOOTKC_VA_IMAGE_RELEASED generation=1 unmapped=1 scrubbed=1' "$log"; then
+        tail -35 "$log" >&2
+        return 1
+      fi
+      ;;
+    missing-lease) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-19' "$log" ;;
+    wrong-placement) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-34' "$log" ;;
+    corrupt) grep -F 'LIXNU_BOOTKC_VA_IMAGE_REFUSED status=-74' "$log" ;;
+  esac
+  if [ "$name" != valid ] && grep -Eq 'LIXNU_BOOTKC_(VA_(IMAGE_(MAPPED|REBASED|RELEASED)|SEALED|HANDOFF)|COOPERATIVE_RETURN|PLATFORM|METADATA_ALIAS|XNU_EFI)' "$log"; then
+    echo "invalid input reached an image mapping or release in $name" >&2
+    return 1
+  fi
+  sha256sum "$log"
+}
+
+reserve='lixnu_reserve=0x08000000:0x200000:0x0a000000'
+pack_initrd
+run_case valid "$reserve"
+run_case missing-lease ''
+run_case wrong-placement 'lixnu_reserve=0x08000000:0x200000:0x3e800000'
+# Flip a byte in the staged Mach-O magic while retaining the exact length.
+printf '\000' | dd of="$firmware" bs=1 count=1 conv=notrunc status=none
+pack_initrd
+run_case corrupt "$reserve"

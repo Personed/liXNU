@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-2.0-only
+name: Native hosted-XNU acceptance record schema
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/native-acceptance-record-validation.yml"
+      - "scripts/x86_64/validate_native_acceptance_record.py"
+      - "scripts/x86_64/validate_native_acceptance_campaign.py"
+      - "tests/x86_64/test-validate-native-acceptance-record.py"
+      - "tests/x86_64/test-validate-native-acceptance-campaign.py"
+      - "docs/x86_64-native-acceptance-runbook.md"
+      - "docs/x86_64-native-acceptance-record-v1.schema.json"
+      - "docs/x86_64-native-acceptance-record-v1.template.json"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-native-acceptance-record:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install JSON Schema validator
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-jsonschema
+      - name: Validate the pending template and rejection cases
+        run: python3 tests/x86_64/test-validate-native-acceptance-record.py
+      - name: Validate Intel and AMD campaign gate cases
+        run: python3 tests/x86_64/test-validate-native-acceptance-campaign.py
+      - name: Check Python syntax and patch whitespace
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -m py_compile \
+            scripts/x86_64/validate_native_acceptance_record.py \
+            scripts/x86_64/validate_native_acceptance_campaign.py \
+            tests/x86_64/test-validate-native-acceptance-record.py \
+            tests/x86_64/test-validate-native-acceptance-campaign.py
+          git diff --check "$BASE_SHA...$HEAD_SHA"

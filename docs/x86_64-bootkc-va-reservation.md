@@ -65,7 +65,8 @@ bash tests/x86_64/build-boot-reserve-test-kernel.sh "$LINUX_6_12" "$BUILD" \
   patches/linux/x86_64/0017-lixnu-bootkc-live-metadata-alias.patch \
   patches/linux/x86_64/0018-lixnu-bootkc-live-xnu-efi.patch \
   patches/linux/x86_64/0019-lixnu-bootkc-vstart-prefix.patch \
-  patches/linux/x86_64/0020-lixnu-bootkc-adjust-macho.patch
+  patches/linux/x86_64/0020-lixnu-bootkc-adjust-macho.patch \
+  patches/linux/x86_64/0021-lixnu-bootkc-initial-tables.patch
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
   "$BUILD/arch/x86/boot/bzImage" "$BUSYBOX_STATIC" "$STAGED_BOOTKC" tcg-intel "$LOGS"
 bash tests/x86_64/test-bootkc-stage-fixed-va-vm.sh \
@@ -344,6 +345,36 @@ for Haswell TCG and
 `71f7ac60ea42c2df688507c7f2b1efc0508234a6f169f39c1ba4c35571ae649d`
 for Ryzen nested KVM.
 
-The remaining `vstart` path includes platform initialization and
-XNU-owned paging. Firmware runtime services and the outer BootKC
-entry are also untested in this profile.
+## Initialize the platform and build the initial page tables
+
+The `0021-lixnu-bootkc-initial-tables.patch` calls the original
+`PE_init_platform(FALSE, boot_args)` from `vstart`. The probe verifies
+the published ADT bounds and asks the BootKC to look up the root node
+and read its `name` property. The Linux mapping allows writes to the
+single extra XNU data page containing the ADT bounds and keeps it NX.
+
+The fixed virtual reservation now also covers the 506 leased
+pages at physical `0x06178000` through `0x06371fff`, followed by an
+unmapped guard. The test maps them RW/NX and fills them with a nonzero
+pattern. A small trampoline translates the physical argument to the
+lease alias for the four original early zeroing calls. The original
+XNU loops fill the tables. The probe checks all 25,458 present leaf
+entries, the page-directory links, the four PDPT entries, the high
+PML4 entry and zeroes in every unused entry. The next free physical
+address is `0x06372000`. The existing handoff still reserves through
+`0x0637b000` for the remaining platform bootstrap.
+
+The return runs before XNU creates its randomized physical-memory map
+and before it writes CR3. The probe restores the platform globals
+and the test code, verifies the adjusted BootKC digest, removes the
+aliases and scrubs the lease. Both VM profiles also passed the
+same-vCPU Linux syscall and clean shutdown checks. Positive serial
+log SHA-256 values are
+`ac56c779122324a07544b8ace47a906a9f6c648a3afa7703f6ea17a114673e65`
+for Haswell TCG and
+`db32f95295a990a75ad86c2f6d1400e96351040c172ac8b2c5fe1c2102ccc9f5`
+for Ryzen nested KVM.
+
+The remaining `vstart` path includes randomized physmap construction
+and the switch to XNU-owned paging. Firmware runtime services and
+the outer BootKC entry remain outside this profile.

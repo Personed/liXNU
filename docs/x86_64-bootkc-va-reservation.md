@@ -262,7 +262,7 @@ for Ryzen nested KVM.
 
 ## Execute the 25G342 BSP prefix at vstart
 
-The `0019-lixnu-bootkc-vstart-prefix.patch` adds a cooperative return at
+The initial `0019-lixnu-bootkc-vstart-prefix.patch` run used a cooperative return at
 the BSP branch's first `LIDT` at `0xffffff80024c6a16`, after verifying the
 full rebased digest and before making the leased copy executable. The
 return unwinds the audited stack frame. The unchanged code at
@@ -283,6 +283,32 @@ for Haswell TCG and
 `d38c430010045a2b948411b5720be3a384b2d5d1c69d9e2fb052474c11fccc0c`
 for Ryzen nested KVM.
 
-Linux owns the CPU and page tables throughout this profile. The
-remainder of `vstart`, XNU-owned physmap, firmware runtime services
-and the outer BootKC entry remain outside the test.
+## Register the primary kernel collection
+
+The extended `vstart` probe replaces the first BSP `LIDT` and
+`IA32_GS_BASE` write with a translation of the physical boot argument
+to its existing Linux-managed high alias. It also skips the call to
+`serial_init`, which can access hardware. These edits apply to the
+digest-verified disposable copy before sealing its executable pages.
+Linux retains its interrupt table, GS base, console and page tables.
+
+The original instructions store the boot-argument pointer, compute
+`physfree` at `0x06178000` and call `PE_set_kc_header`. The latter
+scans the original outer Mach-O commands to record the minimum segment
+address plus the slide. The probe returns immediately after that call.
+It checks that XNU registered header `0xffffff8002200000`, base
+`0xffffff8002100000` and slide `0x02000000`, then restores the changed
+XNU slots and the 32 IDT entries. Once the executable alias is gone,
+it restores all four text edits and verifies the whole relocated image.
+
+Haswell-v1 TCG and Ryzen 5 4600G nested KVM both reached the return
+after `PE_set_kc_header`, passed the Linux same-vCPU return check
+and powered off. The positive serial log SHA-256 values are
+`dcea8a6c281b3250a9de91ebfbc9a19a3e39c81b85c0ff35574f2c53711b7ff0`
+for Haswell TCG and
+`2efc836e61778bcb5d170bddcd9bf260fa9fbe0c05285db2406569de0e894ed4`
+for Ryzen nested KVM.
+
+The remaining `vstart` work includes final Mach-O adjustments and
+XNU-owned paging. Firmware runtime services and the outer BootKC
+entry also remain outside this test.

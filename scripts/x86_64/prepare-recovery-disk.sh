@@ -133,7 +133,7 @@ OUTPUT="$OUTPUT_PARENT/$OUTPUT_NAME"
 [[ ! -e "$OUTPUT" && ! -L "$OUTPUT" ]] || fail "output already exists: $OUTPUT"
 [[ -w "$OUTPUT_PARENT" && -x "$OUTPUT_PARENT" ]] || fail "output directory is not writable: $OUTPUT_PARENT"
 
-for command_name in qemu-img sgdisk mformat mmd mcopy mdir mktemp realpath python3; do
+for command_name in qemu-img sgdisk mformat mmd mcopy mdir mtype mktemp realpath python3; do
   command -v -- "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"
 done
 
@@ -173,6 +173,8 @@ mdir -i "$MTOOLS_DRIVE" ::/EFI/OC/OpenCore.efi >/dev/null \
   || fail 'OpenCore.efi is missing from the generated image'
 mdir -i "$MTOOLS_DRIVE" "::/com.apple.recovery.boot/${RECOVERY_FILES[0]##*/}" >/dev/null \
   || fail 'the recovery image is missing from the generated image'
+python3 "$SCRIPT_DIR/verify_recovery_pair.py" "$MTOOLS_DRIVE" \
+  "${RECOVERY_FILES[0]##*/}" "${RECOVERY_FILES[1]##*/}"
 
 chmod 600 -- "$TEMP_IMAGE" || fail 'could not restrict recovery image permissions to the current user'
 mv -n -- "$TEMP_IMAGE" "$OUTPUT" || fail "could not install the output image: $OUTPUT"

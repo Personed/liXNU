@@ -18,7 +18,7 @@ jobs:
       - name: Install QEMU and recovery disk tools
         run: |
           missing_tool=0
-          for tool in qemu-img qemu-io sgdisk mformat mmd mcopy mdir; do
+          for tool in qemu-img qemu-io sgdisk mformat mmd mcopy mdir mtype; do
             if ! command -v "$tool" >/dev/null; then
               missing_tool=1
             fi

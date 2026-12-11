@@ -13,7 +13,7 @@ fail() {
   exit 1
 }
 
-for command_name in qemu-img sgdisk mformat mmd mcopy mdir od stat python3; do
+for command_name in qemu-img sgdisk mformat mmd mcopy mdir mtype od stat python3; do
   command -v -- "$command_name" >/dev/null 2>&1 || fail "required test command not found: $command_name"
 done
 [[ -x "$PACKAGER" ]] || fail "recovery packager is missing or not executable: $PACKAGER"
@@ -106,13 +106,33 @@ assert_image_layout() {
     "$recovery_dir/$recovery_stem.chunklist" "$label-recovery-chunklist"
 }
 
+write_recovery_pair() {
+  python3 - "$1" <<'PY'
+import hashlib
+import struct
+import sys
+from pathlib import Path
+
+stem = Path(sys.argv[1])
+chunks = [b"\x00\r\n" + bytes(1024 * 1024), stem.name.encode("ascii")]
+header = struct.Struct("<4sIBBBxQQQ")
+entry = struct.Struct("<I32s")
+records = b"".join(entry.pack(len(chunk), hashlib.sha256(chunk).digest()) for chunk in chunks)
+stem.with_suffix(".dmg").write_bytes(b"".join(chunks))
+# The fixture exercises chunk integrity with a placeholder RSA signature.
+stem.with_suffix(".chunklist").write_bytes(
+    header.pack(b"CNKL", header.size, 1, 1, 1, len(chunks), header.size,
+                header.size + len(records)) + records + bytes(256)
+)
+PY
+}
+
 run_recovery_case() {
   local recovery_stem="$1" label="$2"
   local recovery_dir="$TMP_DIR/$label recovery fixture"
   local output="$OUTPUT_DIR/$label recovery boot.raw"
   mkdir -p -- "$recovery_dir"
-  printf 'synthetic %s disk image\n' "$recovery_stem" >"$recovery_dir/$recovery_stem.dmg"
-  printf 'synthetic %s chunklist\n' "$recovery_stem" >"$recovery_dir/$recovery_stem.chunklist"
+  write_recovery_pair "$recovery_dir/$recovery_stem"
 
   if [[ "$label" == base-system ]]; then
     (
@@ -148,10 +168,30 @@ expect_packager_failure() {
     fail "$name did not report: $expected"
   }
   [[ ! -e "$output" ]] || fail "$name left an output image behind"
+  [[ -z "$(find "$OUTPUT_DIR" -maxdepth 1 -name ".$(basename -- "$output").tmp.*" -print -quit)" ]] \
+    || fail "$name left its temporary image directory behind"
 }
 
 run_recovery_case BaseSystem base-system
 run_recovery_case RecoveryImage recovery-image
+
+CHANGED_RECOVERY="$TMP_DIR/changed recovery fixture"
+cp -a -- "$TMP_DIR/base-system recovery fixture" "$CHANGED_RECOVERY"
+printf 'X' | dd of="$CHANGED_RECOVERY/BaseSystem.dmg" bs=1 count=1 conv=notrunc status=none
+expect_packager_failure changed-recovery-image 'recovery chunk 1 SHA-256 mismatch' \
+  "$OUTPUT_DIR/changed-recovery.raw" "$EFI_DIR" "$CHANGED_RECOVERY"
+
+TRUNCATED_RECOVERY="$TMP_DIR/truncated recovery chunklist fixture"
+cp -a -- "$TMP_DIR/base-system recovery fixture" "$TRUNCATED_RECOVERY"
+truncate -s -1 -- "$TRUNCATED_RECOVERY/BaseSystem.chunklist"
+expect_packager_failure truncated-recovery-chunklist 'recovery chunklist signature is truncated or has trailing data' \
+  "$OUTPUT_DIR/truncated-recovery.raw" "$EFI_DIR" "$TRUNCATED_RECOVERY"
+
+LARGER_RECOVERY="$TMP_DIR/larger recovery fixture"
+cp -a -- "$TMP_DIR/recovery-image recovery fixture" "$LARGER_RECOVERY"
+printf 'X' >>"$LARGER_RECOVERY/RecoveryImage.dmg"
+expect_packager_failure extra-recovery-bytes 'recovery image has data beyond the last chunk' \
+  "$OUTPUT_DIR/extra-recovery-data.raw" "$EFI_DIR" "$LARGER_RECOVERY"
 
 MISMATCHED_RECOVERY="$TMP_DIR/mismatched recovery fixture"
 mkdir -p -- "$MISMATCHED_RECOVERY"

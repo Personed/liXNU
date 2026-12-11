@@ -75,6 +75,19 @@ int xnu_x86_page_table_audit_ranges(
 	xnu_boot_u64 owned_pa, xnu_boot_u64 owned_bytes,
 	const struct xnu_x86_page_table_range *ranges, size_t range_count);
 
+/*
+ * Audit the complete expected layout, then require W^X across physical
+ * mappings represented by this root. Return -EPERM if any physical byte
+ * has both effective rights, even through distinct VAs or leaf sizes.
+ * Uses temporary memory proportional to range_count and must be called
+ * from a sleepable context in Linux. The caller must check additional roots,
+ * Linux aliases, and CPU permission controls separately.
+ */
+int xnu_x86_page_table_audit_ranges_no_wx(
+	const struct xnu_x86_page_table_snapshot *snapshot,
+	xnu_boot_u64 owned_pa, xnu_boot_u64 owned_bytes,
+	const struct xnu_x86_page_table_range *ranges, size_t range_count);
+
 struct xnu_x86_expected_mapping {
 	xnu_boot_u64 va;
 	xnu_boot_u64 pa;

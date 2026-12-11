@@ -271,6 +271,49 @@ static void test_effective_permissions(void)
 						 &expected) == -EPERM);
 }
 
+static void test_write_execute_aliases(void)
+{
+	const xnu_boot_u64 alias_pa = BASE + LARGE_BYTES;
+	struct xnu_x86_page_table_range ranges[] = {
+		{ HIGH_ALIAS + LARGE_BYTES, alias_pa + PAGE_BYTES, 2 * PAGE_BYTES,
+		  PAGE_BYTES, XNU_X86_PAGE_EXEC },
+		{ HIGH_ALIAS + 2 * LARGE_BYTES, alias_pa, LARGE_BYTES, LARGE_BYTES,
+		  XNU_X86_PAGE_WRITE },
+	};
+	const size_t count = sizeof(ranges) / sizeof(ranges[0]);
+
+	make_tables();
+	ENTRY(0, 0) = 0;
+	ENTRY(3, 0) = ranges[0].pa | 1;
+	ENTRY(3, 1) = (ranges[0].pa + PAGE_BYTES) | 1;
+	/* Different VAs and leaf sizes still overlap in physical memory. */
+	assert(xnu_x86_page_table_audit_ranges(&snapshot, BASE, OWNED_BYTES, ranges, count) == 0);
+	assert(xnu_x86_page_table_audit_ranges_no_wx(&snapshot, BASE, OWNED_BYTES, ranges, count)
+	       == -EPERM);
+
+	/* An overlapping read-only, non-executable alias does not add write access. */
+	ranges[1].permissions = 0;
+	ENTRY(2, 2) &= ~2ULL;
+	assert(xnu_x86_page_table_audit_ranges_no_wx(&snapshot, BASE, OWNED_BYTES, ranges, count)
+	       == 0);
+	ranges[1].permissions = XNU_X86_PAGE_WRITE;
+	ENTRY(2, 2) |= PRESENT_RW;
+
+	/* Adjacent physical ranges do not overlap. */
+	ranges[0].pa = alias_pa - 2 * PAGE_BYTES;
+	ENTRY(3, 0) = ranges[0].pa | 1;
+	ENTRY(3, 1) = (ranges[0].pa + PAGE_BYTES) | 1;
+	assert(xnu_x86_page_table_audit_ranges_no_wx(&snapshot, BASE, OWNED_BYTES, ranges, count)
+	       == 0);
+
+	/* A single writable and executable mapping also fails. */
+	ranges[0].permissions |= XNU_X86_PAGE_WRITE;
+	ENTRY(3, 0) |= PRESENT_RW;
+	ENTRY(3, 1) |= PRESENT_RW;
+	assert(xnu_x86_page_table_audit_ranges_no_wx(&snapshot, BASE, OWNED_BYTES, ranges, count)
+	       == -EPERM);
+}
+
 static void test_invalid_virtual_ranges(void)
 {
 	struct xnu_x86_expected_mapping expected = {
@@ -297,6 +340,7 @@ int main(void)
 	test_bad_entries_and_snapshot();
 	test_cycles_and_leaf_overlap();
 	test_declared_ranges();
+	test_write_execute_aliases();
 	test_work_limit();
 	test_bootstrap_tree();
 	test_expected_physical_mapping();
